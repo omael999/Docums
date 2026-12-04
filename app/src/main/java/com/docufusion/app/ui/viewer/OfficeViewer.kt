@@ -31,8 +31,26 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
+import com.docufusion.app.recentStore
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -98,7 +116,15 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     var book by mutableStateOf<XlsxBook?>(null); private set
     var error by mutableStateOf<String?>(null)
     var sheetIndex by mutableIntStateOf(0)
+    /** Sube con cada cambio para que la interfaz vuelva a leer. */
+    var version by mutableIntStateOf(0); private set
+    var dirty by mutableStateOf(false); private set
+    var message by mutableStateOf<String?>(null)
+    var busy by mutableStateOf(false); private set
     private var loaded: String? = null
+    private var title = "documento"
+    private var type = DocType.PPTX
+    var uri: Uri? = null; private set
     private val lock = Mutex()   // los lectores no son seguros entre hilos
     private val slides = LruCache<Int, Slide>(40)
     private val sheets = LruCache<Int, SheetData>(4)
@@ -106,9 +132,10 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
     }
 
-    fun load(file: File, type: DocType) {
+    fun load(file: File, type: DocType, name: String, uri: Uri?) {
         if (loaded == file.absolutePath) return
         loaded = file.absolutePath
+        this.title = name; this.type = type; this.uri = uri
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -139,6 +166,49 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun changed() { version++; dirty = true }
+
+    private fun edit(block: () -> Unit) {
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { lock.withLock { block() } }; changed() }
+            catch (e: Exception) { error = e.message ?: e.toString() }
+        }
+    }
+
+    // Excel
+    suspend fun cellInput(sheet: Int, col: Int, row: Int): String =
+        withContext(Dispatchers.IO) { lock.withLock { book?.cellInput(sheet, col, row) ?: "" } }
+    fun setCell(sheet: Int, col: Int, row: Int, input: String) = edit { book?.setCell(sheet, col, row, input); sheets.remove(sheet) }
+
+    // PowerPoint
+    fun setText(slide: Int, shapeId: String, text: String) = edit { deck?.setShapeText(slide, shapeId, text); slides.evictAll() }
+    fun duplicateSlide(i: Int) = edit { deck?.duplicateSlide(i); slides.evictAll() }
+    fun deleteSlide(i: Int) = edit { deck?.deleteSlide(i); slides.evictAll() }
+    fun moveSlide(i: Int, d: Int) = edit { deck?.moveSlide(i, d); slides.evictAll() }
+
+    /** Guarda en un archivo de la app y, si se indica, también en [target] (el original o "Guardar como"). */
+    fun save(target: Uri?, onSaved: (File) -> Unit) {
+        val store = getApplication<Application>().fileStore
+        viewModelScope.launch {
+            busy = true
+            try {
+                val f = withContext(Dispatchers.IO) {
+                    lock.withLock {
+                        val out = store.newExportFile(title)
+                        out.outputStream().buffered().use { os -> deck?.save(os) ?: book?.save(os) }
+                        out
+                    }
+                }
+                if (target != null) { store.exportTo(f, target); uri = target; runCatching { store.tryPersistPermission(target) } }
+                dirty = false
+                message = if (target != null) "Guardado" else "Guardado en la app; usa \"Guardar como…\" para elegir dónde"
+                onSaved(f)
+            } catch (e: Exception) {
+                error = "No se pudo guardar: ${e.message}"
+            } finally { busy = false }
+        }
+    }
+
     override fun onCleared() { deck?.close(); book?.close(); bitmaps.evictAll() }
 }
 
@@ -146,11 +216,36 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 @Composable
 fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
     val vm: ViewerViewModel = viewModel(key = "viewer:" + screen.file.absolutePath)
-    LaunchedEffect(screen) { vm.load(screen.file, screen.type) }
+    LaunchedEffect(screen) { vm.load(screen.file, screen.type, screen.name, screen.uri) }
     val context = LocalContext.current
     val store = (context.applicationContext as Application).fileStore
     var presenting by remember { mutableStateOf<Int?>(null) }
-    BackHandler { if (presenting != null) presenting = null else app.back() }
+    var confirmExit by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(vm.message) { vm.message?.let { snackbar.showSnackbar(it); vm.message = null } }
+    val record: (File) -> Unit = { app.record(it, screen.name, screen.type, "Editado", vm.uri) }
+    val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(Mime.of(screen.type))) { u ->
+        if (u != null) vm.save(u, record)
+    }
+    fun save() = if (vm.uri != null) vm.save(vm.uri, record) else saveAs.launch(screen.name)
+    BackHandler {
+        when {
+            presenting != null -> presenting = null
+            vm.dirty -> confirmExit = true
+            else -> app.back()
+        }
+    }
+    if (confirmExit) AlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { Text("¿Guardar los cambios?") },
+        confirmButton = { Button(onClick = { confirmExit = false; save() }) { Text("Guardar") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { confirmExit = false; app.back() }) { Text("Descartar") }
+                TextButton(onClick = { confirmExit = false }) { Text("Cancelar") }
+            }
+        },
+    )
 
     val deck = vm.deck
     if (presenting != null && deck != null) {
@@ -161,29 +256,31 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
         TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = screen.type.color(), titleContentColor = Color.White,
                 navigationIconContentColor = Color.White, actionIconContentColor = Color.White),
-            navigationIcon = { IconButton(onClick = { app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
+            navigationIcon = { IconButton(onClick = { if (vm.dirty) confirmExit = true else app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
             title = {
                 Column {
-                    Text(screen.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    Text(screen.name + if (vm.dirty) " •" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     Text(deck?.let { "${it.slideCount} diapositivas" } ?: vm.book?.let { "${it.sheets.size} hojas" } ?: "Cargando…",
                         style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
                 }
             },
             actions = {
                 if (deck != null) IconButton(onClick = { presenting = 0 }) { Icon(Icons.Filled.PlayArrow, "Presentar") }
+                IconButton(onClick = { save() }) { Icon(Icons.Filled.Save, "Guardar") }
                 IconButton(onClick = {
                     val f = store.newExportFile(screen.name); screen.file.copyTo(f, overwrite = true)
                     context.startActivity(store.shareIntent(listOf(f), Mime.of(screen.type)))
                 }) { Icon(Icons.Filled.Share, "Compartir") }
             },
         )
-    }) { padding ->
+    }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 deck != null -> SlideList(vm, deck) { presenting = it }
                 vm.book != null -> SheetView(vm, vm.book!!)
                 else -> CircularProgressIndicator(Modifier.align(Alignment.Center))
             }
+            if (vm.busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
     }
     ErrorDialog(vm.error) { vm.error = null; app.back() }
@@ -195,12 +292,34 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
 private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> Unit) {
     LazyColumn(Modifier.fillMaxSize().background(Color(0xFFECECEC)), contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        items((0 until deck.slideCount).toList()) { i ->
-            val slide by produceState<Slide?>(null, i) { value = vm.slide(i) }
+        items((0 until deck.slideCount).toList(), key = { "$it-${vm.version}" }) { i ->
+            val slide by produceState<Slide?>(null, i, vm.version) { value = vm.slide(i) }
+            var menu by remember { mutableStateOf(false) }
+            var editing by remember { mutableStateOf<SlideItem.Text?>(null) }
             Column {
-                Text("${i + 1}", style = MaterialTheme.typography.labelMedium, color = Color.DarkGray)
-                Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect).border(1.dp, Color(0x33000000)).clickable { onPresent(i) }) {
-                    slide?.let { SlideCanvas(vm, deck, it) } ?: Box(Modifier.fillMaxSize().background(Color.White))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Diapositiva ${i + 1}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Color.DarkGray)
+                    IconButton(onClick = { onPresent(i) }) { Icon(Icons.Filled.PlayArrow, "Presentar desde aquí") }
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opciones de la diapositiva") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Duplicar") }, leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+                                onClick = { menu = false; vm.duplicateSlide(i) })
+                            DropdownMenuItem(text = { Text("Subir") }, leadingIcon = { Icon(Icons.Filled.KeyboardArrowUp, null) },
+                                enabled = i > 0, onClick = { menu = false; vm.moveSlide(i, -1) })
+                            DropdownMenuItem(text = { Text("Bajar") }, leadingIcon = { Icon(Icons.Filled.KeyboardArrowDown, null) },
+                                enabled = i < deck.slideCount - 1, onClick = { menu = false; vm.moveSlide(i, 1) })
+                            DropdownMenuItem(text = { Text("Eliminar") }, leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                                enabled = deck.slideCount > 1, onClick = { menu = false; vm.deleteSlide(i) })
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect).border(1.dp, Color(0x33000000))) {
+                    slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> editing = t }) } ?: Box(Modifier.fillMaxSize().background(Color.White))
+                }
+                editing?.let { t ->
+                    TextEditDialog("Editar texto", t.plainText, multiLine = true,
+                        onDismiss = { editing = null }) { newText -> editing = null; t.shapeId?.let { vm.setText(i, it, newText) } }
                 }
                 slide?.notes?.takeIf { it.isNotBlank() }?.let {
                     Text("Notas: $it", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
@@ -228,7 +347,7 @@ private fun hex(h: String?): Color? = h?.takeIf { it.length == 6 }?.toLongOrNull
 
 /** Dibuja una diapositiva escalando posiciones y tamaños de letra al ancho disponible. */
 @Composable
-private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide) {
+private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null) {
     BoxWithConstraints(Modifier.fillMaxSize().background(hex(slide.backgroundHex) ?: Color.White)) {
         val density = LocalDensity.current
         val wPx = constraints.maxWidth.toFloat()
@@ -247,6 +366,7 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide) {
                 }
                 is SlideItem.Text -> {
                     var m = mod
+                    if (onEditText != null && item.shapeId != null) m = m.clickable { onEditText(item) }
                     hex(item.fillHex)?.let { m = m.background(it) }
                     hex(item.lineHex)?.let { m = m.border(1.dp, it) }
                     Column(m.padding(horizontal = with(density) { (7f * pxPerPt).toDp() }),
@@ -295,19 +415,33 @@ private fun SheetView(vm: ViewerViewModel, book: XlsxBook) {
             }
         }
         val idx = vm.sheetIndex
-        val data by produceState<SheetData?>(null, idx) { value = vm.sheet(idx) }
+        val data by produceState<SheetData?>(null, idx, vm.version) { value = vm.sheet(idx) }
         val sheet = data
         if (sheet == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else SheetGrid(sheet)
+        } else SheetGrid(vm, idx, sheet)
     }
 }
 
 @Composable
-private fun SheetGrid(sheet: SheetData) {
+private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
+    var editing by remember { mutableStateOf<Pair<Int, Int>?>(null) }   // columna, fila
+    editing?.let { (c, r) ->
+        val initial by produceState<String?>(null, c, r) { value = vm.cellInput(sheetIdx, c, r) }
+        initial?.let { init ->
+            TextEditDialog("Celda ${XlsxBook.columnName(c)}${r + 1}", init, multiLine = false,
+                hint = "Texto, número o fórmula (=SUMA(A1:A5))", onDismiss = { editing = null }) { v ->
+                editing = null; vm.setCell(sheetIdx, c, r, v)
+            }
+        }
+    }
+    // Filas y columnas extra vacías para poder escribir fuera de los datos existentes.
+    val colCount = sheet.columnCount + 3
+    val lastRow = sheet.rows.lastOrNull()?.index ?: -1
+    val byIndex = remember(sheet) { sheet.rows.associateBy { it.index } }
     Column(Modifier.fillMaxSize()) {
         val hScroll = rememberScrollState()
-        val widths = (0 until sheet.columnCount).map { c -> ((sheet.columnWidths[c] ?: 11f) * 7.5f).coerceIn(48f, 320f).dp }
+        val widths = (0 until colCount).map { c -> ((sheet.columnWidths[c] ?: 11f) * 7.5f).coerceIn(48f, 320f).dp }
         val header = Color(0xFFF1F3F4)
         val line = Color(0xFFD0D4D9)
         // Encabezado con letras de columna
@@ -320,14 +454,16 @@ private fun SheetGrid(sheet: SheetData) {
             }
         }
         LazyColumn(Modifier.fillMaxSize()) {
-            items(sheet.rows, key = { it.index }) { row ->
+            items(lastRow + 21) { rowIndex ->
+                val row = byIndex[rowIndex]
                 Row(Modifier.horizontalScroll(hScroll)) {
                     Box(Modifier.width(44.dp).height(30.dp).background(header).border(0.5.dp, line), contentAlignment = Alignment.Center) {
-                        Text("${row.index + 1}", fontSize = 12.sp, color = Color.DarkGray)
+                        Text("${rowIndex + 1}", fontSize = 12.sp, color = Color.DarkGray)
                     }
                     widths.forEachIndexed { c, w ->
-                        val cell = row.cells[c]
-                        Box(Modifier.width(w).height(30.dp).background(hex(cell?.fillHex) ?: Color.White).border(0.5.dp, line).padding(horizontal = 4.dp),
+                        val cell = row?.cells?.get(c)
+                        Box(Modifier.width(w).height(30.dp).background(hex(cell?.fillHex) ?: Color.White).border(0.5.dp, line)
+                            .clickable { editing = c to rowIndex }.padding(horizontal = 4.dp),
                             contentAlignment = if (cell?.numeric == true) Alignment.CenterEnd else Alignment.CenterStart) {
                             if (cell != null) Text(cell.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 fontWeight = if (cell.bold) FontWeight.Bold else FontWeight.Normal, color = Color(0xFF202124))
@@ -340,4 +476,26 @@ private fun SheetGrid(sheet: SheetData) {
             }
         }
     }
+}
+
+
+@Composable
+private fun TextEditDialog(title: String, initial: String, multiLine: Boolean, hint: String? = null,
+                           onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var text by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(text, { text = it }, singleLine = !multiLine, minLines = if (multiLine) 3 else 1,
+                    modifier = Modifier.fillMaxWidth())
+                if (multiLine) Text("Cada línea es un párrafo; se conserva el formato.", Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                hint?.let { Text(it, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
+            }
+        },
+        confirmButton = { Button(onClick = { onSave(text) }) { Text("Aplicar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }

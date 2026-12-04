@@ -23,7 +23,7 @@ sealed interface Screen {
     data class Editor(val file: File?, val name: String, val uri: Uri?) : Screen
     data class Organizer(val file: File, val name: String, val uri: Uri?) : Screen
     data class Tool(val tool: PdfTool, val input: LocalFile? = null) : Screen
-    data class Viewer(val file: File, val name: String, val type: DocType) : Screen
+    data class Viewer(val file: File, val name: String, val type: DocType, val uri: Uri? = null) : Screen
 }
 
 enum class MainTab { DOCS, MERGE, TOOLS }
@@ -101,7 +101,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             DocType.IMAGE -> push(Screen.Tool(PdfTool.IMAGES_TO_PDF, f))
             DocType.PPTX, DocType.XLSX -> {
                 recents.touch(f.file, f.name, f.type, f.sourceUri, note)
-                push(Screen.Viewer(f.file, f.name, f.type))
+                push(Screen.Viewer(f.file, f.name, f.type, f.sourceUri))
             }
             DocType.LEGACY_OFFICE -> error = "\"${f.name}\" usa un formato antiguo (.doc/.ppt/.xls). Guárdalo como .docx desde Word o Google Docs para editarlo aquí."
             DocType.UNKNOWN -> error = "Tipo de archivo no compatible: ${f.name}"
