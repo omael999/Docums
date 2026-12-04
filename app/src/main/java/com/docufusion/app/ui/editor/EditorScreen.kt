@@ -1,6 +1,15 @@
 @file:Suppress("DEPRECATION")
 package com.docufusion.app.ui.editor
 
+import androidx.compose.material.icons.filled.Notes
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.filled.LastPage
+import androidx.compose.material.icons.filled.Spellcheck
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
 import com.docufusion.app.ui.theme.AppTheme
 import com.docufusion.app.ui.theme.AppColors
 import com.docufusion.app.ui.theme.bar
@@ -198,10 +207,14 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = { FormatToolbar(vm, onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) },
+        bottomBar = { FormatToolbar(vm, onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, onFind = { showFind = true }) },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize().background(AppTheme.colors.workspace)) {
-            // La "hoja" de papel
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize().background(AppTheme.colors.workspace)) {
+            // La "hoja" de papel: los márgenes laterales son proporcionales a los del documento
+            val ps = vm.pageSetup
+            val paperW = maxWidth - 20.dp
+            val padL = ps?.let { (paperW * (it.left.toFloat() / it.widthTwips)).coerceIn(10.dp, 64.dp) } ?: 18.dp
+            val padR = ps?.let { (paperW * (it.right.toFloat() / it.widthTwips)).coerceIn(10.dp, 64.dp) } ?: 18.dp
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -209,7 +222,7 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
             ) {
                 items(vm.blocks, key = { it.key }) { b ->
                     Surface(color = AppTheme.colors.docPaper, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
-                        Box(Modifier.padding(horizontal = 18.dp)) { BlockView(vm, b) }
+                        Box(Modifier.padding(start = padL, end = padR)) { BlockView(vm, b) }
                     }
                 }
                 item { Box(Modifier.fillMaxWidth().background(AppTheme.colors.docPaper).padding(40.dp).clickable { vm.insertParagraph() }) }
@@ -278,25 +291,150 @@ private fun gridSpanOf(p: Element): Int {
 
 // ---------------------------------------------------------------------- barra de formato
 
+private enum class RibbonTab(val label: String) { HOME("Inicio"), INSERT("Insertar"), LAYOUT("Diseño"), REVIEW("Revisar") }
+
+/** Cinta de opciones de Word, con pestañas como en Office. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit) {
+private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: () -> Unit) {
     @Suppress("UNUSED_VARIABLE") val v = vm.version
     @Suppress("UNUSED_VARIABLE") val s = vm.selection
+    val ac = AppTheme.colors
+    var tab by remember { mutableStateOf(RibbonTab.HOME) }
+    var tableDialog by remember { mutableStateOf(false) }
+    var linkDialog by remember { mutableStateOf(false) }
+    var marginsDialog by remember { mutableStateOf(false) }
+
+    Surface(shadowElevation = 8.dp, color = ac.card, modifier = Modifier.imePadding()) {
+        Column {
+            HorizontalDivider(color = ac.line)
+            when (tab) {
+                RibbonTab.HOME -> HomeRibbon(vm)
+                RibbonTab.INSERT -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    RibbonAction(Icons.Filled.Notes, "Párrafo") { vm.insertParagraph() }
+                    RibbonAction(Icons.Filled.TableChart, "Tabla") { tableDialog = true }
+                    RibbonAction(Icons.Filled.Image, "Imagen") { onPickImage() }
+                    RibbonAction(Icons.Filled.Link, "Enlace") { linkDialog = true }
+                    RibbonAction(Icons.Filled.Today, "Fecha") { vm.insertDate() }
+                    RibbonAction(Icons.Filled.LastPage, "Salto de página") { vm.insertPageBreak() }
+                }
+                RibbonTab.LAYOUT -> LayoutRibbon(vm) { marginsDialog = true }
+                RibbonTab.REVIEW -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    RibbonAction(Icons.Filled.Search, "Buscar y reemplazar") { onFind() }
+                    RibbonAction(Icons.Filled.Spellcheck, "Contar palabras") { vm.message = "${vm.wordCount()} palabras" }
+                    RibbonAction(Icons.Filled.Undo, "Deshacer") { vm.undo() }
+                    RibbonAction(Icons.Filled.Redo, "Rehacer") { vm.redo() }
+                }
+            }
+            // Pestañas de la cinta
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (t in RibbonTab.entries) {
+                    val sel = tab == t
+                    Text(t.label,
+                        Modifier.clip(RoundedCornerShape(10.dp)).clickable { tab = t }
+                            .background(if (sel) DocType.DOCX.tone().copy(alpha = 0.14f) else Color.Transparent)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        color = if (sel) DocType.DOCX.tone() else ac.muted,
+                        style = MaterialTheme.typography.labelLarge, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        }
+    }
+    if (tableDialog) TableDialog(onDismiss = { tableDialog = false }) { r, c -> tableDialog = false; vm.insertTable(r, c) }
+    if (linkDialog) LinkDialog(onDismiss = { linkDialog = false }) { url -> linkDialog = false; vm.insertLink(url) }
+    if (marginsDialog) vm.pageSetup?.let { ps -> MarginsDialog(ps, onDismiss = { marginsDialog = false },
+        onPreset = { marginsDialog = false; vm.setMargins(it) },
+        onCustom = { t, b, l, r -> marginsDialog = false; vm.setMarginsCm(t, b, l, r) }) }
+}
+
+@Composable
+private fun RibbonAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val ac = AppTheme.colors
+    Column(
+        Modifier.width(84.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, tint = DocType.DOCX.tone())
+        Text(label, style = MaterialTheme.typography.labelSmall, color = ac.ink, maxLines = 2,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
+/** Botón que muestra un dato de la hoja (valor actual) y abre sus opciones. */
+@Composable
+private fun ValueChip(label: String, value: String, onClick: () -> Unit) {
+    val ac = AppTheme.colors
+    Column(
+        Modifier.padding(horizontal = 3.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)
+            .border(1.dp, ac.line, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = ac.muted)
+        Text(value, style = MaterialTheme.typography.labelLarge, color = ac.ink, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+private fun cmText(twips: Int): String = String.format(java.util.Locale("es", "ES"), "%.1f cm", twips / 566.93f).replace(",0 cm", " cm")
+
+@Composable
+private fun LayoutRibbon(vm: EditorViewModel, onMargins: () -> Unit) {
+    val ps = vm.pageSetup ?: return
+    val p = vm.active?.takeIf { it.parentNode != null }
+    val look = remember(vm.version, p) { p?.let { vm.doc?.paragraphLook(it) } }
+    var sizeMenu by remember { mutableStateOf(false) }
+    var orientMenu by remember { mutableStateOf(false) }
+    var lineMenu by remember { mutableStateOf(false) }
+    var spaceMenu by remember { mutableStateOf(false) }
+    val nf = { f: Float -> String.format(java.util.Locale("es", "ES"), "%.2f", f).trimEnd('0').trimEnd(',') }
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box {
+            ValueChip("Tamaño", ps.sizeName.substringBefore(" (")) { sizeMenu = true }
+            DropdownMenu(sizeMenu, { sizeMenu = false }) {
+                for (sz in com.docufusion.core.docx.DocxDocument.PageSize.entries) DropdownMenuItem(text = { Text(sz.label) }, onClick = { sizeMenu = false; vm.setPageSize(sz) })
+            }
+        }
+        Box {
+            ValueChip("Orientación", if (ps.landscape) "Horizontal" else "Vertical") { orientMenu = true }
+            DropdownMenu(orientMenu, { orientMenu = false }) {
+                DropdownMenuItem(text = { Text("Vertical") }, onClick = { orientMenu = false; vm.setOrientation(false) })
+                DropdownMenuItem(text = { Text("Horizontal") }, onClick = { orientMenu = false; vm.setOrientation(true) })
+            }
+        }
+        ValueChip("Márgenes", if (setOf(ps.top, ps.bottom, ps.left, ps.right).size == 1) cmText(ps.top)
+            else "${cmText(ps.top)} / ${cmText(ps.left)}") { onMargins() }
+        Box {
+            ValueChip("Interlineado", look?.lineSpacing?.let { nf(it) } ?: look?.lineExactPt?.let { "${it.toInt()} pt exacto" } ?: "–") {
+                if (p == null) vm.message = "Toca un párrafo primero" else lineMenu = true
+            }
+            DropdownMenu(lineMenu, { lineMenu = false }) {
+                for (m in listOf(1f, 1.15f, 1.5f, 2f, 2.5f, 3f)) DropdownMenuItem(text = { Text(nf(m)) }, onClick = { lineMenu = false; vm.lineSpacing(m) })
+            }
+        }
+        Box {
+            ValueChip("Espaciado", look?.let { "${it.spaceBeforeTwips / 20} / ${it.spaceAfterTwips / 20} pt" } ?: "–") {
+                if (p == null) vm.message = "Toca un párrafo primero" else spaceMenu = true
+            }
+            DropdownMenu(spaceMenu, { spaceMenu = false }) {
+                Text("Antes del párrafo", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+                for (pt in listOf(0, 6, 12, 18, 24)) DropdownMenuItem(text = { Text("$pt pt") }, onClick = { spaceMenu = false; vm.spaceBefore(pt) })
+                HorizontalDivider()
+                Text("Después del párrafo", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+                for (pt in listOf(0, 6, 8, 12, 18, 24)) DropdownMenuItem(text = { Text("$pt pt") }, onClick = { spaceMenu = false; vm.spaceAfter(pt) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeRibbon(vm: EditorViewModel) {
     var styleMenu by remember { mutableStateOf(false) }
     var colorMenu by remember { mutableStateOf(false) }
     var highlightMenu by remember { mutableStateOf(false) }
-    var insertMenu by remember { mutableStateOf(false) }
     var blockMenu by remember { mutableStateOf(false) }
-    var tableDialog by remember { mutableStateOf(false) }
     val p = vm.active
     val d = vm.doc
     val look = remember(vm.version, p) { p?.takeIf { it.parentNode != null }?.let { d?.paragraphLook(it) } }
     val runLook = vm.currentLook()
-
-    Surface(shadowElevation = 8.dp, modifier = Modifier.imePadding()) {
-        Column {
-            HorizontalDivider()
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -362,15 +500,6 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit) {
                 Tool(Icons.Filled.FormatIndentDecrease, "Reducir sangría") { vm.indent(false) }
                 Tool(Icons.Filled.FormatIndentIncrease, "Aumentar sangría") { vm.indent(true) }
                 Box {
-                    Tool(Icons.Filled.Add, "Insertar") { insertMenu = true }
-                    DropdownMenu(insertMenu, { insertMenu = false }) {
-                        DropdownMenuItem(text = { Text("Párrafo") }, onClick = { insertMenu = false; vm.insertParagraph() })
-                        DropdownMenuItem(text = { Text("Tabla…") }, onClick = { insertMenu = false; tableDialog = true })
-                        DropdownMenuItem(text = { Text("Imagen") }, onClick = { insertMenu = false; onPickImage() })
-                        DropdownMenuItem(text = { Text("Salto de página") }, onClick = { insertMenu = false; vm.insertPageBreak() })
-                    }
-                }
-                Box {
                     Tool(Icons.Filled.ViewAgenda, "Bloque") { blockMenu = true }
                     DropdownMenu(blockMenu, { blockMenu = false }) {
                         val block = p?.let { d?.topLevelBlockOf(it) }
@@ -382,9 +511,64 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit) {
                     }
                 }
             }
-        }
-    }
-    if (tableDialog) TableDialog(onDismiss = { tableDialog = false }) { r, c -> tableDialog = false; vm.insertTable(r, c) }
+}
+
+@Composable
+private fun LinkDialog(onDismiss: () -> Unit, onOk: (String) -> Unit) {
+    var url by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Insertar enlace") },
+        text = {
+            Column {
+                Text("Selecciona antes el texto que quieres convertir en enlace.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(url, { url = it }, label = { Text("Dirección web") }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = { Button(onClick = { onOk(url.trim()) }, enabled = url.isNotBlank()) { Text("Insertar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun MarginsDialog(
+    ps: com.docufusion.core.docx.DocxDocument.PageSetup,
+    onDismiss: () -> Unit,
+    onPreset: (com.docufusion.core.docx.DocxDocument.MarginPreset) -> Unit,
+    onCustom: (Float, Float, Float, Float) -> Unit,
+) {
+    fun f(t: Int) = String.format(java.util.Locale("es", "ES"), "%.2f", t / 566.93f).trimEnd('0').trimEnd(',')
+    var top by remember { mutableStateOf(f(ps.top)) }
+    var bottom by remember { mutableStateOf(f(ps.bottom)) }
+    var left by remember { mutableStateOf(f(ps.left)) }
+    var right by remember { mutableStateOf(f(ps.right)) }
+    fun parse(v: String) = v.replace(',', '.').toFloatOrNull()?.takeIf { it in 0f..20f }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Márgenes") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (preset in com.docufusion.core.docx.DocxDocument.MarginPreset.entries) {
+                    Text(preset.label, Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onPreset(preset) }.padding(8.dp))
+                }
+                HorizontalDivider()
+                Text("Personalizados (cm)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(top, { top = it }, label = { Text("Superior") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(bottom, { bottom = it }, label = { Text("Inferior") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(left, { left = it }, label = { Text("Izquierdo") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(right, { right = it }, label = { Text("Derecho") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+            }
+        },
+        confirmButton = {
+            val ok = listOf(top, bottom, left, right).all { parse(it) != null }
+            Button(onClick = { onCustom(parse(top)!!, parse(bottom)!!, parse(left)!!, parse(right)!!) }, enabled = ok) { Text("Aplicar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }
 
 @Composable

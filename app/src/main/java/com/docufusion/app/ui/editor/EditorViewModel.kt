@@ -27,6 +27,7 @@ import kotlinx.coroutines.withContext
 import org.w3c.dom.Element
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.roundToInt
 
 data class FocusRequest(val key: Long, val start: Int, val end: Int = start)
 
@@ -209,6 +210,49 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun bullets() = paragraphOp { d, p -> d.toggleList(p, numbered = false) }
     fun numbering() = paragraphOp { d, p -> d.toggleList(p, numbered = true) }
     fun indent(more: Boolean) = paragraphOp { d, p -> d.changeIndent(p, if (more) 720 else -720) }
+
+    // ------------------------------------------------------------------ diseño de página e insertar
+
+    /** Datos de la hoja (tamaño, orientación y márgenes), recalculados con cada cambio. */
+    val pageSetup: DocxDocument.PageSetup?
+        get() { @Suppress("UNUSED_VARIABLE") val v = version; return doc?.pageSetup() }
+
+    private fun docOp(structure: Boolean = false, op: (DocxDocument) -> Unit) {
+        val d = doc ?: return
+        d.checkpoint(); typingIn = null
+        op(d)
+        refresh(structure = structure)
+    }
+
+    fun setPageSize(size: DocxDocument.PageSize) = docOp { it.setPageSize(size) }
+    fun setOrientation(landscape: Boolean) = docOp { it.setOrientation(landscape) }
+    fun setMargins(preset: DocxDocument.MarginPreset) = docOp { it.setMargins(preset) }
+    fun setMarginsCm(top: Float, bottom: Float, left: Float, right: Float) =
+        docOp { it.setMarginsCustom(cm(top), cm(bottom), cm(left), cm(right)) }
+    private fun cm(v: Float) = (v * 566.93f).roundToInt()
+
+    fun lineSpacing(multiple: Float) = paragraphOp { d, p -> d.setLineSpacing(p, multiple) }
+    fun spaceBefore(pt: Int) = paragraphOp { d, p -> d.setSpaceBefore(p, pt) }
+    fun spaceAfter(pt: Int) = paragraphOp { d, p -> d.setSpaceAfter(p, pt) }
+
+    fun insertLink(url: String) {
+        val d = doc ?: return
+        val p = active ?: run { message = "Selecciona el texto del enlace"; return }
+        val (s, e) = targetRange(p)
+        if (s == e) { message = "Selecciona el texto del enlace"; return }
+        d.checkpoint(); typingIn = null
+        d.insertHyperlink(p, s, e, url)
+        refresh(structure = false, labels = false)
+    }
+
+    fun insertDate() {
+        val d = doc ?: return
+        val p = active ?: run { message = "Toca un párrafo primero"; return }
+        val text = java.text.SimpleDateFormat("d 'de' MMMM 'de' yyyy", java.util.Locale("es", "ES")).format(java.util.Date())
+        d.checkpoint(); typingIn = null
+        d.insertText(p, selection.max.coerceAtMost(d.text(p).length), text)
+        refresh(structure = false, labels = false)
+    }
 
     // ------------------------------------------------------------------ bloques
 
