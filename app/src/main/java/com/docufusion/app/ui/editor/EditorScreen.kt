@@ -425,6 +425,7 @@ private fun LayoutRibbon(vm: EditorViewModel, onMargins: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeRibbon(vm: EditorViewModel) {
     var styleMenu by remember { mutableStateOf(false) }

@@ -51,6 +51,13 @@ jobs:
       - name: Pruebas del motor de documentos
         run: gradle :app:testDebugUnitTest --no-daemon
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Validar con el Open XML SDK de Microsoft (que se abra bien en Office)
+        run: dotnet run --project tools/ooxml-validator -c Release -- app/build/ooxml-check/pares.txt
+
   # Prueba real en un emulador: abre la app y un documento de cada tipo, y guarda capturas.
   smoke:
     needs: build

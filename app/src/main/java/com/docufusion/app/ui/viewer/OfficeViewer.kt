@@ -455,14 +455,16 @@ private fun transitionSpec(t: Transition?, forward: Boolean): ContentTransform {
     val ms = when (t?.speed) { "fast" -> 350; "slow" -> 900; else -> 600 }
     val inFrom = if (vertical) slideInVertically(tween(ms)) { it * vSign } else slideInHorizontally(tween(ms)) { it * sign }
     val outTo = if (vertical) slideOutVertically(tween(ms)) { -it * vSign } else slideOutHorizontally(tween(ms)) { -it * sign }
+    // La diapositiva anterior se queda quieta hasta que la nueva termina de cubrirla
+    val keep = fadeOut(tween(durationMillis = 1, delayMillis = ms))
     return when (t?.type) {
         null, TransitionType.CUT -> EnterTransition.None togetherWith ExitTransition.None
         TransitionType.FADE, TransitionType.DISSOLVE, TransitionType.RANDOM_BARS -> fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
         TransitionType.PUSH -> inFrom togetherWith outTo
-        TransitionType.COVER -> inFrom togetherWith ExitTransition.KeepUntilTransitionsFinished
+        TransitionType.COVER -> inFrom togetherWith keep
         TransitionType.PULL -> (EnterTransition.None togetherWith outTo).apply { targetContentZIndex = -1f }
-        TransitionType.WIPE -> expandHorizontally(tween(ms), expandFrom = if (sign > 0) Alignment.Start else Alignment.End) togetherWith ExitTransition.KeepUntilTransitionsFinished
-        TransitionType.SPLIT -> expandHorizontally(tween(ms), expandFrom = Alignment.CenterHorizontally) togetherWith ExitTransition.KeepUntilTransitionsFinished
+        TransitionType.WIPE -> expandHorizontally(tween(ms), expandFrom = if (sign > 0) Alignment.Start else Alignment.End) togetherWith keep
+        TransitionType.SPLIT -> expandHorizontally(tween(ms), expandFrom = Alignment.CenterHorizontally) togetherWith keep
         TransitionType.ZOOM, TransitionType.CIRCLE -> (scaleIn(tween(ms), initialScale = 0.3f) + fadeIn(tween(ms))) togetherWith fadeOut(tween(ms))
     }
 }
