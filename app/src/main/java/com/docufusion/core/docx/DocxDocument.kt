@@ -1,0 +1,744 @@
+package com.docufusion.core.docx
+
+import org.w3c.dom.Element
+import java.io.Closeable
+import java.io.File
+import java.io.OutputStream
+import java.util.IdentityHashMap
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+/** Cambios de formato de carácter que el editor puede aplicar a una selección. */
+sealed class RunFormat {
+    data class Bold(val on: Boolean) : RunFormat()
+    data class Italic(val on: Boolean) : RunFormat()
+    data class Underline(val on: Boolean) : RunFormat()
+    data class Strike(val on: Boolean) : RunFormat()
+    data class Size(val pt: Float) : RunFormat()
+    data class Color(val hex: String?) : RunFormat()
+    data class Highlight(val name: String?) : RunFormat()
+    data class Font(val name: String) : RunFormat()
+    data class VerticalAlign(val value: String?) : RunFormat() // "superscript", "subscript" o null
+    object Clear : RunFormat()
+}
+
+sealed class Block(val key: Long, val el: Element) {
+    class Para(key: Long, el: Element) : Block(key, el)
+    class Table(key: Long, el: Element, val rows: List<List<List<Element>>>) : Block(key, el)
+    class Other(key: Long, el: Element, val label: String) : Block(key, el)
+}
+
+data class Span(val start: Int, val end: Int, val look: RunLook, val isObject: Boolean)
+
+data class Match(val paragraph: Element, val start: Int, val end: Int)
+
+/**
+ * Documento de Word abierto para edición. Todo lo que el editor no toca (secciones,
+ * encabezados, gráficos, campos, propiedades…) se guarda tal cual estaba.
+ */
+class DocxDocument private constructor(private val pkg: OoxmlPackage) : Closeable {
+
+    val mainPart = pkg.mainDocumentPart()
+    private val doc = pkg.xml(mainPart)
+    val body: Element get() = doc.documentElement.childW("body") ?: throw DocxException("Documento sin cuerpo")
+    private val theme = ThemeInfo.read(pkg, mainPart)
+    private var resolverCache: StyleResolver? = null
+    val styles: StyleResolver
+        get() = resolverCache ?: StyleResolver(
+            pkg.relatedPart(mainPart, RelType.STYLES)?.let { pkg.xml(it).documentElement }, theme
+        ).also { resolverCache = it }
+
+    private val keys = IdentityHashMap<Element, Long>()
+    private var nextKey = 1L
+    private val undoStack = ArrayDeque<Element>()
+    private val redoStack = ArrayDeque<Element>()
+
+    companion object {
+        fun open(file: File): DocxDocument = DocxDocument(OoxmlPackage.open(file))
+        fun createBlank(): DocxDocument = DocxDocument(OoxmlPackage.fromParts(BlankDocx.parts()))
+        private const val MAX_UNDO = 40
+    }
+
+    fun keyOf(e: Element): Long = keys.getOrPut(e) { nextKey++ }
+
+    // ------------------------------------------------------------------ estructura
+
+    fun blocks(): List<Block> {
+        val out = ArrayList<Block>()
+        fun add(container: Element) {
+            for (c in container.childElements()) {
+                if (c.namespaceURI != Ns.W) continue
+                when (c.localName) {
+                    "p" -> out.add(Block.Para(keyOf(c), c))
+                    "tbl" -> out.add(Block.Table(keyOf(c), c, tableCells(c)))
+                    "sdt" -> c.childW("sdtContent")?.let { add(it) }
+                    "customXml" -> add(c)
+                    "sectPr", "bookmarkStart", "bookmarkEnd", "proofErr", "permStart", "permEnd",
+                    "commentRangeStart", "commentRangeEnd" -> {}
+                    else -> out.add(Block.Other(keyOf(c), c, "Contenido especial (${c.localName})"))
+                }
+            }
+        }
+        add(body)
+        return out
+    }
+
+    private fun tableCells(tbl: Element): List<List<List<Element>>> =
+        tbl.childrenW("tr").map { tr ->
+            tr.childrenW("tc").map { tc -> tc.childElements().filter { it.isW("p") } }
+        }
+
+    /** Todos los párrafos editables (cuerpo, tablas, cuadros de texto), sin duplicados de compatibilidad. */
+    fun allParagraphs(): List<Element> = body.descendantsW("p").filter { p ->
+        var n = p.parentNode
+        var ok = true
+        while (n != null && n !== body) {
+            if (n is Element && n.namespaceURI == Ns.MC && n.localName == "Fallback") { ok = false; break }
+            n = n.parentNode
+        }
+        ok
+    }
+
+    // ------------------------------------------------------------------ lectura para la interfaz
+
+    fun text(p: Element): String = ParagraphText.text(p)
+
+    fun paragraphLook(p: Element): ParagraphLook = styles.paragraphLook(p)
+
+    fun spans(p: Element): List<Span> {
+        val out = ArrayList<Span>()
+        for (t in ParagraphText.tokens(p)) {
+            if (t.text.isEmpty()) continue
+            val look = styles.runLook(p, t.run)
+            val obj = t.kind == ParagraphText.Kind.OBJECT
+            val last = out.lastOrNull()
+            if (last != null && last.end == t.start && last.look == look && !obj && !last.isObject) {
+                out[out.size - 1] = last.copy(end = t.end)
+            } else out.add(Span(t.start, t.end, look, obj))
+        }
+        return out
+    }
+
+    /** Etiquetas de listas ("1.", "a)", "•") de cada párrafo numerado, en orden de documento. */
+    fun listLabels(): Map<Element, String> {
+        val numbering = Numbering.read(pkg, mainPart) ?: return emptyMap()
+        val out = IdentityHashMap<Element, String>()
+        val counters = HashMap<String, IntArray>()
+        val startedNum = HashSet<String>()
+        for (p in allParagraphs()) {
+            val look = styles.paragraphLook(p)
+            val numId = look.numId ?: continue
+            val def = numbering.definition(numId) ?: continue
+            val lvl = look.ilvl.coerceIn(0, 8)
+            val c = counters.getOrPut(def.abstractId) { IntArray(9) { 0 } }
+            if (startedNum.add(numId)) def.startOverrides.forEach { (l, v) -> c[l] = v - 1 }
+            c[lvl] += 1
+            if (c[lvl] < def.level(lvl).start) c[lvl] = def.level(lvl).start
+            for (k in lvl + 1 until 9) c[k] = 0
+            out[p] = def.label(lvl, c)
+        }
+        return out
+    }
+
+    fun wordCount(): Int = allParagraphs().sumOf { p ->
+        text(p).split(Regex("[\\s\\uFFFC]+")).count { it.isNotBlank() }
+    }
+
+    fun isFormatActive(p: Element, start: Int, end: Int, check: (RunLook) -> Boolean): Boolean {
+        val toks = ParagraphText.tokens(p).filter { it.text.isNotEmpty() && it.kind == ParagraphText.Kind.TEXT }
+        val inRange = if (start == end) {
+            listOfNotNull(toks.lastOrNull { it.start < start && start <= it.end } ?: toks.firstOrNull())
+        } else toks.filter { it.start < end && it.end > start }
+        if (inRange.isEmpty()) return check(styles.runLook(p, null))
+        return inRange.all { check(styles.runLook(p, it.run)) }
+    }
+
+    // ------------------------------------------------------------------ deshacer / rehacer
+
+    /** Guarda el estado actual del cuerpo antes de una operación. */
+    fun checkpoint() {
+        undoStack.addLast(body.cloneNode(true) as Element)
+        if (undoStack.size > MAX_UNDO) undoStack.removeFirst()
+        redoStack.clear()
+    }
+
+    val canUndo get() = undoStack.isNotEmpty()
+    val canRedo get() = redoStack.isNotEmpty()
+
+    fun undo(): Boolean {
+        val prev = undoStack.removeLastOrNull() ?: return false
+        redoStack.addLast(body.cloneNode(true) as Element)
+        doc.documentElement.replaceChild(prev, body)
+        return true
+    }
+
+    fun redo(): Boolean {
+        val next = redoStack.removeLastOrNull() ?: return false
+        undoStack.addLast(body.cloneNode(true) as Element)
+        doc.documentElement.replaceChild(next, body)
+        return true
+    }
+
+    // ------------------------------------------------------------------ edición de texto
+
+    fun setText(p: Element, text: String) = ParagraphText.setText(p, text)
+
+    fun applyFormat(p: Element, start: Int, end: Int, format: RunFormat) {
+        if (end <= start) {
+            // Sin selección: se aplica a la marca de párrafo (texto que se escriba en un párrafo vacío).
+            if (text(p).isEmpty()) applyToRPr(ensureOrdered(ensurePPr(p), "rPr", SchemaOrder.PPR), format)
+            return
+        }
+        for (r in ParagraphText.runsInRange(p, start, end, split = true)) applyToRPr(ensureRPr(r), format)
+    }
+
+    private fun applyToRPr(rPr: Element, f: RunFormat) {
+        fun toggle(name: String, on: Boolean) {
+            val e = rPr.wNew(name)
+            if (!on) e.setW("val", "0")
+            setOrdered(rPr, e, SchemaOrder.RPR)
+        }
+        fun set(name: String, vararg attrs: Pair<String, String>) {
+            val e = rPr.wNew(name)
+            for ((k, v) in attrs) e.setW(k, v)
+            setOrdered(rPr, e, SchemaOrder.RPR)
+        }
+        fun drop(name: String) { rPr.childW(name)?.remove() }
+        when (f) {
+            is RunFormat.Bold -> { toggle("b", f.on); toggle("bCs", f.on) }
+            is RunFormat.Italic -> { toggle("i", f.on); toggle("iCs", f.on) }
+            is RunFormat.Underline -> set("u", "val" to if (f.on) "single" else "none")
+            is RunFormat.Strike -> toggle("strike", f.on)
+            is RunFormat.Size -> {
+                val hp = (f.pt * 2).roundToInt().coerceIn(2, 3276).toString()
+                set("sz", "val" to hp); set("szCs", "val" to hp)
+            }
+            is RunFormat.Color -> if (f.hex == null) drop("color") else set("color", "val" to f.hex.removePrefix("#").uppercase())
+            is RunFormat.Highlight -> if (f.name == null) { drop("highlight"); drop("shd") } else set("highlight", "val" to f.name)
+            is RunFormat.Font -> set("rFonts", "ascii" to f.name, "hAnsi" to f.name, "cs" to f.name, "eastAsia" to f.name)
+            is RunFormat.VerticalAlign -> if (f.value == null) drop("vertAlign") else set("vertAlign", "val" to f.value)
+            RunFormat.Clear -> rPr.childElements()
+                .filter { it.namespaceURI == Ns.W && it.localName !in setOf("rStyle", "ins", "del", "rPrChange") }
+                .forEach { it.remove() }
+        }
+    }
+
+    // ------------------------------------------------------------------ formato de párrafo
+
+    fun setAlignment(p: Element, a: Alignment) {
+        val jc = p.wNew("jc")
+        jc.setW("val", when (a) { Alignment.LEFT -> "left"; Alignment.CENTER -> "center"; Alignment.RIGHT -> "right"; Alignment.JUSTIFY -> "both" })
+        setOrdered(ensurePPr(p), jc, SchemaOrder.PPR)
+    }
+
+    fun setParagraphStyle(p: Element, styleId: String?) {
+        val pPr = ensurePPr(p)
+        if (styleId == null) { pPr.childW("pStyle")?.remove(); return }
+        val ps = p.wNew("pStyle"); ps.setW("val", styleId)
+        setOrdered(pPr, ps, SchemaOrder.PPR)
+    }
+
+    /** Aplica "Título N" (1-3) o vuelve al estilo normal (level = 0). Crea el estilo si no existe. */
+    fun setHeading(p: Element, level: Int) {
+        if (level <= 0) { setParagraphStyle(p, styles.defaultParagraphStyle); return }
+        val id = styles.findStyleByName("heading $level") ?: ensureHeadingStyle(level)
+        setParagraphStyle(p, id)
+    }
+
+    private fun ensureHeadingStyle(level: Int): String {
+        val part = pkg.relatedPart(mainPart, RelType.STYLES) ?: throw DocxException("El documento no tiene estilos")
+        val sd = pkg.xml(part)
+        var id = "Heading$level"
+        var n = 2
+        while (sd.documentElement.childrenW("style").any { it.wAttr("styleId") == id }) { id = "Heading${level}_$n"; n++ }
+        val size = when (level) { 1 -> 32; 2 -> 26; else -> 24 }
+        val xml = """<w:style xmlns:w="${Ns.W}" w:type="paragraph" w:styleId="$id"><w:name w:val="heading $level"/>""" +
+            (styles.defaultParagraphStyle?.let { """<w:basedOn w:val="$it"/>""" } ?: "") +
+            """<w:qFormat/><w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="${level - 1}"/></w:pPr>""" +
+            """<w:rPr><w:b/><w:color w:val="1F3864"/><w:sz w:val="$size"/><w:szCs w:val="$size"/></w:rPr></w:style>"""
+        val el = sd.importNode(Xml.parse(xml.toByteArray()).documentElement, true)
+        sd.documentElement.appendChild(el)
+        resolverCache = null
+        return id
+    }
+
+    fun changeIndent(p: Element, deltaTwips: Int) {
+        val look = paragraphLook(p)
+        if (look.numId != null) { changeListLevel(p, if (deltaTwips > 0) 1 else -1); return }
+        val ind = ensureOrdered(ensurePPr(p), "ind", SchemaOrder.PPR)
+        val cur = (ind.wAttr("left") ?: ind.wAttr("start"))?.toIntOrNull() ?: look.indentLeftTwips
+        ind.removeW("start")
+        ind.setW("left", (cur + deltaTwips).coerceAtLeast(0).toString())
+    }
+
+    // ------------------------------------------------------------------ listas
+
+    fun toggleList(p: Element, numbered: Boolean) {
+        val look = paragraphLook(p)
+        val numbering = Numbering.read(pkg, mainPart)
+        val currentIsNumbered = look.numId?.let { numbering?.definition(it)?.level(0)?.format?.let { f -> f != "bullet" } }
+        val pPr = ensurePPr(p)
+        if (look.numId != null && currentIsNumbered == numbered) {
+            // Quitar la lista
+            val np = p.wNew("numPr")
+            val id = p.wNew("numId"); id.setW("val", "0"); np.appendChild(id)
+            if (pPr.childW("numPr") != null && styleHasNumbering(look.styleId) == false) pPr.childW("numPr")?.remove()
+            else setOrdered(pPr, np, SchemaOrder.PPR)
+            return
+        }
+        val numId = Numbering.ensureSimpleList(pkg, mainPart, numbered)
+        val np = p.wNew("numPr")
+        val ilvl = p.wNew("ilvl"); ilvl.setW("val", look.ilvl.coerceIn(0, 8).toString())
+        val nid = p.wNew("numId"); nid.setW("val", numId)
+        np.appendChild(ilvl); np.appendChild(nid)
+        setOrdered(pPr, np, SchemaOrder.PPR)
+        val listStyle = styles.findStyleByName("list paragraph")
+        if (listStyle != null && (look.styleId == null || look.styleId == styles.defaultParagraphStyle)) {
+            setParagraphStyle(p, listStyle)
+        }
+    }
+
+    private fun styleHasNumbering(styleId: String?): Boolean {
+        if (styleId == null) return false
+        val part = pkg.relatedPart(mainPart, RelType.STYLES) ?: return false
+        val s = pkg.xml(part).documentElement.childrenW("style").firstOrNull { it.wAttr("styleId") == styleId } ?: return false
+        return s.childW("pPr")?.childW("numPr") != null
+    }
+
+    fun changeListLevel(p: Element, delta: Int) {
+        val pPr = p.childW("pPr") ?: return
+        val np = pPr.childW("numPr") ?: return
+        val ilvl = np.childW("ilvl") ?: p.wNew("ilvl").also { np.insertBefore(it, np.firstChild) }
+        val cur = ilvl.wAttr("val")?.toIntOrNull() ?: 0
+        ilvl.setW("val", (cur + delta).coerceIn(0, 8).toString())
+    }
+
+    // ------------------------------------------------------------------ párrafos y bloques
+
+    /** Divide el párrafo en [pos] (tecla Intro). Devuelve el párrafo nuevo. */
+    fun splitParagraph(p: Element, pos: Int): Element {
+        val len = text(p).length
+        val newP = p.cloneNode(true) as Element
+        (p.parentNode as Element).insertAfter(newP, p)
+        // El salto de sección (si lo hay) se queda en el último párrafo.
+        p.childW("pPr")?.childW("sectPr")?.remove()
+        newP.allDescendants().filter {
+            it.isW("bookmarkStart") || it.isW("bookmarkEnd") || it.isW("commentRangeStart") || it.isW("commentRangeEnd")
+        }.forEach { it.remove() }
+        stripW14(newP)
+        ParagraphText.delete(p, pos, len)
+        ParagraphText.delete(newP, 0, pos)
+        if (pos >= len) {
+            // Al final de un título, el siguiente párrafo usa el estilo "siguiente" (normalmente Normal).
+            val styleId = paragraphLook(p).styleId
+            val next = styleId?.let { nextStyleOf(it) }
+            if (next != null && next != styleId) setParagraphStyle(newP, next)
+        }
+        return newP
+    }
+
+    private fun nextStyleOf(id: String): String? {
+        val part = pkg.relatedPart(mainPart, RelType.STYLES) ?: return null
+        return pkg.xml(part).documentElement.childrenW("style").firstOrNull { it.wAttr("styleId") == id }
+            ?.childW("next")?.wAttr("val")
+    }
+
+    /** Une el párrafo con el anterior. Devuelve (párrafo anterior, posición del cursor) o null. */
+    fun mergeWithPrevious(p: Element): Pair<Element, Int>? {
+        var prev = p.previousSibling
+        while (prev != null && prev !is Element) prev = prev.previousSibling
+        if (prev !is Element || !prev.isW("p")) return null
+        val caret = text(prev).length
+        val sect = p.childW("pPr")?.childW("sectPr")
+        for (c in p.childElements()) if (!c.isW("pPr")) prev.appendChild(c)
+        if (sect != null) setOrdered(ensurePPr(prev), sect, SchemaOrder.PPR)
+        p.remove()
+        return prev to caret
+    }
+
+    fun insertParagraphAfter(ref: Element?, text: String = ""): Element {
+        val p = doc.w("p")
+        if (ref != null) {
+            // Hereda el estilo del párrafo de referencia (sin numeración ni saltos de sección).
+            ref.childW("pPr")?.let { pPr ->
+                val copy = pPr.cloneNode(true) as Element
+                copy.childW("sectPr")?.remove()
+                copy.childW("pageBreakBefore")?.remove()
+                copy.childW("numPr")?.remove()
+                p.appendChild(copy)
+            }
+            // Después de un título se continúa con su estilo "siguiente" (normalmente Normal).
+            val styleId = paragraphLook(ref).styleId
+            styleId?.let { nextStyleOf(it) }?.takeIf { it != styleId }?.let { setParagraphStyle(p, it) }
+            (ref.parentNode as Element).insertAfter(p, ref)
+        } else {
+            val first = body.firstChild
+            if (first == null) body.appendChild(p) else body.insertBefore(p, first)
+        }
+        if (text.isNotEmpty()) ParagraphText.insert(p, 0, text)
+        return p
+    }
+
+    fun deleteBlock(el: Element) {
+        val parent = el.parentNode as? Element ?: return
+        val hasSect = el.childW("pPr")?.childW("sectPr") != null
+        val onlyParaInCell = parent.isW("tc") && parent.childrenW("p").size <= 1 && el.isW("p")
+        if (hasSect || onlyParaInCell) {
+            if (el.isW("p")) ParagraphText.delete(el, 0, text(el).length)
+            return
+        }
+        el.remove()
+        if (body.childrenW("p").isEmpty() && body.childrenW("tbl").isEmpty()) {
+            val sect = body.childW("sectPr")
+            val p = doc.w("p")
+            if (sect != null) body.insertBefore(p, sect) else body.appendChild(p)
+        }
+        ensureParagraphAfterTables()
+    }
+
+    fun moveBlock(el: Element, up: Boolean): Boolean {
+        val parent = el.parentNode as? Element ?: return false
+        val siblings = parent.childElements().filter { it.isW("p") || it.isW("tbl") || it.isW("sdt") }
+        val i = siblings.indexOf(el)
+        if (i < 0) return false
+        if (up) {
+            if (i == 0) return false
+            parent.insertBefore(el, siblings[i - 1])
+        } else {
+            if (i >= siblings.size - 1) return false
+            parent.insertAfter(el, siblings[i + 1])
+        }
+        ensureParagraphAfterTables()
+        return true
+    }
+
+    fun duplicateBlock(el: Element): Element {
+        val copy = el.cloneNode(true) as Element
+        copy.allDescendants(includeSelf = true).filter { it.isW("sectPr") }.forEach { it.remove() }
+        stripW14(copy)
+        renumberDrawings(copy)
+        (el.parentNode as Element).insertAfter(copy, el)
+        return copy
+    }
+
+    fun insertPageBreakAfter(ref: Element): Element {
+        val p = doc.w("p")
+        val r = doc.w("r")
+        val br = doc.w("br"); br.setW("type", "page")
+        r.appendChild(br); p.appendChild(r)
+        (ref.parentNode as Element).insertAfter(p, ref)
+        return p
+    }
+
+    // ------------------------------------------------------------------ tablas
+
+    fun insertTableAfter(ref: Element, rows: Int, cols: Int): Element {
+        val r = rows.coerceIn(1, 200)
+        val c = cols.coerceIn(1, 30)
+        val totalWidth = textWidthTwips()
+        val colW = totalWidth / c
+        val tbl = doc.w("tbl")
+        val tblPr = doc.w("tblPr")
+        val grid = styles.findStyleByName("table grid")
+        if (grid != null) {
+            val ts = doc.w("tblStyle"); ts.setW("val", grid); tblPr.appendChild(ts)
+        }
+        val tw = doc.w("tblW"); tw.setW("w", "0"); tw.setW("type", "auto"); tblPr.appendChild(tw)
+        if (grid == null) {
+            val borders = doc.w("tblBorders")
+            for (side in listOf("top", "left", "bottom", "right", "insideH", "insideV")) {
+                val b = doc.w(side); b.setW("val", "single"); b.setW("sz", "4"); b.setW("space", "0"); b.setW("color", "auto")
+                borders.appendChild(b)
+            }
+            tblPr.appendChild(borders)
+        }
+        val look = doc.w("tblLook"); look.setW("val", "04A0"); look.setW("firstRow", "1"); look.setW("lastRow", "0")
+        look.setW("firstColumn", "1"); look.setW("lastColumn", "0"); look.setW("noHBand", "0"); look.setW("noVBand", "1")
+        tblPr.appendChild(look)
+        tbl.appendChild(tblPr)
+        val tblGrid = doc.w("tblGrid")
+        repeat(c) { val g = doc.w("gridCol"); g.setW("w", colW.toString()); tblGrid.appendChild(g) }
+        tbl.appendChild(tblGrid)
+        repeat(r) {
+            val tr = doc.w("tr")
+            repeat(c) {
+                val tc = doc.w("tc")
+                val tcPr = doc.w("tcPr")
+                val tcW = doc.w("tcW"); tcW.setW("w", colW.toString()); tcW.setW("type", "dxa")
+                tcPr.appendChild(tcW); tc.appendChild(tcPr)
+                tc.appendChild(doc.w("p"))
+                tr.appendChild(tc)
+            }
+            tbl.appendChild(tr)
+        }
+        (ref.parentNode as Element).insertAfter(tbl, ref)
+        ensureParagraphAfterTables()
+        return tbl
+    }
+
+    fun addTableRow(tbl: Element) {
+        val last = tbl.childrenW("tr").lastOrNull() ?: return
+        val copy = last.cloneNode(true) as Element
+        stripW14(copy)
+        for (tc in copy.childrenW("tc")) {
+            val paras = tc.childrenW("p")
+            paras.drop(1).forEach { it.remove() }
+            paras.firstOrNull()?.let { ParagraphText.delete(it, 0, text(it).length) }
+            tc.childElements().filter { it.isW("tbl") }.forEach { it.remove() }
+        }
+        tbl.insertAfter(copy, last)
+    }
+
+    fun deleteTableRow(tbl: Element, rowIndex: Int) {
+        val rows = tbl.childrenW("tr")
+        if (rows.size <= 1) { deleteBlock(tbl); return }
+        rows.getOrNull(rowIndex)?.remove()
+    }
+
+    /** Word exige un párrafo después de una tabla al final del cuerpo o de una celda. */
+    private fun ensureParagraphAfterTables() {
+        val last = body.childElements().lastOrNull { !it.isW("sectPr") }
+        if (last != null && last.isW("tbl")) {
+            val p = doc.w("p")
+            body.insertAfter(p, last)
+        }
+    }
+
+    // ------------------------------------------------------------------ imágenes
+
+    /** Inserta una imagen en un párrafo nuevo tras [ref], ajustada al ancho de la página. */
+    fun insertImageAfter(ref: Element, bytes: ByteArray, extension: String, widthPx: Int, heightPx: Int): Element {
+        val ext = extension.lowercase().removePrefix(".").let { if (it == "jpeg") "jpg" else it }
+        val media = pkg.uniqueName("word/media/imagen_${System.currentTimeMillis()}.$ext")
+        pkg.putBytes(media, bytes)
+        pkg.ensureDefault(ext, ContentTypes.forImageExtension(ext))
+        val rid = pkg.rels(mainPart).addToPart(RelType.IMAGE, media)
+
+        val maxEmu = textWidthTwips().toLong() * 635L
+        var cx = widthPx.coerceAtLeast(1).toLong() * 9525L
+        var cy = heightPx.coerceAtLeast(1).toLong() * 9525L
+        if (cx > maxEmu) { cy = cy * maxEmu / cx; cx = maxEmu }
+        val id = nextDocPrId()
+        val xml = """<w:p xmlns:w="${Ns.W}" xmlns:wp="${Ns.WP}" xmlns:a="${Ns.A}" xmlns:pic="${Ns.PIC}" xmlns:r="${Ns.R}">""" +
+            """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/>""" +
+            """<wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="$id" name="Imagen $id"/>""" +
+            """<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>""" +
+            """<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>""" +
+            """<pic:nvPicPr><pic:cNvPr id="$id" name="imagen.$ext"/><pic:cNvPicPr/></pic:nvPicPr>""" +
+            """<pic:blipFill><a:blip r:embed="$rid"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>""" +
+            """<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>""" +
+            """</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"""
+        val p = doc.importNode(Xml.parse(xml.toByteArray()).documentElement, true) as Element
+        val jc = p.wNew("jc"); jc.setW("val", "center")
+        setOrdered(ensurePPr(p), jc, SchemaOrder.PPR)
+        (ref.parentNode as Element).insertAfter(p, ref)
+        return p
+    }
+
+    private fun nextDocPrId(): Int =
+        (doc.documentElement.descendants(Ns.WP, "docPr").mapNotNull { it.getAttribute("id").toIntOrNull() }.maxOrNull() ?: 0) + 1
+
+    private fun renumberDrawings(root: Element) {
+        var id = nextDocPrId()
+        for (d in root.descendants(Ns.WP, "docPr")) d.setAttribute("id", (id++).toString())
+    }
+
+    private fun stripW14(root: Element) {
+        for (e in root.allDescendants(includeSelf = true)) {
+            if (e.hasAttributeNS(Ns.W14, "paraId")) e.removeAttributeNS(Ns.W14, "paraId")
+            if (e.hasAttributeNS(Ns.W14, "textId")) e.removeAttributeNS(Ns.W14, "textId")
+        }
+    }
+
+    /** Ancho útil de la página (sin márgenes) en twips. */
+    private fun textWidthTwips(): Int {
+        val sect = body.childW("sectPr")
+        val w = sect?.childW("pgSz")?.wAttr("w")?.toIntOrNull() ?: 12240
+        val m = sect?.childW("pgMar")
+        val l = m?.wAttr("left")?.toIntOrNull() ?: 1440
+        val r = m?.wAttr("right")?.toIntOrNull() ?: 1440
+        return (w - l - r).coerceAtLeast(2000)
+    }
+
+    /** Partes de imagen (word/media/…) que aparecen dentro del párrafo, para previsualizarlas. */
+    fun imagePartsIn(p: Element): List<String> {
+        val ids = p.descendants(Ns.A, "blip").map { it.getAttributeNS(Ns.R, "embed") } +
+            p.allDescendants().filter { it.localName == "imagedata" }.map { it.getAttributeNS(Ns.R, "id") }
+        val rels = pkg.rels(mainPart)
+        return ids.filter { it.isNotEmpty() }.mapNotNull { id ->
+            rels.byId(id)?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) }
+        }.distinct()
+    }
+
+    fun readPart(name: String): ByteArray = pkg.bytes(name)
+
+    /** Índice del bloque (en [blocks]) que contiene el elemento. */
+    fun topLevelBlockOf(e: Element): Element? {
+        var n: org.w3c.dom.Node? = e
+        while (n != null) {
+            val parent = n.parentNode
+            if (parent === body || (parent is Element && parent.isW("sdtContent") && parent.parentNode?.parentNode === body)) {
+                return n as? Element
+            }
+            n = parent
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------------ buscar y reemplazar
+
+    fun find(query: String, matchCase: Boolean): List<Match> {
+        if (query.isEmpty()) return emptyList()
+        val out = ArrayList<Match>()
+        for (p in allParagraphs()) {
+            val t = text(p)
+            var i = t.indexOf(query, 0, ignoreCase = !matchCase)
+            while (i >= 0) {
+                out.add(Match(p, i, i + query.length))
+                i = t.indexOf(query, i + query.length, ignoreCase = !matchCase)
+            }
+        }
+        return out
+    }
+
+    /** Reemplaza todas las apariciones conservando el formato de cada una. Devuelve cuántas. */
+    fun replaceAll(query: String, replacement: String, matchCase: Boolean): Int {
+        val matches = find(query, matchCase)
+        if (matches.isEmpty()) return 0
+        for ((p, list) in matches.groupBy { it.paragraph }) {
+            for (m in list.sortedByDescending { it.start }) ParagraphText.replace(p, m.start, m.end, replacement)
+        }
+        return matches.size
+    }
+
+    // ------------------------------------------------------------------ guardar
+
+    fun save(out: OutputStream) = pkg.save(out)
+
+    override fun close() = pkg.close()
+}
+
+/** Lectura y creación de definiciones de listas (numbering.xml). */
+internal class Numbering private constructor(private val root: Element) {
+
+    class Level(val format: String, val text: String, val start: Int)
+
+    inner class Definition(val abstractId: String, private val abstract: Element, val startOverrides: Map<Int, Int>) {
+        fun level(i: Int): Level {
+            val lvl = abstract.childrenW("lvl").firstOrNull { it.wAttr("ilvl") == i.toString() }
+                ?: return Level("decimal", "%${i + 1}.", 1)
+            return Level(
+                lvl.childW("numFmt")?.wAttr("val") ?: "decimal",
+                lvl.childW("lvlText")?.wAttr("val") ?: "",
+                lvl.childW("start")?.wAttr("val")?.toIntOrNull() ?: 1,
+            )
+        }
+
+        fun label(lvl: Int, counters: IntArray): String {
+            val l = level(lvl)
+            if (l.format == "bullet") {
+                val ch = l.text.firstOrNull() ?: '•'
+                return when {
+                    ch.code in 0xF000..0xF0FF || ch == '·' -> "•"
+                    ch == 'o' -> "◦"
+                    ch == '§' -> "▪"
+                    else -> ch.toString()
+                }
+            }
+            if (l.format == "none") return ""
+            var s = l.text
+            for (k in 0..lvl) s = s.replace("%${k + 1}", format(level(k).format, counters[k].coerceAtLeast(1)))
+            return s
+        }
+    }
+
+    fun definition(numId: String): Definition? {
+        val num = root.childrenW("num").firstOrNull { it.wAttr("numId") == numId } ?: return null
+        val absId = num.childW("abstractNumId")?.wAttr("val") ?: return null
+        val abs = root.childrenW("abstractNum").firstOrNull { it.wAttr("abstractNumId") == absId } ?: return null
+        val overrides = num.childrenW("lvlOverride").mapNotNull { o ->
+            val l = o.wAttr("ilvl")?.toIntOrNull() ?: return@mapNotNull null
+            val s = o.childW("startOverride")?.wAttr("val")?.toIntOrNull() ?: return@mapNotNull null
+            l to s
+        }.toMap()
+        return Definition(absId, abs, overrides)
+    }
+
+    companion object {
+        fun read(pkg: OoxmlPackage, mainPart: String): Numbering? {
+            val part = pkg.relatedPart(mainPart, RelType.NUMBERING) ?: return null
+            return Numbering(pkg.xml(part).documentElement)
+        }
+
+        fun format(fmt: String, n: Int): String = when (fmt) {
+            "lowerLetter" -> letters(n).lowercase()
+            "upperLetter" -> letters(n)
+            "lowerRoman" -> roman(n).lowercase()
+            "upperRoman" -> roman(n)
+            "decimalZero" -> if (n < 10) "0$n" else "$n"
+            else -> n.toString()
+        }
+
+        private fun letters(n: Int): String {
+            val c = ('A' + (n - 1) % 26)
+            return c.toString().repeat((n - 1) / 26 + 1)
+        }
+
+        private fun roman(n: Int): String {
+            val vals = intArrayOf(1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1)
+            val syms = arrayOf("M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I")
+            var x = n; val sb = StringBuilder()
+            for (i in vals.indices) while (x >= vals[i]) { sb.append(syms[i]); x -= vals[i] }
+            return sb.toString()
+        }
+
+        /** Devuelve (creándola si hace falta) una lista simple con viñetas o numerada. */
+        fun ensureSimpleList(pkg: OoxmlPackage, mainPart: String, numbered: Boolean): String {
+            val part = pkg.relatedPart(mainPart, RelType.NUMBERING) ?: run {
+                val name = pkg.uniqueName("word/numbering.xml")
+                val d = Xml.newDocument()
+                d.appendChild(d.createElementNS(Ns.W, "w:numbering"))
+                pkg.putXml(name, d)
+                pkg.setOverride(name, ContentTypes.NUMBERING)
+                pkg.rels(mainPart).addToPart(RelType.NUMBERING, name)
+                name
+            }
+            val d = pkg.xml(part)
+            val root = d.documentElement
+            val marker = if (numbered) "DocuFusionNumbered" else "DocuFusionBullets"
+            root.childrenW("abstractNum").firstOrNull { it.childW("name")?.wAttr("val") == marker }?.let { abs ->
+                val absId = abs.wAttr("abstractNumId")
+                root.childrenW("num").firstOrNull { it.childW("abstractNumId")?.wAttr("val") == absId }
+                    ?.wAttr("numId")?.let { return it }
+            }
+            val absId = (root.childrenW("abstractNum").mapNotNull { it.wAttr("abstractNumId")?.toIntOrNull() }.maxOrNull() ?: -1) + 1
+            val numId = (root.childrenW("num").mapNotNull { it.wAttr("numId")?.toIntOrNull() }.maxOrNull() ?: 0) + 1
+            val sb = StringBuilder()
+            sb.append("""<w:abstractNum xmlns:w="${Ns.W}" w:abstractNumId="$absId">""")
+            sb.append("""<w:nsid w:val="${"%08X".format(Random.nextInt())}"/><w:multiLevelType w:val="hybridMultilevel"/>""")
+            sb.append("""<w:name w:val="$marker"/>""")
+            val bullets = listOf("•", "◦", "▪")
+            val fmts = listOf("decimal", "lowerLetter", "lowerRoman")
+            for (i in 0..8) {
+                val left = 720 * (i + 1)
+                sb.append("""<w:lvl w:ilvl="$i"><w:start w:val="1"/>""")
+                if (numbered) {
+                    val fmt = fmts[i % 3]
+                    sb.append("""<w:numFmt w:val="$fmt"/><w:lvlText w:val="%${i + 1}${if (fmt == "decimal") "." else ")"}"/>""")
+                } else {
+                    sb.append("""<w:numFmt w:val="bullet"/><w:lvlText w:val="${bullets[i % 3]}"/>""")
+                }
+                sb.append("""<w:lvlJc w:val="left"/><w:pPr><w:ind w:left="$left" w:hanging="360"/></w:pPr></w:lvl>""")
+            }
+            sb.append("</w:abstractNum>")
+            val abs = d.importNode(Xml.parse(sb.toString().toByteArray()).documentElement, true) as Element
+            val firstNum = root.childrenW("num").firstOrNull() ?: root.childW("numIdMacAtCleanup")
+            if (firstNum != null) root.insertBefore(abs, firstNum) else root.appendChild(abs)
+            val num = d.w("num"); num.setW("numId", numId.toString())
+            val an = d.w("abstractNumId"); an.setW("val", absId.toString()); num.appendChild(an)
+            val cleanup = root.childW("numIdMacAtCleanup")
+            if (cleanup != null) root.insertBefore(num, cleanup) else root.appendChild(num)
+            return numId.toString()
+        }
+    }
+}

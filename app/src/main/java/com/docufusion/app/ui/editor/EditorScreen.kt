@@ -1,0 +1,438 @@
+@file:Suppress("DEPRECATION")
+package com.docufusion.app.ui.editor
+
+import android.app.Application
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.FormatAlignLeft
+import androidx.compose.material.icons.filled.FormatAlignRight
+import androidx.compose.material.icons.filled.FormatIndentDecrease
+import androidx.compose.material.icons.filled.FormatIndentIncrease
+import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Redo
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.FormatAlignCenter
+import androidx.compose.material.icons.filled.FormatAlignJustify
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatClear
+import androidx.compose.material.icons.filled.FormatColorFill
+import androidx.compose.material.icons.filled.FormatColorText
+import androidx.compose.material.icons.filled.FormatItalic
+import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.FormatStrikethrough
+import androidx.compose.material.icons.filled.FormatUnderlined
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Superscript
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.docufusion.app.AppViewModel
+import com.docufusion.app.Screen
+import com.docufusion.app.fileStore
+import com.docufusion.app.io.DocType
+import com.docufusion.app.io.Mime
+import com.docufusion.app.ui.common.BusyOverlay
+import com.docufusion.app.ui.common.ErrorDialog
+import com.docufusion.app.ui.theme.DocColors
+import com.docufusion.core.docx.Alignment as DocAlign
+import com.docufusion.core.docx.Block
+import com.docufusion.core.docx.RunFormat
+import kotlinx.coroutines.launch
+import org.w3c.dom.Element
+
+private val TEXT_COLORS = listOf(null, "000000", "C00000", "FF0000", "FFC000", "00B050", "0070C0", "002060", "7030A0", "7F7F7F")
+private val HIGHLIGHT_COLORS = listOf(null to "Ninguno", "yellow" to "Amarillo", "green" to "Verde", "cyan" to "Cian",
+    "magenta" to "Magenta", "red" to "Rojo", "lightGray" to "Gris")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
+    val vm: EditorViewModel = viewModel(key = "editor:" + (screen.file?.absolutePath ?: "blank:${screen.hashCode()}"))
+    LaunchedEffect(screen) { vm.load(screen.file, screen.name, screen.uri) }
+    val context = LocalContext.current
+    val store = (context.applicationContext as Application).fileStore
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+
+    var menu by remember { mutableStateOf(false) }
+    var showFind by remember { mutableStateOf(false) }
+    var confirmExit by remember { mutableStateOf(false) }
+
+    fun recordSaved(f: java.io.File) = app.record(f, vm.title, DocType.DOCX, "Editado", vm.sourceUri)
+
+    val saveAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(Mime.DOCX)) { uri ->
+        if (uri != null) vm.saveAs(uri) { f ->
+            vm.title = store.displayName(uri)
+            recordSaved(f)
+        }
+    }
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.insertImage(uri)
+    }
+
+    LaunchedEffect(vm.message) { vm.message?.let { snackbar.showSnackbar(it); vm.message = null } }
+    LaunchedEffect(vm.scrollToBlock) { vm.scrollToBlock?.let { listState.animateScrollToItem(it); vm.scrollToBlock = null } }
+
+    BackHandler {
+        if (vm.dirty) confirmExit = true else app.back()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = DocColors.Word, titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White, actionIconContentColor = Color.White,
+                ),
+                navigationIcon = {
+                    IconButton(onClick = { if (vm.dirty) confirmExit = true else app.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver")
+                    }
+                },
+                title = {
+                    Column {
+                        Text(vm.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        Text(if (vm.dirty) "Cambios sin guardar" else "Guardado", style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.8f))
+                    }
+                },
+                actions = {
+                    val d = vm.doc
+                    @Suppress("UNUSED_VARIABLE") val v = vm.version
+                    IconButton(onClick = vm::undo, enabled = d?.canUndo == true) { Icon(Icons.Filled.Undo, "Deshacer") }
+                    IconButton(onClick = vm::redo, enabled = d?.canRedo == true) { Icon(Icons.Filled.Redo, "Rehacer") }
+                    IconButton(onClick = {
+                        if (vm.sourceUri == null) saveAs.launch(vm.title.let { if (it.endsWith(".docx", true)) it else "$it.docx" })
+                        else vm.save { recordSaved(it) }
+                    }) { Icon(Icons.Filled.Save, "Guardar") }
+                    Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Guardar como…") }, onClick = {
+                                menu = false; saveAs.launch(vm.title.let { if (it.endsWith(".docx", true)) it else "$it.docx" })
+                            })
+                            DropdownMenuItem(text = { Text("Compartir") }, onClick = {
+                                menu = false
+                                scope.launch { vm.saveToFile()?.let { context.startActivity(store.shareIntent(listOf(it), Mime.DOCX)) } }
+                            })
+                            DropdownMenuItem(text = { Text("Buscar y reemplazar") }, leadingIcon = { Icon(Icons.Filled.Search, null) },
+                                onClick = { menu = false; showFind = true })
+                            DropdownMenuItem(text = { Text("Acercar") }, onClick = { vm.zoom = (vm.zoom + 0.15f).coerceAtMost(2f) })
+                            DropdownMenuItem(text = { Text("Alejar") }, onClick = { vm.zoom = (vm.zoom - 0.15f).coerceAtLeast(0.6f) })
+                            DropdownMenuItem(text = { Text("Contar palabras") }, onClick = {
+                                menu = false; vm.message = "${vm.wordCount()} palabras"
+                            })
+                        }
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = { FormatToolbar(vm, onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) },
+    ) { padding ->
+        Box(Modifier.padding(padding).fillMaxSize().background(Color(0xFFE9EDF3))) {
+            // La "hoja" de papel
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+            ) {
+                items(vm.blocks, key = { it.key }) { b ->
+                    Surface(color = Color.White, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
+                        Box(Modifier.padding(horizontal = 18.dp)) { BlockView(vm, b) }
+                    }
+                }
+                item { Box(Modifier.fillMaxWidth().background(Color.White).padding(40.dp).clickable { vm.insertParagraph() }) }
+            }
+        }
+        BusyOverlay(vm.busy)
+        ErrorDialog(vm.error) { vm.error = null; if (vm.doc == null) app.back() }
+    }
+
+    if (showFind) FindReplaceDialog(vm) { showFind = false }
+    if (confirmExit) AlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { Text("¿Guardar los cambios?") },
+        text = { Text("Has modificado \"${vm.title}\".") },
+        confirmButton = {
+            Button(onClick = {
+                confirmExit = false
+                if (vm.sourceUri == null) saveAs.launch(vm.title) else vm.save { recordSaved(it); app.back() }
+            }) { Text("Guardar") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { confirmExit = false; app.back() }) { Text("Descartar") }
+                TextButton(onClick = { confirmExit = false }) { Text("Cancelar") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun BlockView(vm: EditorViewModel, b: Block) {
+    when (b) {
+        is Block.Para -> ParagraphEditor(vm, b.el)
+        is Block.Table -> TableView(vm, b)
+        is Block.Other -> Text(b.label, Modifier.padding(8.dp).background(Color(0x11000000), RoundedCornerShape(6.dp)).padding(8.dp),
+            color = Color.DarkGray)
+    }
+}
+
+@Composable
+private fun TableView(vm: EditorViewModel, t: Block.Table) {
+    val line = Color(0xFF9AA5B1)
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).border(1.dp, line)) {
+        for (row in t.rows) {
+            Row(Modifier.fillMaxWidth()) {
+                for (cell in row) {
+                    val span = cell.firstOrNull()?.let { gridSpanOf(it) } ?: 1
+                    Column(Modifier.weight(span.toFloat()).border(0.5.dp, line).padding(4.dp)) {
+                        if (cell.isEmpty()) Text(" ")
+                        for (p in cell) ParagraphEditor(vm, p, compact = true)
+                    }
+                }
+            }
+        }
+        TextButton(onClick = { vm.addRow(t.el) }) { Icon(Icons.Filled.Add, null); Text(" Fila") }
+    }
+}
+
+private fun gridSpanOf(p: Element): Int {
+    val tc = p.parentNode as? Element ?: return 1
+    val tcPr = tc.getElementsByTagNameNS(com.docufusion.core.docx.Ns.W, "gridSpan")
+    if (tcPr.length == 0) return 1
+    val e = tcPr.item(0) as Element
+    return e.getAttributeNS(com.docufusion.core.docx.Ns.W, "val").toIntOrNull()?.coerceIn(1, 30) ?: 1
+}
+
+// ---------------------------------------------------------------------- barra de formato
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val v = vm.version
+    @Suppress("UNUSED_VARIABLE") val s = vm.selection
+    var styleMenu by remember { mutableStateOf(false) }
+    var colorMenu by remember { mutableStateOf(false) }
+    var highlightMenu by remember { mutableStateOf(false) }
+    var insertMenu by remember { mutableStateOf(false) }
+    var blockMenu by remember { mutableStateOf(false) }
+    var tableDialog by remember { mutableStateOf(false) }
+    val p = vm.active
+    val d = vm.doc
+    val look = remember(vm.version, p) { p?.takeIf { it.parentNode != null }?.let { d?.paragraphLook(it) } }
+    val runLook = vm.currentLook()
+
+    Surface(shadowElevation = 8.dp, modifier = Modifier.imePadding()) {
+        Column {
+            HorizontalDivider()
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Estilo de párrafo
+                Box {
+                    TextButton(onClick = { styleMenu = true }) {
+                        Text(look?.styleName ?: "Estilo", maxLines = 1, fontWeight = FontWeight.SemiBold, color = DocColors.Word)
+                    }
+                    DropdownMenu(styleMenu, { styleMenu = false }) {
+                        DropdownMenuItem(text = { Text("Normal") }, onClick = { styleMenu = false; vm.heading(0) })
+                        for (lvl in 1..3) DropdownMenuItem(
+                            text = { Text("Título $lvl", fontWeight = FontWeight.Bold) },
+                            onClick = { styleMenu = false; vm.heading(lvl) },
+                        )
+                        HorizontalDivider()
+                        d?.styles?.paragraphStyles()?.take(40)?.forEach { st ->
+                            DropdownMenuItem(text = { Text(st.name) }, onClick = { styleMenu = false; vm.style(st.id) })
+                        }
+                    }
+                }
+                Tool(Icons.Filled.FormatBold, "Negrita", runLook?.bold == true) { vm.toggleBold() }
+                Tool(Icons.Filled.FormatItalic, "Cursiva", runLook?.italic == true) { vm.toggleItalic() }
+                Tool(Icons.Filled.FormatUnderlined, "Subrayado", runLook?.underline == true) { vm.toggleUnderline() }
+                Tool(Icons.Filled.FormatStrikethrough, "Tachado", runLook?.strike == true) { vm.toggleStrike() }
+                TextButton(onClick = { vm.changeSize(-1f) }) { Text("A−") }
+                Text(runLook?.sizePt?.let { if (it % 1f == 0f) it.toInt().toString() else it.toString() } ?: "–",
+                    Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = { vm.changeSize(1f) }) { Text("A+", fontWeight = FontWeight.Bold) }
+                Box {
+                    Tool(Icons.Filled.FormatColorText, "Color de texto") { colorMenu = true }
+                    DropdownMenu(colorMenu, { colorMenu = false }) {
+                        FlowRow(Modifier.padding(8.dp).size(width = 220.dp, height = 96.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (c in TEXT_COLORS) {
+                                Box(
+                                    Modifier.size(36.dp).background(c?.let { Color(0xFF000000 or it.toLong(16)) } ?: Color.White, CircleShape)
+                                        .border(1.dp, Color.Gray, CircleShape)
+                                        .clickable { colorMenu = false; vm.format(RunFormat.Color(c)) },
+                                    contentAlignment = Alignment.Center,
+                                ) { if (c == null) Text("A", fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                    }
+                }
+                Box {
+                    Tool(Icons.Filled.FormatColorFill, "Resaltado") { highlightMenu = true }
+                    DropdownMenu(highlightMenu, { highlightMenu = false }) {
+                        for ((k, name) in HIGHLIGHT_COLORS) DropdownMenuItem(text = { Text(name) }, onClick = {
+                            highlightMenu = false; vm.format(RunFormat.Highlight(k))
+                        })
+                    }
+                }
+                Tool(Icons.Filled.Superscript, "Superíndice", runLook?.superscript == true) {
+                    vm.format(RunFormat.VerticalAlign(if (runLook?.superscript == true) null else "superscript"))
+                }
+                Tool(Icons.Filled.FormatClear, "Quitar formato") { vm.format(RunFormat.Clear) }
+                Tool(Icons.Filled.FormatAlignLeft, "Izquierda", look?.alignment == DocAlign.LEFT) { vm.align(DocAlign.LEFT) }
+                Tool(Icons.Filled.FormatAlignCenter, "Centrar", look?.alignment == DocAlign.CENTER) { vm.align(DocAlign.CENTER) }
+                Tool(Icons.Filled.FormatAlignRight, "Derecha", look?.alignment == DocAlign.RIGHT) { vm.align(DocAlign.RIGHT) }
+                Tool(Icons.Filled.FormatAlignJustify, "Justificar", look?.alignment == DocAlign.JUSTIFY) { vm.align(DocAlign.JUSTIFY) }
+                Tool(Icons.Filled.FormatListBulleted, "Viñetas") { vm.bullets() }
+                Tool(Icons.Filled.FormatListNumbered, "Numeración") { vm.numbering() }
+                Tool(Icons.Filled.FormatIndentDecrease, "Reducir sangría") { vm.indent(false) }
+                Tool(Icons.Filled.FormatIndentIncrease, "Aumentar sangría") { vm.indent(true) }
+                Box {
+                    Tool(Icons.Filled.Add, "Insertar") { insertMenu = true }
+                    DropdownMenu(insertMenu, { insertMenu = false }) {
+                        DropdownMenuItem(text = { Text("Párrafo") }, onClick = { insertMenu = false; vm.insertParagraph() })
+                        DropdownMenuItem(text = { Text("Tabla…") }, onClick = { insertMenu = false; tableDialog = true })
+                        DropdownMenuItem(text = { Text("Imagen") }, onClick = { insertMenu = false; onPickImage() })
+                        DropdownMenuItem(text = { Text("Salto de página") }, onClick = { insertMenu = false; vm.insertPageBreak() })
+                    }
+                }
+                Box {
+                    Tool(Icons.Filled.ViewAgenda, "Bloque") { blockMenu = true }
+                    DropdownMenu(blockMenu, { blockMenu = false }) {
+                        val block = p?.let { d?.topLevelBlockOf(it) }
+                        DropdownMenuItem(text = { Text("Subir") }, enabled = block != null, onClick = { blockMenu = false; block?.let { vm.moveBlock(it, true) } })
+                        DropdownMenuItem(text = { Text("Bajar") }, enabled = block != null, onClick = { blockMenu = false; block?.let { vm.moveBlock(it, false) } })
+                        DropdownMenuItem(text = { Text("Duplicar") }, enabled = block != null, onClick = { blockMenu = false; block?.let { vm.duplicateBlock(it) } })
+                        DropdownMenuItem(text = { Text("Unir con el anterior") }, enabled = p != null, onClick = { blockMenu = false; p?.let { vm.mergeWithPrevious(it) } })
+                        DropdownMenuItem(text = { Text("Eliminar") }, enabled = block != null, onClick = { blockMenu = false; block?.let { vm.deleteBlock(it) } })
+                    }
+                }
+            }
+        }
+    }
+    if (tableDialog) TableDialog(onDismiss = { tableDialog = false }) { r, c -> tableDialog = false; vm.insertTable(r, c) }
+}
+
+@Composable
+private fun Tool(icon: ImageVector, desc: String, checked: Boolean = false, onClick: () -> Unit) {
+    IconToggleButton(checked = checked, onCheckedChange = { onClick() }) {
+        Icon(icon, desc, tint = if (checked) DocColors.Word else MaterialTheme.colorScheme.onSurface,
+            modifier = if (checked) Modifier.background(DocColors.Word.copy(alpha = 0.12f), RoundedCornerShape(6.dp)).padding(2.dp) else Modifier)
+    }
+}
+
+@Composable
+private fun TableDialog(onDismiss: () -> Unit, onConfirm: (Int, Int) -> Unit) {
+    var rows by remember { mutableStateOf("3") }
+    var cols by remember { mutableStateOf("3") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Insertar tabla") },
+        text = {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(rows, { rows = it.filter(Char::isDigit).take(3) }, label = { Text("Filas") }, modifier = Modifier.weight(1f))
+                OutlinedTextField(cols, { cols = it.filter(Char::isDigit).take(2) }, label = { Text("Columnas") }, modifier = Modifier.weight(1f))
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(rows.toIntOrNull() ?: 3, cols.toIntOrNull() ?: 3) }) { Text("Insertar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun FindReplaceDialog(vm: EditorViewModel, onDismiss: () -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var r by remember { mutableStateOf("") }
+    var matchCase by remember { mutableStateOf(false) }
+    var count by remember { mutableStateOf<Int?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Buscar y reemplazar") },
+        text = {
+            Column {
+                OutlinedTextField(q, { q = it; count = null }, label = { Text("Buscar") }, singleLine = true)
+                OutlinedTextField(r, { r = it }, label = { Text("Reemplazar por") }, singleLine = true, modifier = Modifier.padding(top = 8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(matchCase, { matchCase = it }); Text("Distinguir mayúsculas")
+                }
+                count?.let { Text("$it coincidencias") }
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = { count = vm.findNext(q, matchCase, fromStart = count == null) }, enabled = q.isNotEmpty()) { Text("Siguiente") }
+                Button(onClick = { vm.replaceAll(q, r, matchCase); onDismiss() }, enabled = q.isNotEmpty()) { Text("Reemplazar todo") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+    )
+}

@@ -1,0 +1,415 @@
+package com.docufusion.core.pdf
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSBase
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSObject
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.multipdf.PDFCloneUtility
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
+import com.tom_roush.pdfbox.pdmodel.PageMode
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
+import com.tom_roush.pdfbox.pdmodel.font.PDFont
+import com.tom_roush.pdfbox.pdmodel.font.PDType0Font
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
+import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
+import com.tom_roush.pdfbox.util.Matrix
+import java.io.File
+import java.io.IOException
+import java.util.IdentityHashMap
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Un PDF de entrada, con selección opcional de páginas (índices desde 0) y giro extra por página. */
+data class PdfInput(
+    val file: File,
+    val title: String,
+    val password: String? = null,
+    val pages: List<Int>? = null,
+    val extraRotation: Map<Int, Int> = emptyMap(), // posición en [pages] -> grados (90, 180, 270)
+)
+
+class PdfPasswordRequiredException(val file: File, val title: String) :
+    IOException("\"$title\" está protegido con contraseña")
+
+enum class StampPosition { BOTTOM_CENTER, BOTTOM_RIGHT, TOP_RIGHT, TOP_CENTER, CENTER }
+
+/**
+ * Operaciones PDF sobre PdfBox-Android.
+ *
+ * Para que la app no se cierre con PDF grandes:
+ *  - todo trabaja con archivos (nunca se cargan PDF completos en memoria),
+ *  - PdfBox usa archivos temporales en [tempDir] en lugar de RAM,
+ *  - al unir se abre un documento fuente cada vez y se cierra al terminar con él.
+ * Llama siempre a estas funciones desde un hilo de fondo (Dispatchers.IO).
+ */
+class PdfTools(private val tempDir: File) {
+
+    private fun mem(): MemoryUsageSetting = MemoryUsageSetting.setupTempFileOnly().setTempDir(tempDir)
+
+    fun load(file: File, password: String?, title: String = file.name): PDDocument = try {
+        PDDocument.load(file, password ?: "", mem())
+    } catch (e: InvalidPasswordException) {
+        throw PdfPasswordRequiredException(file, title)
+    }
+
+    fun pageCount(file: File, password: String? = null): Int = load(file, password).use { it.numberOfPages }
+
+    fun isPasswordProtected(file: File): Boolean = try {
+        PDDocument.load(file, "", mem()).use { false }
+    } catch (e: InvalidPasswordException) { true }
+
+    // ------------------------------------------------------------------ unir / organizar
+
+    /**
+     * Une los PDF en [output]. Las páginas se copian tal cual (contenido, fuentes incrustadas,
+     * imágenes, enlaces y anotaciones), así que el resultado se ve idéntico a los originales.
+     */
+    fun merge(
+        inputs: List<PdfInput>,
+        output: File,
+        addBookmarks: Boolean = true,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ) {
+        require(inputs.isNotEmpty())
+        PDDocument(mem()).use { dest ->
+            val cloner = PDFCloneUtility(dest)
+            val outline = PDDocumentOutline()
+            for ((i, input) in inputs.withIndex()) {
+                load(input.file, input.password, input.title).use { src ->
+                    if (src.isEncrypted) src.isAllSecurityToBeRemoved = true
+                    val first = copyPages(src, dest, cloner, input)
+                    if (addBookmarks && first != null) {
+                        val item = PDOutlineItem()
+                        item.title = input.title
+                        item.setDestination(first)
+                        outline.addLast(item)
+                    }
+                }
+                onProgress(i + 1, inputs.size)
+            }
+            if (addBookmarks && inputs.size > 1) {
+                dest.documentCatalog.documentOutline = outline
+                dest.documentCatalog.pageMode = PageMode.USE_OUTLINES
+            }
+            dest.documentInformation.creator = "DocuFusion"
+            output.parentFile?.mkdirs()
+            dest.save(output)
+        }
+    }
+
+    /** Reordena, gira, duplica o elimina páginas: [order] son los índices originales en el nuevo orden. */
+    fun organize(input: File, password: String?, order: List<Int>, rotations: Map<Int, Int>, output: File) {
+        require(order.isNotEmpty()) { "El documento debe conservar al menos una página" }
+        merge(listOf(PdfInput(input, input.name, password, order, rotations)), output, addBookmarks = false)
+    }
+
+    /** Extrae las páginas indicadas a un PDF nuevo. */
+    fun extract(input: File, password: String?, pages: List<Int>, output: File) =
+        merge(listOf(PdfInput(input, input.name, password, pages)), output, addBookmarks = false)
+
+    /** Divide el PDF en un archivo por cada página. */
+    fun splitEachPage(input: File, password: String?, outDir: File, baseName: String): List<File> {
+        val n = pageCount(input, password)
+        outDir.mkdirs()
+        return (0 until n).map { i ->
+            File(outDir, "$baseName - pagina ${i + 1}.pdf").also { extract(input, password, listOf(i), it) }
+        }
+    }
+
+    private fun copyPages(src: PDDocument, dest: PDDocument, cloner: PDFCloneUtility, input: PdfInput): PDPage? {
+        val indices = input.pages ?: (0 until src.numberOfPages).toList()
+        val pageMap = IdentityHashMap<COSDictionary, COSDictionary>()
+        val created = ArrayList<Pair<PDPage, PDPage>>()
+        var first: PDPage? = null
+
+        // 1) Páginas sin /Parent ni /Annots (si no, el clonado arrastraría el PDF entero).
+        for ((pos, idx) in indices.withIndex()) {
+            if (idx !in 0 until src.numberOfPages) continue
+            val page = src.getPage(idx)
+            val shallow = shallowCopy(page.cosObject, N_PARENT, N_ANNOTS, N_STRUCT_PARENTS)
+            val newDict = cloner.cloneForNewDocument(shallow) as COSDictionary
+            val newPage = PDPage(newDict)
+            // Atributos heredables (pueden venir del árbol de páginas, no de la página).
+            newPage.mediaBox = page.mediaBox
+            newPage.cropBox = page.cropBox
+            val extra = input.extraRotation[pos] ?: 0
+            newPage.rotation = ((page.rotation + extra) % 360 + 360) % 360
+            val res = page.resources
+            newPage.resources = if (res != null) PDResources(cloner.cloneForNewDocument(res.cosObject) as COSDictionary) else PDResources()
+            dest.addPage(newPage)
+            if (!pageMap.containsKey(page.cosObject)) pageMap[page.cosObject] = newDict
+            created.add(page to newPage)
+            if (first == null) first = newPage
+        }
+
+        // 2) Anotaciones (enlaces, notas, firmas visibles…) apuntando a las páginas nuevas.
+        for ((orig, copy) in created) {
+            val annots = orig.cosObject.getDictionaryObject(N_ANNOTS) as? COSArray ?: continue
+            val newAnnots = COSArray()
+            for (k in 0 until annots.size()) {
+                val a = annots.getObject(k) as? COSDictionary ?: continue
+                if ((a.getDictionaryObject(N_SUBTYPE) as? COSName)?.name == "Popup") continue
+                val ac = shallowCopy(a, N_P, N_PARENT, N_POPUP, N_IRT)
+                // Destinos internos: se re-apuntan a la página copiada o se eliminan.
+                if (ac.getItem(N_DEST) != null) {
+                    val d = remapDestination(a.getDictionaryObject(N_DEST), pageMap)
+                    if (d == null) ac.removeItem(N_DEST) else ac.setItem(N_DEST, d)
+                }
+                (a.getDictionaryObject(N_A) as? COSDictionary)?.let { action ->
+                    if ((action.getDictionaryObject(N_S) as? COSName)?.name == "GoTo") {
+                        val d = remapDestination(action.getDictionaryObject(N_D), pageMap)
+                        if (d == null) ac.removeItem(N_A) else {
+                            val na = shallowCopy(action, N_NEXT); na.setItem(N_D, d); ac.setItem(N_A, na)
+                        }
+                    }
+                }
+                val cloned = try { cloner.cloneForNewDocument(ac) as COSDictionary } catch (e: IOException) { continue }
+                cloned.setItem(N_P, copy.cosObject)
+                newAnnots.add(cloned)
+            }
+            if (newAnnots.size() > 0) copy.cosObject.setItem(N_ANNOTS, newAnnots)
+        }
+        return first
+    }
+
+    private fun shallowCopy(d: COSDictionary, vararg skip: COSName): COSDictionary {
+        val c = COSDictionary()
+        for (k in d.keySet()) if (skip.none { it == k }) c.setItem(k, d.getItem(k))
+        return c
+    }
+
+    private fun remapDestination(dest: COSBase?, pageMap: Map<COSDictionary, COSDictionary>): COSBase? {
+        val arr = (dest as? COSObject)?.`object` ?: dest
+        if (arr is COSArray && arr.size() > 0) {
+            val target = arr.getObject(0) as? COSDictionary ?: return arr
+            val mapped = pageMap[target] ?: return null
+            val n = COSArray()
+            n.add(mapped)
+            for (i in 1 until arr.size()) n.add(arr.get(i))
+            return n
+        }
+        return null // destinos con nombre: el árbol de nombres no se copia
+    }
+
+    // ------------------------------------------------------------------ texto e imágenes sobre páginas
+
+    /** Añade "Página X de Y" (o el formato indicado con {n} y {total}). */
+    fun addPageNumbers(
+        input: File, password: String?, output: File,
+        format: String = "Página {n} de {total}",
+        position: StampPosition = StampPosition.BOTTOM_CENTER,
+        fontSize: Float = 10f,
+        startAt: Int = 1,
+    ) = editAndSave(input, password, output) { doc ->
+        val font = loadFont(doc)
+        val total = doc.numberOfPages
+        for ((i, page) in doc.pages.withIndex()) {
+            val text = safeText(font, format.replace("{n}", (i + startAt).toString()).replace("{total}", total.toString()))
+            PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                val (w, h) = visualSize(page)
+                val tw = font.getStringWidth(text) / 1000f * fontSize
+                val margin = 24f
+                val (x, y) = when (position) {
+                    StampPosition.BOTTOM_CENTER -> (w - tw) / 2 to margin
+                    StampPosition.BOTTOM_RIGHT -> (w - tw - margin) to margin
+                    StampPosition.TOP_RIGHT -> (w - tw - margin) to (h - margin - fontSize)
+                    StampPosition.TOP_CENTER -> (w - tw) / 2 to (h - margin - fontSize)
+                    StampPosition.CENTER -> (w - tw) / 2 to (h / 2)
+                }
+                cs.setNonStrokingColor(0.25f, 0.25f, 0.25f)
+                drawText(cs, page, font, fontSize, text, x, y, 0.0)
+            }
+        }
+    }
+
+    /** Marca de agua de texto en diagonal y semitransparente en todas las páginas. */
+    fun addWatermark(
+        input: File, password: String?, output: File, text: String,
+        opacity: Float = 0.18f, angleDegrees: Double = 45.0, colorRgb: Int = 0xC00000,
+    ) = editAndSave(input, password, output) { doc ->
+        val font = loadFont(doc)
+        val safe = safeText(font, text)
+        val gs = PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = opacity }
+        for (page in doc.pages) {
+            PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                val (w, h) = visualSize(page)
+                val size = (minOf(w, h) / 8f).coerceIn(24f, 96f)
+                val tw = font.getStringWidth(safe) / 1000f * size
+                val a = Math.toRadians(angleDegrees)
+                val x = (w / 2 - cos(a) * tw / 2 + sin(a) * size / 3).toFloat()
+                val y = (h / 2 - sin(a) * tw / 2 - cos(a) * size / 3).toFloat()
+                cs.setGraphicsStateParameters(gs)
+                cs.setNonStrokingColor((colorRgb shr 16 and 255) / 255f, (colorRgb shr 8 and 255) / 255f, (colorRgb and 255) / 255f)
+                drawText(cs, page, font, size, safe, x, y, a)
+            }
+        }
+    }
+
+    /** Estampa una imagen (p. ej. una firma) en una página. [widthFraction] = ancho relativo a la página. */
+    fun stampImage(
+        input: File, password: String?, output: File, image: File, pageIndex: Int,
+        position: StampPosition = StampPosition.BOTTOM_RIGHT, widthFraction: Float = 0.3f,
+    ) = editAndSave(input, password, output) { doc ->
+        val page = doc.getPage(pageIndex.coerceIn(0, doc.numberOfPages - 1))
+        val bmp = decodeSampled(image, 1600) ?: throw IOException("No se pudo leer la imagen")
+        val img = LosslessFactory.createFromImage(doc, bmp) // conserva transparencia (PNG)
+        bmp.recycle()
+        val (w, h) = visualSize(page)
+        val iw = w * widthFraction
+        val ih = iw * img.height / img.width
+        val m = 36f
+        val (x, y) = when (position) {
+            StampPosition.BOTTOM_RIGHT -> (w - iw - m) to m
+            StampPosition.BOTTOM_CENTER -> (w - iw) / 2 to m
+            StampPosition.TOP_RIGHT -> (w - iw - m) to (h - ih - m)
+            StampPosition.TOP_CENTER -> (w - iw) / 2 to (h - ih - m)
+            StampPosition.CENTER -> (w - iw) / 2 to (h - ih) / 2
+        }
+        PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+            cs.saveGraphicsState()
+            applyVisualTransform(cs, page)
+            cs.drawImage(img, x, y, iw, ih)
+            cs.restoreGraphicsState()
+        }
+    }
+
+    // ------------------------------------------------------------------ seguridad
+
+    fun protect(input: File, password: String?, output: File, userPassword: String, ownerPassword: String,
+                allowPrint: Boolean = true, allowCopy: Boolean = false) =
+        editAndSave(input, password, output) { doc ->
+            val ap = AccessPermission().apply {
+                setCanPrint(allowPrint)
+                setCanExtractContent(allowCopy)
+                setCanModify(false)
+            }
+            val policy = StandardProtectionPolicy(ownerPassword.ifEmpty { userPassword + "_owner" }, userPassword, ap)
+            policy.setEncryptionKeyLength(128)
+            policy.setPreferAES(true)
+            doc.protect(policy)
+        }
+
+    fun removePassword(input: File, password: String, output: File) =
+        editAndSave(input, password, output) { doc -> doc.isAllSecurityToBeRemoved = true }
+
+    // ------------------------------------------------------------------ imágenes a PDF
+
+    /** Crea un PDF A4 con una imagen por página (fotos de documentos, capturas…). */
+    fun imagesToPdf(images: List<File>, output: File, onProgress: (Int, Int) -> Unit = { _, _ -> }) {
+        PDDocument(mem()).use { doc ->
+            for ((i, f) in images.withIndex()) {
+                val bmp = decodeSampled(f, 2480) ?: continue
+                val landscape = bmp.width > bmp.height
+                val box = if (landscape) PDRectangle(PDRectangle.A4.height, PDRectangle.A4.width) else PDRectangle.A4
+                val page = PDPage(box)
+                doc.addPage(page)
+                val img = JPEGFactory.createFromImage(doc, bmp, 0.85f)
+                bmp.recycle()
+                val m = 18f
+                val scale = minOf((box.width - 2 * m) / img.width, (box.height - 2 * m) / img.height)
+                val w = img.width * scale
+                val h = img.height * scale
+                PDPageContentStream(doc, page).use { cs -> cs.drawImage(img, (box.width - w) / 2, (box.height - h) / 2, w, h) }
+                onProgress(i + 1, images.size)
+            }
+            if (doc.numberOfPages == 0) throw IOException("Ninguna imagen se pudo leer")
+            doc.save(output)
+        }
+    }
+
+    // ------------------------------------------------------------------ utilidades
+
+    private inline fun editAndSave(input: File, password: String?, output: File, block: (PDDocument) -> Unit) {
+        load(input, password).use { doc ->
+            if (doc.isEncrypted) doc.isAllSecurityToBeRemoved = true
+            block(doc)
+            output.parentFile?.mkdirs()
+            doc.save(output)
+        }
+    }
+
+    /** Fuente Unicode del sistema (Roboto) incrustada como subconjunto; si falla, Helvetica. */
+    private fun loadFont(doc: PDDocument): PDFont {
+        for (path in listOf("/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf", "/system/fonts/DroidSans.ttf")) {
+            val f = File(path)
+            if (f.exists()) runCatching { return PDType0Font.load(doc, f) }
+        }
+        return PDType1Font.HELVETICA
+    }
+
+    /** Quita caracteres que la fuente no puede dibujar (evita excepciones). */
+    private fun safeText(font: PDFont, text: String): String = buildString {
+        for (ch in text) {
+            val ok = runCatching { font.getStringWidth(ch.toString()); true }.getOrDefault(false)
+            append(if (ok) ch else '?')
+        }
+    }
+
+    /** Tamaño de la página tal como se ve en pantalla (teniendo en cuenta /Rotate). */
+    private fun visualSize(page: PDPage): Pair<Float, Float> {
+        val box = page.cropBox
+        return if (page.rotation % 180 != 0) box.height to box.width else box.width to box.height
+    }
+
+    /** Convierte coordenadas "visuales" en coordenadas de la página, según su rotación. */
+    private fun applyVisualTransform(cs: PDPageContentStream, page: PDPage) {
+        val b = page.cropBox
+        val m = when (page.rotation) {
+            90 -> Matrix(0f, 1f, -1f, 0f, b.lowerLeftX + b.width, b.lowerLeftY)
+            180 -> Matrix(-1f, 0f, 0f, -1f, b.lowerLeftX + b.width, b.lowerLeftY + b.height)
+            270 -> Matrix(0f, -1f, 1f, 0f, b.lowerLeftX, b.lowerLeftY + b.height)
+            else -> Matrix(1f, 0f, 0f, 1f, b.lowerLeftX, b.lowerLeftY)
+        }
+        cs.transform(m)
+    }
+
+    private fun drawText(cs: PDPageContentStream, page: PDPage, font: PDFont, size: Float, text: String,
+                         x: Float, y: Float, angle: Double) {
+        cs.saveGraphicsState()
+        applyVisualTransform(cs, page)
+        cs.beginText()
+        cs.setFont(font, size)
+        cs.setTextMatrix(Matrix.getRotateInstance(angle, x, y))
+        cs.showText(text)
+        cs.endText()
+        cs.restoreGraphicsState()
+    }
+
+    private fun decodeSampled(f: File, maxSide: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
+        return BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    companion object {
+        private val N_PARENT = COSName.getPDFName("Parent")
+        private val N_ANNOTS = COSName.getPDFName("Annots")
+        private val N_STRUCT_PARENTS = COSName.getPDFName("StructParents")
+        private val N_SUBTYPE = COSName.getPDFName("Subtype")
+        private val N_P = COSName.getPDFName("P")
+        private val N_POPUP = COSName.getPDFName("Popup")
+        private val N_IRT = COSName.getPDFName("IRT")
+        private val N_DEST = COSName.getPDFName("Dest")
+        private val N_A = COSName.getPDFName("A")
+        private val N_S = COSName.getPDFName("S")
+        private val N_D = COSName.getPDFName("D")
+        private val N_NEXT = COSName.getPDFName("Next")
+    }
+}

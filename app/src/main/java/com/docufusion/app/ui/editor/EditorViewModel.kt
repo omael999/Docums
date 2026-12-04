@@ -1,0 +1,404 @@
+package com.docufusion.app.ui.editor
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.LruCache
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.docufusion.app.fileStore
+import com.docufusion.app.preloader
+import com.docufusion.core.docx.Alignment
+import com.docufusion.core.docx.Block
+import com.docufusion.core.docx.DocxDocument
+import com.docufusion.core.docx.RunFormat
+import com.docufusion.core.docx.RunLook
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.w3c.dom.Element
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+data class FocusRequest(val key: Long, val start: Int, val end: Int = start)
+
+class EditorViewModel(app: Application) : AndroidViewModel(app) {
+    private val files = app.fileStore
+
+    var doc: DocxDocument? by mutableStateOf(null); private set
+    var title by mutableStateOf("Documento")
+    var sourceUri: Uri? = null; private set
+    var workingFile: File? = null; private set
+
+    /** Cambia con cada modificación: la interfaz lo usa para volver a leer el modelo. */
+    var version by mutableIntStateOf(0); private set
+    var blocks by mutableStateOf<List<Block>>(emptyList()); private set
+    var listLabels by mutableStateOf<Map<Element, String>>(emptyMap()); private set
+
+    var active by mutableStateOf<Element?>(null); private set
+    var selection by mutableStateOf(TextRange.Zero); private set
+    var focusRequest by mutableStateOf<FocusRequest?>(null)
+    var scrollToBlock by mutableStateOf<Int?>(null)
+
+    var dirty by mutableStateOf(false); private set
+    var busy by mutableStateOf(false); private set
+    var error by mutableStateOf<String?>(null)
+    var message by mutableStateOf<String?>(null)
+    var zoom by mutableFloatStateOf(1f)
+
+    private var typingIn: Element? = null
+    private var loadedKey: String? = null
+    private val bitmaps = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+    }
+
+    fun load(file: File?, name: String, uri: Uri?) {
+        val key = file?.absolutePath ?: "blank"
+        if (loadedKey == key) return
+        loadedKey = key
+        title = name
+        sourceUri = uri
+        viewModelScope.launch {
+            busy = true
+            try {
+                val d = withContext(Dispatchers.IO) {
+                    if (file == null) DocxDocument.createBlank()
+                    else getApplication<Application>().preloader.takeDocx(file) ?: DocxDocument.open(file)
+                }
+                workingFile = file
+                doc = d
+                refresh(structure = true)
+                dirty = file == null
+            } catch (e: Exception) {
+                error = e.message ?: "No se pudo abrir el documento"
+            } catch (e: OutOfMemoryError) {
+                error = "El documento es demasiado grande para la memoria del teléfono."
+            } finally { busy = false }
+        }
+    }
+
+    private fun refresh(structure: Boolean, labels: Boolean = true) {
+        val d = doc ?: return
+        if (structure) blocks = d.blocks()
+        if (labels) listLabels = d.listLabels()
+        version++
+        dirty = true
+    }
+
+    // ------------------------------------------------------------------ escritura
+
+    fun onFocus(p: Element, focused: Boolean) {
+        if (focused) {
+            active = p
+        } else if (active === p) {
+            typingIn = null
+        }
+    }
+
+    /** Recibe cada cambio del cuadro de texto y lo aplica al documento. Devuelve el valor a mostrar. */
+    fun onValueChange(p: Element, old: TextFieldValue, new: TextFieldValue): TextFieldValue {
+        val d = doc ?: return new
+        active = p
+        if (old.text == new.text) { selection = new.selection; return new }
+
+        // Intro => párrafo nuevo
+        val o = old.text; val n = new.text
+        if (n.length == o.length + 1) {
+            var k = 0
+            while (k < o.length && o[k] == n[k]) k++
+            if (n[k] == '\n' && o.substring(k) == n.substring(k + 1)) {
+                d.checkpoint()
+                val newP = d.splitParagraph(p, k)
+                refresh(structure = true)
+                focusRequest = FocusRequest(d.keyOf(newP), 0)
+                typingIn = null
+                return old.copy(selection = TextRange(k))
+            }
+        }
+        if (typingIn !== p) { d.checkpoint(); typingIn = p }
+        d.setText(p, n)
+        val model = d.text(p)
+        version++
+        dirty = true
+        selection = clamp(new.selection, model.length)
+        return new.copy(text = model, selection = selection)
+    }
+
+    private fun clamp(r: TextRange, len: Int) = TextRange(r.start.coerceIn(0, len), r.end.coerceIn(0, len))
+
+    /** Retroceso al principio de un párrafo: se une con el anterior. */
+    fun backspaceAtStart(p: Element): Boolean {
+        val d = doc ?: return false
+        d.checkpoint()
+        val res = d.mergeWithPrevious(p) ?: return false
+        refresh(structure = true)
+        focusRequest = FocusRequest(d.keyOf(res.first), res.second)
+        typingIn = null
+        return true
+    }
+
+    // ------------------------------------------------------------------ formato
+
+    private fun targetRange(p: Element): Pair<Int, Int> {
+        val d = doc!!
+        val s = selection.min; val e = selection.max
+        if (s != e) return s to e
+        // Sin selección: la palabra bajo el cursor.
+        val t = d.text(p)
+        var a = s.coerceIn(0, t.length); var b = a
+        while (a > 0 && t[a - 1].isLetterOrDigit()) a--
+        while (b < t.length && t[b].isLetterOrDigit()) b++
+        return a to b
+    }
+
+    fun format(f: RunFormat) {
+        val d = doc ?: return
+        val p = active ?: run { message = "Toca un párrafo primero"; return }
+        val (s, e) = targetRange(p)
+        d.checkpoint(); typingIn = null
+        d.applyFormat(p, s, e, f)
+        refresh(structure = false, labels = false)
+    }
+
+    fun isActive(check: (RunLook) -> Boolean): Boolean {
+        @Suppress("UNUSED_VARIABLE") val v = version
+        val d = doc ?: return false
+        val p = active ?: return false
+        if (p.parentNode == null) return false
+        val (s, e) = targetRange(p)
+        return d.isFormatActive(p, s, e, check)
+    }
+
+    fun currentLook(): RunLook? {
+        val d = doc ?: return null
+        val p = active ?: return null
+        if (p.parentNode == null) return null
+        val t = d.spans(p)
+        val pos = selection.min
+        return (t.lastOrNull { it.start < pos && pos <= it.end } ?: t.firstOrNull())?.look ?: d.styles.runLook(p, null)
+    }
+
+    fun toggleBold() = format(RunFormat.Bold(!isActive { it.bold }))
+    fun toggleItalic() = format(RunFormat.Italic(!isActive { it.italic }))
+    fun toggleUnderline() = format(RunFormat.Underline(!isActive { it.underline }))
+    fun toggleStrike() = format(RunFormat.Strike(!isActive { it.strike }))
+    fun changeSize(delta: Float) {
+        val cur = currentLook()?.sizePt ?: 11f
+        format(RunFormat.Size((cur + delta).coerceIn(4f, 96f)))
+    }
+
+    private fun paragraphOp(structure: Boolean = false, op: (DocxDocument, Element) -> Unit) {
+        val d = doc ?: return
+        val p = active ?: run { message = "Toca un párrafo primero"; return }
+        d.checkpoint(); typingIn = null
+        op(d, p)
+        refresh(structure = structure)
+    }
+
+    fun align(a: Alignment) = paragraphOp { d, p -> d.setAlignment(p, a) }
+    fun heading(level: Int) = paragraphOp { d, p -> d.setHeading(p, level) }
+    fun style(id: String) = paragraphOp { d, p -> d.setParagraphStyle(p, id) }
+    fun bullets() = paragraphOp { d, p -> d.toggleList(p, numbered = false) }
+    fun numbering() = paragraphOp { d, p -> d.toggleList(p, numbered = true) }
+    fun indent(more: Boolean) = paragraphOp { d, p -> d.changeIndent(p, if (more) 720 else -720) }
+
+    // ------------------------------------------------------------------ bloques
+
+    private fun refBlock(): Element? {
+        val d = doc ?: return null
+        val a = active
+        return if (a != null && a.parentNode != null) a else d.blocks().lastOrNull()?.el
+    }
+
+    fun insertParagraph() {
+        val d = doc ?: return
+        d.checkpoint()
+        val p = d.insertParagraphAfter(refBlock())
+        refresh(structure = true)
+        focusRequest = FocusRequest(d.keyOf(p), 0)
+    }
+
+    fun insertTable(rows: Int, cols: Int) {
+        val d = doc ?: return
+        val ref = refBlock()?.let { d.topLevelBlockOf(it) } ?: return
+        d.checkpoint()
+        d.insertTableAfter(ref, rows, cols)
+        refresh(structure = true)
+    }
+
+    fun addRow(tbl: Element) { val d = doc ?: return; d.checkpoint(); d.addTableRow(tbl); refresh(structure = true) }
+
+    fun insertPageBreak() {
+        val d = doc ?: return
+        val ref = refBlock()?.let { d.topLevelBlockOf(it) } ?: return
+        d.checkpoint(); d.insertPageBreakAfter(ref); refresh(structure = true)
+    }
+
+    fun insertImage(uri: Uri) {
+        val d = doc ?: return
+        val ref = refBlock()?.let { d.topLevelBlockOf(it) } ?: return
+        viewModelScope.launch {
+            busy = true
+            try {
+                val (bytes, ext, w, h) = withContext(Dispatchers.IO) { readImage(uri) }
+                d.checkpoint()
+                d.insertImageAfter(ref, bytes, ext, w, h)
+                refresh(structure = true)
+            } catch (e: Exception) {
+                error = "No se pudo insertar la imagen: ${e.message}"
+            } finally { busy = false }
+        }
+    }
+
+    private data class ImageData(val bytes: ByteArray, val ext: String, val w: Int, val h: Int)
+
+    /** PNG/JPEG se insertan tal cual; otros formatos (WEBP, HEIC…) se convierten a JPEG. */
+    private fun readImage(uri: Uri): ImageData {
+        val cr = getApplication<Application>().contentResolver
+        val mime = cr.getType(uri) ?: ""
+        val raw = cr.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("sin datos")
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        if (bounds.outWidth <= 0) throw IllegalStateException("formato de imagen no reconocido")
+        val tooBig = raw.size > 6 * 1024 * 1024 || maxOf(bounds.outWidth, bounds.outHeight) > 4000
+        if ((mime == "image/png" || mime == "image/jpeg") && !tooBig) {
+            return ImageData(raw, if (mime == "image/png") "png" else "jpg", bounds.outWidth, bounds.outHeight)
+        }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val bos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 88, bos)
+        val r = ImageData(bos.toByteArray(), "jpg", bmp.width, bmp.height)
+        bmp.recycle()
+        return r
+    }
+
+    fun moveBlock(el: Element, up: Boolean) {
+        val d = doc ?: return
+        d.checkpoint(); if (d.moveBlock(el, up)) refresh(structure = true)
+    }
+
+    fun deleteBlock(el: Element) {
+        val d = doc ?: return
+        d.checkpoint(); d.deleteBlock(el)
+        if (active === el) active = null
+        refresh(structure = true)
+    }
+
+    fun duplicateBlock(el: Element) {
+        val d = doc ?: return
+        d.checkpoint(); d.duplicateBlock(el); refresh(structure = true)
+    }
+
+    fun mergeWithPrevious(p: Element) { backspaceAtStart(p) }
+
+    // ------------------------------------------------------------------ deshacer, buscar
+
+    fun undo() { val d = doc ?: return; if (d.undo()) { active = null; typingIn = null; refresh(structure = true) } }
+    fun redo() { val d = doc ?: return; if (d.redo()) { active = null; typingIn = null; refresh(structure = true) } }
+
+    fun findNext(query: String, matchCase: Boolean, fromStart: Boolean): Int {
+        val d = doc ?: return 0
+        val matches = d.find(query, matchCase)
+        if (matches.isEmpty()) { message = "Sin resultados"; return 0 }
+        val paragraphs = d.allParagraphs()
+        val curIdx = active?.let { a -> paragraphs.indexOfFirst { it === a } } ?: -1
+        val next = if (fromStart) matches.first() else matches.firstOrNull { m ->
+            val pi = paragraphs.indexOfFirst { it === m.paragraph }
+            pi > curIdx || (pi == curIdx && m.start > selection.min)
+        } ?: matches.first()
+        val top = d.topLevelBlockOf(next.paragraph)
+        scrollToBlock = blocks.indexOfFirst { it.el === top }.takeIf { it >= 0 }
+        focusRequest = FocusRequest(d.keyOf(next.paragraph), next.start, next.end)
+        return matches.size
+    }
+
+    fun replaceAll(query: String, replacement: String, matchCase: Boolean) {
+        val d = doc ?: return
+        d.checkpoint()
+        val n = d.replaceAll(query, replacement, matchCase)
+        refresh(structure = true)
+        message = if (n == 0) "Sin resultados" else "$n reemplazos"
+    }
+
+    fun wordCount(): Int = doc?.wordCount() ?: 0
+
+    // ------------------------------------------------------------------ imágenes (vista previa)
+
+    fun imagesIn(p: Element): List<String> = doc?.imagePartsIn(p).orEmpty()
+
+    suspend fun bitmap(part: String): Bitmap? {
+        bitmaps.get(part)?.let { return it }
+        val d = doc ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = d.readPart(part)
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                var s = 1
+                while (maxOf(o.outWidth, o.outHeight) / s > 1200) s *= 2
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })
+            }.getOrNull()?.also { bitmaps.put(part, it) }
+        }
+    }
+
+    // ------------------------------------------------------------------ guardar
+
+    /** Guarda en un archivo nuevo de la caché y devuelve su ruta. */
+    suspend fun saveToFile(): File? {
+        val d = doc ?: return null
+        busy = true
+        return try {
+            withContext(Dispatchers.IO) {
+                val f = files.newExportFile(if (title.endsWith(".docx", true)) title else "$title.docx")
+                f.outputStream().buffered().use { d.save(it) }
+                f
+            }
+        } catch (e: Exception) {
+            error = "No se pudo guardar: ${e.message}"; null
+        } finally { busy = false }
+    }
+
+    /** Guarda sobre el documento original (si se abrió con permiso de escritura). */
+    fun save(onSaved: (File) -> Unit) {
+        viewModelScope.launch {
+            val f = saveToFile() ?: return@launch
+            val uri = sourceUri
+            if (uri != null) {
+                runCatching { files.exportTo(f, uri) }
+                    .onSuccess { dirty = false; message = "Guardado"; onSaved(f) }
+                    .onFailure { message = "No se puede escribir en el original: usa \"Guardar como…\"" }
+            } else {
+                message = "Usa \"Guardar como…\" para elegir dónde guardarlo"
+                onSaved(f)
+            }
+        }
+    }
+
+    fun saveAs(target: Uri, onSaved: (File) -> Unit) {
+        viewModelScope.launch {
+            val f = saveToFile() ?: return@launch
+            runCatching { files.exportTo(f, target) }
+                .onSuccess {
+                    sourceUri = target; dirty = false; message = "Guardado"
+                    runCatching { files.tryPersistPermission(target) }
+                    onSaved(f)
+                }
+                .onFailure { error = "No se pudo guardar: ${it.message}" }
+        }
+    }
+
+    override fun onCleared() {
+        doc?.close()
+        bitmaps.evictAll()
+    }
+}

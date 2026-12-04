@@ -1,0 +1,207 @@
+package com.docufusion.app.ui.editor
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextIndent
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.docufusion.core.docx.Alignment as DocAlign
+import com.docufusion.core.docx.RunLook
+import com.docufusion.core.docx.Span
+import org.w3c.dom.Element
+
+/** Escala visual: 1 pt de Word ≈ 1,25 sp en pantalla de móvil. */
+private const val PT_TO_SP = 1.25f
+
+/** 1 pulgada (1440 twips) ≈ 40 dp en pantalla. */
+private fun twipsToDp(twips: Int, zoom: Float) = (twips / 1440f * 40f * zoom).coerceIn(-200f, 400f).dp
+
+fun fontFamilyFor(name: String?): FontFamily {
+    val n = name?.lowercase() ?: return FontFamily.Default
+    return when {
+        listOf("mono", "courier", "consolas", "menlo", "lucida console").any { it in n } -> FontFamily.Monospace
+        listOf("times", "georgia", "cambria", "garamond", "book antiqua", "palatino", "serif", "caladea",
+            "constantia", "baskerville", "century", "bookman").any { it in n } && "sans" !in n -> FontFamily.Serif
+        listOf("comic", "script", "brush", "segoe print").any { it in n } -> FontFamily.Cursive
+        else -> FontFamily.SansSerif
+    }
+}
+
+private fun hexColor(hex: String?): Color? {
+    if (hex == null || hex.length != 6) return null
+    return hex.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
+}
+
+fun spanStyle(look: RunLook, zoom: Float): SpanStyle {
+    val deco = listOfNotNull(
+        if (look.underline) TextDecoration.Underline else null,
+        if (look.strike) TextDecoration.LineThrough else null,
+    )
+    return SpanStyle(
+        fontWeight = if (look.bold) FontWeight.Bold else FontWeight.Normal,
+        fontStyle = if (look.italic) FontStyle.Italic else FontStyle.Normal,
+        textDecoration = if (deco.isEmpty()) TextDecoration.None else TextDecoration.combine(deco),
+        fontSize = (look.sizePt * PT_TO_SP * zoom * (if (look.superscript || look.subscript) 0.7f else 1f)).sp,
+        color = hexColor(look.colorHex) ?: Color(0xFF1B1B1B),
+        background = hexColor(look.highlightHex) ?: Color.Unspecified,
+        fontFamily = fontFamilyFor(look.font),
+        baselineShift = when {
+            look.superscript -> BaselineShift.Superscript
+            look.subscript -> BaselineShift.Subscript
+            else -> null
+        },
+    )
+}
+
+/** Pinta el texto con el formato real de cada fragmento sin cambiar las posiciones del cursor. */
+private class RichTextTransformation(private val spans: List<Span>, private val zoom: Float) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val b = AnnotatedString.Builder(text.text)
+        for (s in spans) {
+            if (s.end > text.length || s.start >= s.end) continue
+            val style = if (s.isObject) SpanStyle(background = Color(0x332B579A), color = Color(0xFF2B579A))
+            else spanStyle(s.look, zoom)
+            b.addStyle(style, s.start, s.end)
+        }
+        return TransformedText(b.toAnnotatedString(), OffsetMapping.Identity)
+    }
+}
+
+@Composable
+fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val d = vm.doc ?: return
+    val version = vm.version
+    val zoom = vm.zoom
+    val key = d.keyOf(p)
+    val modelText = remember(version, p) { d.text(p) }
+    val spans = remember(version, p) { d.spans(p) }
+    val look = remember(version, p) { d.paragraphLook(p) }
+    val label = vm.listLabels[p]
+
+    var value by remember(p) { mutableStateOf(TextFieldValue(modelText)) }
+    val shown = if (value.text == modelText) value else value.copy(
+        text = modelText,
+        selection = TextRange(value.selection.start.coerceIn(0, modelText.length), value.selection.end.coerceIn(0, modelText.length)),
+    )
+    val focus = remember { FocusRequester() }
+
+    LaunchedEffect(vm.focusRequest) {
+        val r = vm.focusRequest
+        if (r != null && r.key == key) {
+            val t = d.text(p)
+            value = TextFieldValue(t, TextRange(r.start.coerceIn(0, t.length), r.end.coerceIn(0, t.length)))
+            runCatching { focus.requestFocus() }
+            vm.focusRequest = null
+        }
+    }
+
+    val base = TextStyle(
+        fontSize = (look.markLook.sizePt * PT_TO_SP * zoom).sp,
+        fontFamily = fontFamilyFor(look.markLook.font),
+        color = hexColor(look.markLook.colorHex) ?: Color(0xFF1B1B1B),
+        textAlign = when (look.alignment) {
+            DocAlign.CENTER -> TextAlign.Center
+            DocAlign.RIGHT -> TextAlign.End
+            DocAlign.JUSTIFY -> TextAlign.Justify
+            DocAlign.LEFT -> TextAlign.Start
+        },
+        textIndent = if (look.firstLineTwips > 0 && label == null) TextIndent(firstLine = (look.firstLineTwips / 1440f * 40f * zoom).sp) else null,
+    )
+    val isActive = vm.active === p
+    val topPad = if (compact) 0.dp else (look.spaceBeforeTwips / 20f * 0.6f * zoom).coerceAtMost(30f).dp
+    val bottomPad = if (compact) 2.dp else (look.spaceAfterTwips / 20f * 0.6f * zoom).coerceAtMost(30f).dp
+    val indent = if (compact) 0.dp else twipsToDp(look.indentLeftTwips - (if (label != null) 360 else 0), zoom).coerceAtLeast(0.dp)
+
+    Column(modifier.fillMaxWidth().padding(top = topPad, bottom = bottomPad)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = indent)
+                .background(if (isActive) Color(0x0F2B579A) else Color.Transparent),
+            verticalAlignment = Alignment.Top,
+        ) {
+            if (label != null) {
+                Text(label, style = base.copy(textAlign = TextAlign.Start), modifier = Modifier.padding(end = 6.dp))
+            }
+            BasicTextField(
+                value = shown,
+                onValueChange = { nv -> value = vm.onValueChange(p, shown, nv) },
+                textStyle = base,
+                cursorBrush = SolidColor(Color(0xFF2B579A)),
+                visualTransformation = RichTextTransformation(spans, zoom),
+                modifier = Modifier.weight(1f).heightIn(min = 20.dp)
+                    .focusRequester(focus)
+                    .onFocusChanged { vm.onFocus(p, it.isFocused) }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace &&
+                            shown.selection.collapsed && shown.selection.start == 0
+                        ) vm.backspaceAtStart(p) else false
+                    },
+            )
+        }
+        // Imágenes del párrafo (vista previa)
+        val images = remember(version, p) { vm.imagesIn(p) }
+        for (part in images) {
+            val bmp by produceState<android.graphics.Bitmap?>(null, part) { value = vm.bitmap(part) }
+            bmp?.let {
+                Spacer(Modifier.padding(top = 4.dp))
+                Image(
+                    it.asImageBitmap(), contentDescription = "Imagen",
+                    modifier = Modifier.fillMaxWidth().heightIn(max = (320 * zoom).dp)
+                        .border(1.dp, Color(0x22000000)),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SpacerW(w: Int) = Spacer(Modifier.width(w.dp))
+
+@Composable
+fun hint(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -1,0 +1,140 @@
+package com.docufusion.app
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.docufusion.app.io.DocType
+import com.docufusion.app.io.LocalFile
+import com.docufusion.app.io.Mime
+import com.docufusion.app.io.RecentDoc
+import kotlinx.coroutines.launch
+import java.io.File
+
+sealed interface Screen {
+    data object Main : Screen
+    /** file == null => documento nuevo en blanco */
+    data class Editor(val file: File?, val name: String, val uri: Uri?) : Screen
+    data class Organizer(val file: File, val name: String, val uri: Uri?) : Screen
+    data class Tool(val tool: PdfTool, val input: LocalFile? = null) : Screen
+    data class Viewer(val file: File, val name: String, val type: DocType) : Screen
+}
+
+enum class MainTab { DOCS, MERGE, TOOLS }
+
+enum class PdfTool(val title: String, val subtitle: String) {
+    ORGANIZE("Organizar páginas", "Reordenar, girar, duplicar y eliminar"),
+    PAGE_NUMBERS("Números de página", "Añade \"Página X de Y\""),
+    WATERMARK("Marca de agua", "Texto diagonal semitransparente"),
+    SIGNATURE("Firmar / estampar imagen", "Coloca una firma o sello"),
+    EXTRACT("Extraer páginas", "Crea un PDF con las páginas elegidas"),
+    SPLIT("Dividir en páginas", "Un PDF por cada página"),
+    PROTECT("Proteger con contraseña", "Cifrado AES"),
+    UNLOCK("Quitar contraseña", "Guarda una copia sin protección"),
+    IMAGES_TO_PDF("Imágenes a PDF", "Fotos o capturas en un solo PDF"),
+}
+
+/** Navegación y acciones comunes de la app. */
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val files = app.fileStore
+    private val recents = app.recentStore
+
+    val stack = mutableStateListOf<Screen>(Screen.Main)
+    var tab by mutableStateOf(MainTab.DOCS)
+    val pendingMerge = mutableStateListOf<Uri>()
+    var busy by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+    var info by mutableStateOf<String?>(null)
+    /** Intent externo (ver con otra app) que la Activity debe lanzar. */
+    var externalIntent by mutableStateOf<Intent?>(null)
+
+    val current: Screen get() = stack.last()
+
+    fun push(s: Screen) { stack.add(s) }
+
+    fun back(): Boolean {
+        if (stack.size > 1) { stack.removeAt(stack.size - 1); return true }
+        if (tab != MainTab.DOCS) { tab = MainTab.DOCS; return true }
+        return false
+    }
+
+    fun newDocument() = push(Screen.Editor(null, "Documento nuevo.docx", null))
+
+    fun openUri(uri: Uri, persist: Boolean = true) {
+        viewModelScope.launch {
+            busy = true
+            try {
+                if (persist) files.tryPersistPermission(uri)
+                openLocal(files.import(uri))
+            } catch (e: Exception) {
+                error = e.message ?: "No se pudo abrir el archivo"
+            } finally { busy = false }
+        }
+    }
+
+    fun openRecent(r: RecentDoc) {
+        if (r.file.exists()) openLocal(LocalFile(r.file, r.name, r.type, r.sourceUri))
+        else if (r.sourceUri != null) openUri(r.sourceUri!!, persist = false)
+        else error = "\"${r.name}\" ya no está disponible."
+    }
+
+    fun removeRecent(r: RecentDoc) = recents.remove(r.id)
+    fun clearRecents() = recents.clear()
+
+    fun openLocal(f: LocalFile, note: String = "Abierto") {
+        when (f.type) {
+            DocType.DOCX -> {
+                recents.touch(f.file, f.name, f.type, f.sourceUri, note)
+                push(Screen.Editor(f.file, f.name, f.sourceUri))
+            }
+            DocType.PDF -> {
+                recents.touch(f.file, f.name, f.type, f.sourceUri, note)
+                push(Screen.Organizer(f.file, f.name, f.sourceUri))
+            }
+            DocType.IMAGE -> push(Screen.Tool(PdfTool.IMAGES_TO_PDF, f))
+            DocType.PPTX, DocType.XLSX -> {
+                recents.touch(f.file, f.name, f.type, f.sourceUri, note)
+                push(Screen.Viewer(f.file, f.name, f.type))
+            }
+            DocType.LEGACY_OFFICE -> error = "\"${f.name}\" usa un formato antiguo (.doc/.ppt/.xls). Guárdalo como .docx desde Word o Google Docs para editarlo aquí."
+            DocType.UNKNOWN -> error = "Tipo de archivo no compatible: ${f.name}"
+        }
+    }
+
+    /** Registra en la lista principal un documento generado por la app (unido, editado…). */
+    fun record(file: File, name: String, type: DocType, note: String, uri: Uri? = null, pages: Int? = null) =
+        recents.touch(file, name, type, uri, note, pages)
+
+    fun handleIntent(intent: Intent?) {
+        intent ?: return
+        when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.let { openUri(it, persist = false) }
+            Intent.ACTION_SEND -> intent.streamUris().takeIf { it.isNotEmpty() }?.let { addToMerge(it) }
+            Intent.ACTION_SEND_MULTIPLE -> intent.streamUris().takeIf { it.isNotEmpty() }?.let { addToMerge(it) }
+        }
+    }
+
+    private fun addToMerge(uris: List<Uri>) {
+        pendingMerge.addAll(uris)
+        while (stack.size > 1) stack.removeAt(stack.size - 1)
+        tab = MainTab.MERGE
+    }
+
+    @Suppress("DEPRECATION")
+    private fun Intent.streamUris(): List<Uri> {
+        if (action == Intent.ACTION_SEND) {
+            val u = if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+            return listOfNotNull(u)
+        }
+        return (if (Build.VERSION.SDK_INT >= 33) getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)).orEmpty()
+    }
+}
