@@ -182,6 +182,21 @@ class OoxmlPackage private constructor(private val zip: ZipFile?) : Closeable {
         return null
     }
 
+    fun removeOverride(partName: String) {
+        val pn = "/" + partName.trimStart('/')
+        ct.documentElement.childElements().filter {
+            it.localName == "Override" && it.getAttribute("PartName").equals(pn, ignoreCase = true)
+        }.forEach { it.parentNode.removeChild(it) }
+    }
+
+    /** Elimina una parte junto con su archivo de relaciones y su tipo de contenido. */
+    fun deletePart(name: String) {
+        val n = resolve(name) ?: return
+        remove(n)
+        remove(relsPartName(n))
+        removeOverride(n)
+    }
+
     fun hasOverride(partName: String): Boolean {
         val pn = "/" + partName.trimStart('/')
         return ct.documentElement.childElements().any {
@@ -299,6 +314,11 @@ class Relationships(val doc: Document, val sourcePart: String) {
     }
 
     fun ids(): Set<String> = root.childElements().map { it.getAttribute("Id") }.toSet()
+
+    fun remove(id: String) {
+        root.childElements().filter { it.localName == "Relationship" && it.getAttribute("Id") == id }
+            .forEach { root.removeChild(it) }
+    }
 
     fun newId(): String {
         val used = ids()

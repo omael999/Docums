@@ -124,10 +124,10 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
     val look = remember(version, p) { d.paragraphLook(p) }
     val label = vm.listLabels[p]
 
-    var value by remember(p) { mutableStateOf(TextFieldValue(modelText)) }
-    val shown = if (value.text == modelText) value else value.copy(
+    var fieldValue by remember(p) { mutableStateOf(TextFieldValue(modelText)) }
+    val shown = if (fieldValue.text == modelText) fieldValue else fieldValue.copy(
         text = modelText,
-        selection = TextRange(value.selection.start.coerceIn(0, modelText.length), value.selection.end.coerceIn(0, modelText.length)),
+        selection = TextRange(fieldValue.selection.start.coerceIn(0, modelText.length), fieldValue.selection.end.coerceIn(0, modelText.length)),
     )
     val focus = remember { FocusRequester() }
 
@@ -135,7 +135,7 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
         val r = vm.focusRequest
         if (r != null && r.key == key) {
             val t = d.text(p)
-            value = TextFieldValue(t, TextRange(r.start.coerceIn(0, t.length), r.end.coerceIn(0, t.length)))
+            fieldValue = TextFieldValue(t, TextRange(r.start.coerceIn(0, t.length), r.end.coerceIn(0, t.length)))
             runCatching { focus.requestFocus() }
             vm.focusRequest = null
         }
@@ -169,7 +169,7 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
             }
             BasicTextField(
                 value = shown,
-                onValueChange = { nv -> value = vm.onValueChange(p, shown, nv) },
+                onValueChange = { nv -> fieldValue = vm.onValueChange(p, shown, nv) },
                 textStyle = base,
                 cursorBrush = SolidColor(Color(0xFF2B579A)),
                 visualTransformation = RichTextTransformation(spans, zoom),

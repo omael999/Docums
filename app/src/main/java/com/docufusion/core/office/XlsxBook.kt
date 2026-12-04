@@ -4,6 +4,10 @@ import com.docufusion.core.docx.Ns
 import com.docufusion.core.docx.OoxmlPackage
 import com.docufusion.core.docx.childElements
 import com.docufusion.core.docx.descendants
+import com.docufusion.core.docx.DocxException
+import com.docufusion.core.docx.insertAfter
+import org.w3c.dom.Element
+import java.io.OutputStream
 import org.xml.sax.Attributes
 import org.xml.sax.helpers.DefaultHandler
 import java.io.Closeable
@@ -106,8 +110,9 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
             var cellRef = ""; var cellType = ""; var cellStyle = 0
             var nextCol = 0
             val text = StringBuilder()
-            var inValue = false; var inInline = false
+            var inValue = false; var inInline = false; var inFormula = false
             var value: String? = null
+            var formula: String? = null
 
             override fun startElement(uri: String?, local: String?, qName: String?, a: Attributes) {
                 when (local ?: qName?.substringAfter(':')) {
@@ -120,8 +125,9 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                         cellRef = a.getValue("r") ?: ""
                         cellType = a.getValue("t") ?: ""
                         cellStyle = a.getValue("s")?.toIntOrNull() ?: 0
-                        value = null
+                        value = null; formula = null
                     }
+                    "f" -> { inFormula = true; text.setLength(0) }
                     "v" -> { inValue = true; text.setLength(0) }
                     "is" -> { inInline = true; text.setLength(0) }
                     "t" -> if (!inInline) text.setLength(0)
@@ -135,18 +141,22 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
             }
 
             override fun characters(ch: CharArray, start: Int, length: Int) {
-                if (inValue || inInline) text.appendRange(ch, start, start + length)
+                if (inValue || inInline || inFormula) text.appendRange(ch, start, start + length)
             }
 
             override fun endElement(uri: String?, local: String?, qName: String?) {
                 when (local ?: qName?.substringAfter(':')) {
                     "v" -> { value = text.toString(); inValue = false }
+                    "f" -> { formula = text.toString(); inFormula = false }
                     "is" -> { value = text.toString(); inInline = false }
                     "c" -> {
                         val col = if (cellRef.isNotEmpty()) columnIndex(cellRef) else nextCol
                         nextCol = col + 1
                         val raw = value
-                        if (raw != null) {
+                        if (raw.isNullOrEmpty() && !formula.isNullOrEmpty()) {
+                            cells[col] = Cell("=$formula", styles.getOrNull(cellStyle)?.bold == true, styles.getOrNull(cellStyle)?.fill)
+                            if (col + 1 > maxCol) maxCol = col + 1
+                        } else if (raw != null) {
                             val st = styles.getOrNull(cellStyle)
                             val (txt, numeric) = formatCell(raw, cellType, st)
                             if (txt.isNotEmpty() || st?.fill != null) {
@@ -208,6 +218,119 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         val s = "%.10g".format(java.util.Locale.ROOT, d).trimEnd('0').trimEnd('.')
         return if ("e" in s) s else s.replace('.', ',')
     }
+
+    // ------------------------------------------------------------------ edición
+
+    var modified = false; private set
+
+    private fun sheetRoot(index: Int): Element = pkg.xml(sheets[index].second).documentElement
+
+    private fun findCell(index: Int, col: Int, row: Int): Element? {
+        val ref = columnName(col) + (row + 1)
+        val sheetData = sheetRoot(index).childElements().firstOrNull { it.localName == "sheetData" } ?: return null
+        val r = sheetData.childElements().firstOrNull { it.getAttribute("r") == (row + 1).toString() } ?: return null
+        return r.childElements().firstOrNull { it.localName == "c" && it.getAttribute("r") == ref }
+    }
+
+    /** Lo que el usuario escribió en la celda: fórmula (=…), texto o número. */
+    fun cellInput(index: Int, col: Int, row: Int): String {
+        val c = findCell(index, col, row) ?: return ""
+        val f = c.childElements().firstOrNull { it.localName == "f" }?.textContent
+        if (!f.isNullOrEmpty()) return "=$f"
+        val v = c.childElements().firstOrNull { it.localName == "v" }?.textContent
+        return when (c.getAttribute("t")) {
+            "s" -> shared.getOrNull(v?.toIntOrNull() ?: -1) ?: ""
+            "inlineStr" -> c.descendants(SML, "t").joinToString("") { it.textContent ?: "" }
+            "b" -> if (v == "1") "VERDADERO" else "FALSO"
+            else -> v?.let { n -> n.toDoubleOrNull()?.let { trimNumber(it) } ?: n } ?: ""
+        }
+    }
+
+    /**
+     * Escribe en una celda. "=SUMA(...)" se guarda como fórmula (Excel la recalcula al abrir),
+     * los números como números y el resto como texto. El formato (estilo) de la celda se conserva.
+     */
+    fun setCell(index: Int, col: Int, row: Int, input: String) {
+        val root = sheetRoot(index)
+        val doc = root.ownerDocument
+        val sheetData = root.childElements().firstOrNull { it.localName == "sheetData" }
+            ?: throw DocxException("Hoja sin datos")
+        val rowNum = row + 1
+        val ref = columnName(col) + rowNum
+
+        // Fila (ordenada)
+        val rows = sheetData.childElements().filter { it.localName == "row" }
+        var r = rows.firstOrNull { it.getAttribute("r").toIntOrNull() == rowNum }
+        if (r == null) {
+            r = doc.createElementNS(SML, "row").also { it.setAttribute("r", rowNum.toString()) }
+            val after = rows.lastOrNull { (it.getAttribute("r").toIntOrNull() ?: 0) < rowNum }
+            if (after == null) sheetData.insertBefore(r, sheetData.firstChild) else sheetData.insertAfter(r, after)
+            r.removeAttribute("spans")
+        }
+        // Celda (ordenada por columna)
+        val cells = r.childElements().filter { it.localName == "c" }
+        var c = cells.firstOrNull { it.getAttribute("r") == ref }
+        if (c == null) {
+            if (input.isEmpty()) return
+            c = doc.createElementNS(SML, "c").also { it.setAttribute("r", ref) }
+            val after = cells.lastOrNull { columnIndex(it.getAttribute("r")) < col }
+            if (after == null) r.insertBefore(c, r.firstChild) else r.insertAfter(c, after)
+            r.removeAttribute("spans")
+        }
+        val f = c.childElements().firstOrNull { it.localName == "f" }
+        if (f != null && f.getAttribute("t") == "shared" && f.hasAttribute("ref")) {
+            throw DocxException("Esta celda define una fórmula compartida por otras celdas; edítala en Excel para no romperlas.")
+        }
+        // Vaciar contenido anterior
+        c.childElements().filter { it.localName in setOf("f", "v", "is") }.forEach { c.removeChild(it) }
+        c.removeAttribute("t")
+        val trimmed = input.trim()
+        val number = trimmed.replace(',', '.').takeIf { Regex("""-?\d+(\.\d+)?([eE][-+]?\d+)?""").matches(it) }?.toDoubleOrNull()
+        when {
+            input.isEmpty() -> if (!c.hasAttribute("s")) r.removeChild(c)
+            trimmed.startsWith("=") && trimmed.length > 1 -> {
+                c.appendChild(doc.createElementNS(SML, "f").also { it.textContent = trimmed.drop(1) })
+                requestFullRecalc()
+            }
+            number != null -> c.appendChild(doc.createElementNS(SML, "v").also { it.textContent = trimNumberRaw(number) })
+            else -> {
+                c.setAttribute("t", "inlineStr")
+                val isEl = doc.createElementNS(SML, "is")
+                val t = doc.createElementNS(SML, "t")
+                t.setAttributeNS(Ns.XML, "xml:space", "preserve")
+                t.textContent = input
+                isEl.appendChild(t); c.appendChild(isEl)
+            }
+        }
+        dropCalcChain()
+        modified = true
+    }
+
+    private fun trimNumberRaw(d: Double): String =
+        if (abs(d) < 1e15 && d == floor(d)) d.toLong().toString() else d.toString()
+
+    /** Pide a Excel que recalcule todas las fórmulas al abrir el libro. */
+    private fun requestFullRecalc() {
+        val wb = pkg.xml(main).documentElement
+        val calc = wb.childElements().firstOrNull { it.localName == "calcPr" } ?: run {
+            val e = wb.ownerDocument.createElementNS(SML, "calcPr")
+            val anchor = wb.childElements().lastOrNull { it.localName in setOf("sheets", "functionGroups", "externalReferences", "definedNames") }
+            if (anchor != null) wb.insertAfter(e, anchor) else wb.appendChild(e)
+            e
+        }
+        calc.setAttribute("fullCalcOnLoad", "1")
+    }
+
+    /** calcChain.xml queda desfasada al cambiar celdas y Excel pediría "reparar": se elimina (Excel la regenera). */
+    private fun dropCalcChain() {
+        val rels = pkg.rels(main)
+        rels.all().filter { it.type.endsWith("/calcChain") }.forEach { rel ->
+            pkg.resolve(rel.targetPart)?.let { pkg.deletePart(it) }
+            rels.remove(rel.id)
+        }
+    }
+
+    fun save(out: OutputStream) { pkg.save(out); modified = false }
 
     override fun close() = pkg.close()
 }

@@ -4,6 +4,11 @@ import com.docufusion.core.docx.Ns
 import com.docufusion.core.docx.OoxmlPackage
 import com.docufusion.core.docx.childElements
 import com.docufusion.core.docx.descendants
+import com.docufusion.core.docx.DocxException
+import com.docufusion.core.docx.PartPaths
+import com.docufusion.core.docx.insertAfter
+import com.docufusion.core.docx.allDescendants
+import java.io.OutputStream
 import org.w3c.dom.Element
 import java.io.Closeable
 import java.io.File
@@ -18,7 +23,10 @@ data class PRun(val text: String, val sizePt: Float, val bold: Boolean, val ital
 data class PPara(val runs: List<PRun>, val align: String, val bullet: String?, val level: Int)
 
 sealed class SlideItem(val frame: Frac) {
-    class Text(frame: Frac, val paragraphs: List<PPara>, val fillHex: String?, val lineHex: String?, val anchor: String) : SlideItem(frame)
+    class Text(frame: Frac, val paragraphs: List<PPara>, val fillHex: String?, val lineHex: String?, val anchor: String,
+               val shapeId: String?) : SlideItem(frame) {
+        val plainText: String get() = paragraphs.joinToString("\n") { p -> p.runs.joinToString("") { it.text } }
+    }
     class Picture(frame: Frac, val part: String) : SlideItem(frame)
     class Table(frame: Frac, val rows: List<List<String>>) : SlideItem(frame)
     class Placeholder(frame: Frac, val label: String) : SlideItem(frame)
@@ -33,7 +41,7 @@ class Slide(val index: Int, val items: List<SlideItem>, val backgroundHex: Strin
  */
 class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
     private val main = pkg.mainDocumentPart()
-    val slideParts: List<String>
+    var slideParts: List<String>; private set
     val widthEmu: Long
     val heightEmu: Long
     val aspect: Float get() = widthEmu.toFloat() / heightEmu
@@ -47,10 +55,16 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         val size = pres.descendants(PML, "sldSz").firstOrNull()
         widthEmu = size?.getAttribute("cx")?.toLongOrNull() ?: 12192000L
         heightEmu = size?.getAttribute("cy")?.toLongOrNull() ?: 6858000L
+        slideParts = emptyList()
+        refreshSlides()
+    }
+
+    private fun sldIdList(): Element? = pkg.xml(main).documentElement.descendants(PML, "sldIdLst").firstOrNull()
+    private fun sldIds(): List<Element> = sldIdList()?.childElements()?.filter { it.localName == "sldId" }.orEmpty()
+
+    private fun refreshSlides() {
         val rels = pkg.rels(main)
-        slideParts = pres.descendants(PML, "sldId").mapNotNull { s ->
-            rels.byId(s.getAttributeNS(Ns.R, "id"))?.targetPart?.let { pkg.resolve(it) }
-        }
+        slideParts = sldIds().mapNotNull { s -> rels.byId(s.getAttributeNS(Ns.R, "id"))?.targetPart?.let { pkg.resolve(it) } }
     }
 
     val slideCount get() = slideParts.size
@@ -224,7 +238,8 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             ?: if (isTitle) "ctr" else "t"
         val paragraphs = txBody?.childElements()?.filter { it.localName == "p" }?.map { p -> paragraph(p, ph, isTitle, inherited, ctx) }.orEmpty()
         if (paragraphs.all { it.runs.isEmpty() } && fill == null && line == null) return null
-        return SlideItem.Text(frac(t, box), paragraphs, fill, line, anchor)
+        val id = sp.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id")
+        return SlideItem.Text(frac(t, box), paragraphs, fill, line, anchor, id)
     }
 
     private fun paragraph(p: Element, ph: String?, isTitle: Boolean, inherited: List<Element>, ctx: Ctx): PPara {
@@ -276,6 +291,116 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         c == "ü" -> "✓"
         else -> c
     }
+
+    // ------------------------------------------------------------------ edición
+
+    var modified = false; private set
+
+    /**
+     * Cambia el texto de un cuadro (una línea = un párrafo). Cada párrafo conserva el formato de
+     * su primer fragmento (tamaño, color, negrita…) y las viñetas/alineación del párrafo.
+     */
+    fun setShapeText(slideIndex: Int, shapeId: String, text: String) {
+        val part = slideParts[slideIndex]
+        val root = pkg.xml(part).documentElement
+        val sp = root.descendants(PML, "sp").firstOrNull { it.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id") == shapeId }
+            ?: throw DocxException("No se encontró el cuadro de texto")
+        val doc = root.ownerDocument
+        val txBody = sp.childElements().firstOrNull { it.localName == "txBody" } ?: doc.createElementNS(PML, "p:txBody").also { tb ->
+            tb.appendChild(doc.createElementNS(A, "a:bodyPr")); tb.appendChild(doc.createElementNS(A, "a:lstStyle"))
+            sp.appendChild(tb)
+        }
+        val lines = text.split('\n')
+        var paras = txBody.childElements().filter { it.localName == "p" }
+        if (paras.isEmpty()) { val p = doc.createElementNS(A, "a:p"); txBody.appendChild(p); paras = listOf(p) }
+        for ((i, line) in lines.withIndex()) {
+            val p = paras.getOrNull(i) ?: (paras.last().cloneNode(true) as Element).also { txBody.insertAfter(it, txBody.childElements().last { e -> e.localName == "p" }) }
+            setParagraphText(p, line)
+        }
+        for (extra in paras.drop(lines.size)) txBody.removeChild(extra)
+        modified = true
+    }
+
+    private fun setParagraphText(p: Element, line: String) {
+        val current = p.childElements().filter { it.localName == "r" || it.localName == "fld" }
+            .joinToString("") { r -> r.childElements().firstOrNull { it.localName == "t" }?.textContent ?: "" }
+        if (current == line && p.childElements().none { it.localName == "br" }) return
+        val doc = p.ownerDocument
+        val runs = p.childElements().filter { it.localName == "r" || it.localName == "fld" || it.localName == "br" }
+        val template = runs.firstOrNull { it.localName == "r" }
+        runs.forEach { p.removeChild(it) }
+        if (line.isEmpty()) return
+        val r = doc.createElementNS(A, "a:r")
+        val rPr = template?.childElements()?.firstOrNull { it.localName == "rPr" }?.cloneNode(true) as Element?
+            ?: p.childElements().firstOrNull { it.localName == "endParaRPr" }?.let { e ->
+                doc.createElementNS(A, "a:rPr").also { n -> for (k in 0 until e.attributes.length) { val a = e.attributes.item(k); n.setAttribute(a.nodeName, a.nodeValue) } }
+            }
+        rPr?.let { r.appendChild(it) }
+        r.appendChild(doc.createElementNS(A, "a:t").also { it.textContent = line })
+        val end = p.childElements().firstOrNull { it.localName == "endParaRPr" }
+        if (end != null) p.insertBefore(r, end) else p.appendChild(r)
+    }
+
+    fun moveSlide(index: Int, delta: Int) {
+        val ids = sldIds()
+        val j = index + delta
+        if (index !in ids.indices || j !in ids.indices) return
+        val list = sldIdList()!!
+        if (delta < 0) list.insertBefore(ids[index], ids[j]) else list.insertAfter(ids[index], ids[j])
+        refreshSlides(); modified = true
+    }
+
+    fun deleteSlide(index: Int) {
+        val ids = sldIds()
+        if (ids.size <= 1) throw DocxException("La presentación debe conservar al menos una diapositiva")
+        val el = ids.getOrNull(index) ?: return
+        val rid = el.getAttributeNS(Ns.R, "id")
+        val numId = el.getAttribute("id")
+        val part = slideParts[index]
+        el.parentNode.removeChild(el)
+        pkg.rels(main).remove(rid)
+        // Referencias en secciones (PowerPoint 2010+)
+        pkg.xml(main).documentElement.allSldIdRefs().filter { it.getAttribute("id") == numId }.forEach { it.parentNode.removeChild(it) }
+        val notes = related(part, "notesSlide")
+        pkg.deletePart(part)
+        notes?.let { pkg.deletePart(it) }
+        refreshSlides(); modified = true
+    }
+
+    /** Duplica la diapositiva (sin sus notas) y la coloca justo después. */
+    fun duplicateSlide(index: Int): Int {
+        val ids = sldIds()
+        val el = ids.getOrNull(index) ?: return index
+        val part = slideParts[index]
+        val newPart = pkg.uniqueName(part.substringBeforeLast('/') + "/slide${ids.size + 1}.xml")
+        pkg.putBytes(newPart, pkg.bytes(part))
+        pkg.contentType(part)?.let { pkg.setOverride(newPart, it) }
+        val newRels = pkg.rels(newPart)
+        for (r in pkg.rels(part).all()) {
+            if (r.type.endsWith("/notesSlide")) continue
+            if (r.external) newRels.add(r.type, r.target, external = true, id = r.id)
+            else newRels.add(r.type, PartPaths.relativize(PartPaths.dirOf(newPart), r.targetPart), id = r.id)
+        }
+        val rid = pkg.rels(main).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide", newPart)
+        val newNum = ((ids.mapNotNull { it.getAttribute("id").toLongOrNull() }.maxOrNull() ?: 255L) + 1).coerceAtLeast(256L)
+        val copy = el.ownerDocument.createElementNS(PML, "p:sldId")
+        copy.setAttribute("id", newNum.toString())
+        copy.setAttributeNS(Ns.R, "r:id", rid)
+        sldIdList()!!.insertAfter(copy, el)
+        // Si hay secciones, la copia va en la misma sección que el original.
+        pkg.xml(main).documentElement.allSldIdRefs().filter { it.getAttribute("id") == el.getAttribute("id") }.forEach { ref ->
+            val c = ref.cloneNode(false) as Element
+            c.setAttribute("id", newNum.toString())
+            (ref.parentNode as Element).insertAfter(c, ref)
+        }
+        refreshSlides(); modified = true
+        return index + 1
+    }
+
+    private fun Element.allSldIdRefs(): List<Element> =
+        allDescendants().filter { it.localName == "sldId" && it.namespaceURI != PML }
+
+    fun save(out: OutputStream) { pkg.save(out); modified = false }
 
     override fun close() = pkg.close()
 }
