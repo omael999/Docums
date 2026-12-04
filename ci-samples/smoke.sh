@@ -29,7 +29,7 @@ run_pass() {  # $1 = prefijo
   open_doc "${1}2_word_b" Anexo.docx application/vnd.openxmlformats-officedocument.wordprocessingml.document
   open_doc "${1}3_pdf" Informe.pdf application/pdf
   open_doc "${1}4_pptx" P.pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
-  open_doc "${1}5_xlsx" X.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  open_doc "${1}5_xlsx" F.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
   adb shell am start -W -n $PKG/.app.MainActivity; sleep 5; shot "${1}6_lista"
   adb shell input tap $(( W * 5 / 6 )) $TAB_Y; sleep 3; shot "${1}7_herramientas"
   adb shell input tap $(( W / 2 )) $TAB_Y; sleep 3; shot "${1}8_unir"

@@ -8,10 +8,8 @@ import com.docufusion.core.office.Transition
 import com.docufusion.core.office.TransitionType
 import com.docufusion.core.office.XlsxBook
 import org.junit.Test
-import java.awt.image.BufferedImage
-import java.io.ByteArrayOutputStream
 import java.io.File
-import javax.imageio.ImageIO
+import java.util.Base64
 
 /**
  * Genera documentos editados de todos los tipos en build/ooxml-check/ para que el validador
@@ -25,11 +23,9 @@ class OfficeOutputsTest {
     private fun original(name: String): String { res(name).copyTo(File(out, "orig_$name"), overwrite = true); return "orig_$name" }
     private fun record(edited: String, vararg originals: String) { pairs.append(edited).append('|').append(originals.joinToString(",")).append('\n') }
 
-    private fun png(): ByteArray {
-        val img = BufferedImage(120, 60, BufferedImage.TYPE_INT_RGB)
-        val g = img.createGraphics(); g.color = java.awt.Color.ORANGE; g.fillRect(0, 0, 120, 60); g.dispose()
-        return ByteArrayOutputStream().also { ImageIO.write(img, "png", it) }.toByteArray()
-    }
+    /** PNG mínimo (1×1 píxel); el tamaño mostrado lo fija insertImageAfter. */
+    private fun png(): ByteArray = Base64.getDecoder().decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==")
 
     @Test fun generateAll() {
         val a = original("A.docx"); val b = original("B.docx"); val c = original("C.docx")
