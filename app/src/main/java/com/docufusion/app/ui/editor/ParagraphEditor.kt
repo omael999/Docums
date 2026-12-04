@@ -105,7 +105,8 @@ private class RichTextTransformation(private val spans: List<Span>, private val 
         val b = AnnotatedString.Builder(text.text)
         for (s in spans) {
             if (s.end > text.length || s.start >= s.end) continue
-            val style = if (s.isObject) SpanStyle(background = Color(0x332B579A), color = Color(0xFF2B579A))
+            // El carácter "objeto" (imagen, nota…) se muestra como una pequeña marca discreta; la imagen se ve debajo.
+            val style = if (s.isObject) SpanStyle(background = Color(0x332B579A), color = Color.Transparent, fontSize = (6 * zoom).sp)
             else spanStyle(s.look, zoom)
             b.addStyle(style, s.start, s.end)
         }

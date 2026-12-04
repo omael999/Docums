@@ -219,7 +219,7 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
                 title = {
                     Column {
                         Text(vm.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        Text(if (vm.selected.isEmpty()) "${vm.pages.size} páginas" else "${vm.selected.size} seleccionadas",
+                        Text(if (vm.selected.isEmpty()) "${vm.pages.size} ${if (vm.pages.size == 1) "página" else "páginas"}" else "${vm.selected.size} seleccionadas",
                             style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
                     }
                 },
