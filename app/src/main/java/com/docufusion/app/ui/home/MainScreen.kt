@@ -100,6 +100,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Approval
 import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
@@ -116,6 +117,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.docufusion.app.ui.theme.AppTheme
 import com.docufusion.app.ui.theme.tone
 import android.text.format.DateUtils
+import androidx.compose.foundation.layout.width
+import com.docufusion.app.ui.common.formatSize
+import java.util.Locale
 import com.docufusion.app.ui.theme.color
 
 val OPENABLE_MIMES = arrayOf(
@@ -375,18 +379,15 @@ private fun DocumentRow(d: RecentDoc, preview: Preview?, onClick: () -> Unit, on
                 Text(d.name, style = MaterialTheme.typography.titleMedium, color = c.ink,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                    Icon(Icons.Filled.DoneAll, null, Modifier.size(16.dp), tint = tone)
-                    val pages = d.pages ?: preview?.pages
-                    val unit = when (d.type) {
-                        DocType.PPTX -> if (pages == 1) "diapositiva" else "diapositivas"
-                        DocType.XLSX -> if (pages == 1) "hoja" else "hojas"
-                        else -> if (pages == 1) "página" else "páginas"
+                    // Etiqueta sólo cuando la app creó o transformó el documento (unido, firmado…)
+                    val label = d.note.takeIf { it.isNotBlank() && it != "Abierto" && it != "Editado" }
+                    if (label != null) {
+                        Text(label, Modifier.background(d.type.color().copy(alpha = if (c.isDark) 0.25f else 0.12f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 1.dp), style = MaterialTheme.typography.labelSmall, color = tone, maxLines = 1)
+                        Spacer(Modifier.width(6.dp))
                     }
-                    Text(
-                        d.note + (pages?.let { ", $it $unit" } ?: ""),
-                        Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodyMedium,
-                        color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(docFacts(d, preview), style = MaterialTheme.typography.bodyMedium,
+                        color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 preview?.snippet?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted.copy(alpha = 0.85f),
@@ -403,11 +404,27 @@ private fun DocumentRow(d: RecentDoc, preview: Preview?, onClick: () -> Unit, on
     }
 }
 
+/** Lo útil de un documento en una línea: extensión del contenido y tamaño del archivo. */
+private fun docFacts(d: RecentDoc, p: Preview?): String {
+    val n = d.pages ?: p?.pages
+    fun plural(v: Int, one: String, many: String) = "%,d".format(Locale("es", "ES"), v) + " " + if (v == 1) one else many
+    val content = when (d.type) {
+        DocType.DOCX -> p?.words?.let { plural(it, "palabra", "palabras") }
+        DocType.PDF -> n?.let { plural(it, "página", "páginas") }
+        DocType.PPTX -> n?.let { plural(it, "diapositiva", "diapositivas") }
+        DocType.XLSX -> n?.let { plural(it, "hoja", "hojas") }
+        else -> null
+    }
+    val size = d.file.takeIf { it.exists() }?.length()?.let { formatSize(it) }
+    return listOfNotNull(content, size).joinToString(", ").ifEmpty { "Preparando vista previa…" }
+}
+
 private fun PdfTool.icon(): ImageVector = when (this) {
     PdfTool.ORGANIZE -> Icons.Filled.GridView
+    PdfTool.FILL_SIGN -> Icons.Filled.Draw
     PdfTool.PAGE_NUMBERS -> Icons.Filled.FormatListNumbered
     PdfTool.WATERMARK -> Icons.Filled.WaterDrop
-    PdfTool.SIGNATURE -> Icons.Filled.Draw
+    PdfTool.SIGNATURE -> Icons.Filled.Approval
     PdfTool.EXTRACT -> Icons.Filled.ContentCut
     PdfTool.SPLIT -> Icons.Filled.CallSplit
     PdfTool.PROTECT -> Icons.Filled.Lock

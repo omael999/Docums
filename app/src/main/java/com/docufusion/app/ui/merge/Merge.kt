@@ -249,7 +249,7 @@ fun MergeContent(app: AppViewModel) {
                 item {
                     ResultCard(
                         f, vm.resultType, "Documentos unidos",
-                        onOpenHere = { app.openLocal(LocalFile(f, f.name, vm.resultType), "Unido · ${vm.items.size} documentos") },
+                        onOpenHere = { app.openLocal(LocalFile(f, f.name, vm.resultType), "Unido de ${vm.items.size}") },
                         openHereLabel = if (vm.resultType == DocType.DOCX) "Editar" else "Organizar páginas",
                     )
                 }
@@ -258,7 +258,7 @@ fun MergeContent(app: AppViewModel) {
         }
         if (vm.items.size >= 2) {
             ExtendedFloatingActionButton(
-                onClick = { vm.merge { f, t, n -> app.record(f, f.name, t, "Unido · $n documentos") } },
+                onClick = { vm.merge { f, t, n -> app.record(f, f.name, t, "Unido de $n") } },
                 icon = { Icon(Icons.Filled.MergeType, null) }, text = { Text("Unir ${vm.items.size}") },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
                 containerColor = AppTheme.colors.brand, contentColor = AppTheme.colors.onBrand,

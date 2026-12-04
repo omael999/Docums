@@ -24,7 +24,7 @@ data class PPara(val runs: List<PRun>, val align: String, val bullet: String?, v
 
 sealed class SlideItem(val frame: Frac) {
     class Text(frame: Frac, val paragraphs: List<PPara>, val fillHex: String?, val lineHex: String?, val anchor: String,
-               val shapeId: String?) : SlideItem(frame) {
+               val shapeId: String?, val hint: String? = null) : SlideItem(frame) {
         val plainText: String get() = paragraphs.joinToString("\n") { p -> p.runs.joinToString("") { it.text } }
     }
     class Picture(frame: Frac, val part: String) : SlideItem(frame)
@@ -32,7 +32,33 @@ sealed class SlideItem(val frame: Frac) {
     class Placeholder(frame: Frac, val label: String) : SlideItem(frame)
 }
 
-class Slide(val index: Int, val items: List<SlideItem>, val backgroundHex: String?, val notes: String)
+class Slide(val index: Int, val items: List<SlideItem>, val backgroundHex: String?, val notes: String, val transition: Transition? = null)
+
+/** Transiciones de PowerPoint (las clásicas, compatibles con todas las versiones). */
+enum class TransitionType(val xml: String, val label: String, val hasDirection: Boolean) {
+    FADE("fade", "Desvanecer", false),
+    PUSH("push", "Empujar", true),
+    WIPE("wipe", "Barrido", true),
+    COVER("cover", "Cubrir", true),
+    PULL("pull", "Descubrir", true),
+    SPLIT("split", "Dividir", false),
+    ZOOM("zoom", "Zoom", false),
+    DISSOLVE("dissolve", "Disolver", false),
+    CIRCLE("circle", "Círculo", false),
+    RANDOM_BARS("randomBar", "Barras aleatorias", false),
+    CUT("cut", "Corte", false),
+}
+
+/** dir: "l", "r", "u", "d" (de dónde viene la nueva diapositiva). speed: "fast", "med", "slow". */
+data class Transition(val type: TransitionType, val dir: String = "l", val speed: String = "med")
+
+/** Diseños para una diapositiva nueva. */
+enum class NewSlideLayout(val label: String, val layoutType: String) {
+    TITLE_AND_CONTENT("Título y contenido", "obj"),
+    TITLE("Diapositiva de título", "title"),
+    TITLE_ONLY("Solo el título", "titleOnly"),
+    BLANK("En blanco", "blank"),
+}
 
 /**
  * Lector de presentaciones (.pptx) para mostrarlas dentro de la app: posiciones, textos con su
@@ -127,7 +153,7 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                 sp.descendants(PML, "ph").firstOrNull()?.getAttribute("type") == "body"
             }.joinToString("\n") { sp -> sp.descendants(A, "p").joinToString("\n") { p -> p.descendants(A, "t").joinToString("") { it.textContent ?: "" } } }
         } ?: ""
-        return Slide(index, items, bg, notes.trim())
+        return Slide(index, items, bg, notes.trim(), readTransition(root))
     }
 
     /** Texto de la primera diapositiva (para vistas previas). */
@@ -237,8 +263,14 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             .firstNotNullOfOrNull { it.childElements().firstOrNull { e -> e.localName == "bodyPr" }?.getAttribute("anchor")?.ifEmpty { null } }
             ?: if (isTitle) "ctr" else "t"
         val paragraphs = txBody?.childElements()?.filter { it.localName == "p" }?.map { p -> paragraph(p, ph, isTitle, inherited, ctx) }.orEmpty()
-        if (paragraphs.all { it.runs.isEmpty() } && fill == null && line == null) return null
         val id = sp.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id")
+        val empty = paragraphs.all { p -> p.runs.all { it.text.isBlank() } }
+        if (empty && fill == null && line == null) {
+            // Marcador de posición vacío: en edición se muestra "Toca para agregar…", al presentar no se ve.
+            if (ph == null || ph in setOf("dt", "ftr", "sldNum", "hdr")) return null
+            val hint = when (ph) { "title", "ctrTitle" -> "Toca para agregar un título"; "subTitle" -> "Toca para agregar un subtítulo"; else -> "Toca para agregar texto" }
+            return SlideItem.Text(frac(t, box), emptyList(), null, null, anchor, id, hint)
+        }
         return SlideItem.Text(frac(t, box), paragraphs, fill, line, anchor, id)
     }
 
@@ -399,6 +431,126 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
 
     private fun Element.allSldIdRefs(): List<Element> =
         allDescendants().filter { it.localName == "sldId" && it.namespaceURI != PML }
+
+    // ------------------------------------------------------------------ transiciones, diapositivas nuevas, fondo
+
+    private fun transitionElement(root: Element): Element? =
+        root.childElements().firstOrNull { it.localName == "transition" && it.namespaceURI == PML }
+            ?: root.childElements().firstOrNull { it.localName == "AlternateContent" }?.let { ac ->
+                ac.childElements().firstOrNull { it.localName == "Fallback" }?.childElements()?.firstOrNull { it.localName == "transition" }
+                    ?: ac.childElements().firstOrNull { it.localName == "Choice" }?.childElements()?.firstOrNull { it.localName == "transition" }
+            }
+
+    private fun readTransition(root: Element): Transition? {
+        val t = transitionElement(root) ?: return null
+        val effect = t.childElements().firstOrNull() ?: return Transition(TransitionType.CUT)
+        val type = TransitionType.entries.firstOrNull { it.xml == effect.localName } ?: TransitionType.FADE
+        val dir = effect.getAttribute("dir").ifEmpty { "l" }
+        val spd = t.getAttribute("spd").ifEmpty { "med" }
+        return Transition(type, dir, spd)
+    }
+
+    /** Aplica (o quita, con null) una transición a una diapositiva. */
+    fun setTransition(slideIndex: Int, transition: Transition?) {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val doc = root.ownerDocument
+        // Quita cualquier transición anterior (incluidas las de PowerPoint 2010+ envueltas en mc:AlternateContent)
+        root.childElements().filter { it.localName == "transition" ||
+            (it.localName == "AlternateContent" && it.descendants(PML, "transition").isNotEmpty()) }.forEach { root.removeChild(it) }
+        if (transition != null) {
+            val t = doc.createElementNS(PML, "p:transition")
+            t.setAttribute("spd", transition.speed)
+            val e = doc.createElementNS(PML, "p:" + transition.type.xml)
+            if (transition.type.hasDirection) e.setAttribute("dir", transition.dir)
+            if (transition.type == TransitionType.SPLIT) { e.setAttribute("orient", "vert"); e.setAttribute("dir", "out") }
+            t.appendChild(e)
+            // Orden del esquema: cSld, clrMapOvr, transition, timing, extLst
+            val anchor = root.childElements().firstOrNull { it.localName == "timing" || it.localName == "extLst" }
+            if (anchor != null) root.insertBefore(t, anchor) else root.appendChild(t)
+        }
+        modified = true
+    }
+
+    /** Añade una diapositiva nueva con el diseño indicado detrás de [afterIndex]. Devuelve su índice. */
+    fun addSlide(afterIndex: Int, layout: NewSlideLayout): Int {
+        val refPart = slideParts.getOrNull(afterIndex) ?: slideParts.first()
+        val master = related(refPart, "slideLayout")?.let { related(it, "slideMaster") }
+            ?: throw DocxException("La presentación no tiene patrón de diapositivas")
+        val layouts = pkg.rels(master).all().filter { !it.external && it.type.endsWith("/slideLayout") }.mapNotNull { pkg.resolve(it.targetPart) }
+        val layoutPart = layouts.firstOrNull { pkg.xml(it).documentElement.getAttribute("type") == layout.layoutType }
+            ?: related(refPart, "slideLayout")!!
+        val layoutRoot = pkg.xml(layoutPart).documentElement
+
+        val sb = StringBuilder()
+        sb.append("""<p:sld xmlns:a="$A" xmlns:r="${Ns.R}" xmlns:p="$PML"><p:cSld><p:spTree>""")
+        sb.append("""<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>""")
+        sb.append("""<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>""")
+        var id = 2
+        for (sp in layoutRoot.descendants(PML, "sp")) {
+            val ph = sp.descendants(PML, "ph").firstOrNull() ?: continue
+            val type = ph.getAttribute("type")
+            if (type in setOf("dt", "ftr", "sldNum", "hdr")) continue
+            val attrs = buildString {
+                if (type.isNotEmpty()) append(" type=\"$type\"")
+                ph.getAttribute("idx").takeIf { it.isNotEmpty() }?.let { append(" idx=\"$it\"") }
+            }
+            val name = sp.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("name")?.replace("\"", "") ?: "Marcador $id"
+            sb.append("""<p:sp><p:nvSpPr><p:cNvPr id="$id" name="$name"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph$attrs/></p:nvPr></p:nvSpPr><p:spPr/>""")
+            sb.append("""<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="es-ES"/></a:p></p:txBody></p:sp>""")
+            id++
+        }
+        sb.append("""</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>""")
+
+        val ids = sldIds()
+        val newPart = pkg.uniqueName(refPart.substringBeforeLast('/') + "/slide${ids.size + 1}.xml")
+        pkg.putBytes(newPart, sb.toString().toByteArray())
+        pkg.setOverride(newPart, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml")
+        pkg.rels(newPart).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout", layoutPart)
+        val rid = pkg.rels(main).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide", newPart)
+        val newNum = ((ids.mapNotNull { it.getAttribute("id").toLongOrNull() }.maxOrNull() ?: 255L) + 1).coerceAtLeast(256L)
+        val el = pkg.xml(main).createElementNS(PML, "p:sldId")
+        el.setAttribute("id", newNum.toString())
+        el.setAttributeNS(Ns.R, "r:id", rid)
+        val after = ids.getOrNull(afterIndex)
+        if (after != null) sldIdList()!!.insertAfter(el, after) else sldIdList()!!.appendChild(el)
+        // Secciones: la nueva diapositiva va en la misma sección que la anterior
+        if (after != null) pkg.xml(main).documentElement.allSldIdRefs().filter { it.getAttribute("id") == after.getAttribute("id") }.forEach { ref ->
+            val c = ref.cloneNode(false) as Element
+            c.setAttribute("id", newNum.toString())
+            (ref.parentNode as Element).insertAfter(c, ref)
+        }
+        refreshSlides(); modified = true
+        return slideParts.indexOf(newPart)
+    }
+
+    /** Añade un cuadro de texto centrado y devuelve su id (para editarlo enseguida). */
+    fun addTextBox(slideIndex: Int, text: String = "Texto"): String {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val tree = root.descendants(PML, "spTree").first()
+        val id = (root.descendants(PML, "cNvPr").mapNotNull { it.getAttribute("id").toIntOrNull() }.maxOrNull() ?: 1) + 1
+        val x = widthEmu / 10; val y = heightEmu * 2 / 5; val cx = widthEmu * 8 / 10; val cy = heightEmu / 6
+        val xml = """<p:sp xmlns:a="$A" xmlns:p="$PML"><p:nvSpPr><p:cNvPr id="$id" name="Cuadro de texto $id"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>""" +
+            """<p:spPr><a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>""" +
+            """<p:txBody><a:bodyPr wrap="square" rtlCol="0"><a:spAutoFit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="es-ES" sz="2800" dirty="0"/><a:t></a:t></a:r></a:p></p:txBody></p:sp>"""
+        val sp = root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(xml.toByteArray()).documentElement, true) as Element
+        sp.descendants(A, "t").first().textContent = text
+        tree.appendChild(sp)
+        modified = true
+        return id.toString()
+    }
+
+    /** Color de fondo sólido de una diapositiva (null = el del diseño). */
+    fun setBackground(slideIndex: Int, hex: String?) {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val cSld = root.descendants(PML, "cSld").first()
+        cSld.childElements().filter { it.localName == "bg" }.forEach { cSld.removeChild(it) }
+        if (hex != null) {
+            val xml = """<p:bg xmlns:a="$A" xmlns:p="$PML"><p:bgPr><a:solidFill><a:srgbClr val="${hex.uppercase()}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>"""
+            val bg = root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(xml.toByteArray()).documentElement, true)
+            cSld.insertBefore(bg, cSld.firstChild)
+        }
+        modified = true
+    }
 
     fun save(out: OutputStream) { pkg.save(out); modified = false }
 

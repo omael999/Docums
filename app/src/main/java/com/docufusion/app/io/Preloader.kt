@@ -22,7 +22,7 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /** Lo "principal" de un documento, calculado de antemano. */
-data class Preview(val snippet: String?, val pages: Int?, val thumb: File?)
+data class Preview(val snippet: String?, val pages: Int?, val thumb: File?, val words: Int? = null)
 
 /**
  * Precarga en segundo plano:
@@ -77,11 +77,12 @@ class Preloader(context: Context) {
         val meta = File(cdir, "preview.json")
         val p = if (meta.exists()) runCatching {
             val o = JSONObject(meta.readText())
-            Preview(o.optString("snippet").ifEmpty { null }, o.optInt("pages", -1).takeIf { it >= 0 },
-                File(cdir, "thumb.png").takeIf { it.exists() })
+            if (type == DocType.DOCX && !o.has("words")) null   // vista previa antigua: se recalcula
+            else Preview(o.optString("snippet").ifEmpty { null }, o.optInt("pages", -1).takeIf { it >= 0 },
+                File(cdir, "thumb.png").takeIf { it.exists() }, o.optInt("words", -1).takeIf { it >= 0 })
         }.getOrNull() else null
         val result = p ?: compute(file, type, cdir).also { r ->
-            meta.writeText(JSONObject().apply { put("snippet", r.snippet ?: ""); put("pages", r.pages ?: -1) }.toString())
+            meta.writeText(JSONObject().apply { put("snippet", r.snippet ?: ""); put("pages", r.pages ?: -1); put("words", r.words ?: -1) }.toString())
         }
         memory[file.absolutePath] = result
         _previews.value = _previews.value + (file.absolutePath to result)
@@ -110,8 +111,9 @@ class Preloader(context: Context) {
             val thumb = d.allParagraphs().asSequence().flatMap { d.imagePartsIn(it).asSequence() }.firstOrNull()?.let { part ->
                 runCatching { saveThumb(d.readPart(part), File(cdir, "thumb.png")) }.getOrNull()
             }
+            val words = d.wordCount()
             keepOrClose(file, d)
-            Preview(snippet.ifEmpty { null }, null, thumb)
+            Preview(snippet.ifEmpty { null }, null, thumb, words)
         }
         DocType.PPTX -> PptxDeck.open(file).use { deck ->
             val first = runCatching { deck.readSlide(0) }.getOrNull()

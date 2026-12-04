@@ -155,7 +155,7 @@ fun ToolScreen(app: AppViewModel, screen: Screen.Tool) {
     }
     val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.pick(uri) }
     val record: (List<File>) -> Unit = { list ->
-        list.take(1).forEach { app.record(it, it.name, DocType.PDF, tool.title) }
+        list.take(1).forEach { app.record(it, it.name, DocType.PDF, tool.done) }
     }
 
     Scaffold(topBar = {
@@ -182,6 +182,7 @@ fun ToolScreen(app: AppViewModel, screen: Screen.Tool) {
                 if (input != null && !vm.needsPassword) {
                     when (tool) {
                         PdfTool.ORGANIZE -> LaunchedEffect(input) { app.back(); app.openLocal(input) }
+                        PdfTool.FILL_SIGN -> LaunchedEffect(input) { app.back(); app.push(Screen.PdfSign(input.file, input.name, input.sourceUri)) }
                         PdfTool.PAGE_NUMBERS -> PageNumbers(vm, record)
                         PdfTool.WATERMARK -> Watermark(vm, record)
                         PdfTool.SIGNATURE -> Signature(vm, record)

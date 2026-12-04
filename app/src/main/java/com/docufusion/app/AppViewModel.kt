@@ -24,20 +24,22 @@ sealed interface Screen {
     data class Organizer(val file: File, val name: String, val uri: Uri?) : Screen
     data class Tool(val tool: PdfTool, val input: LocalFile? = null) : Screen
     data class Viewer(val file: File, val name: String, val type: DocType, val uri: Uri? = null) : Screen
+    data class PdfSign(val file: File, val name: String, val uri: Uri?) : Screen
 }
 
 enum class MainTab { DOCS, MERGE, TOOLS }
 
-enum class PdfTool(val title: String, val subtitle: String) {
-    ORGANIZE("Organizar páginas", "Reordenar, girar, duplicar y eliminar"),
-    PAGE_NUMBERS("Números de página", "Añade \"Página X de Y\""),
-    WATERMARK("Marca de agua", "Texto diagonal semitransparente"),
-    SIGNATURE("Firmar / estampar imagen", "Coloca una firma o sello"),
-    EXTRACT("Extraer páginas", "Crea un PDF con las páginas elegidas"),
-    SPLIT("Dividir en páginas", "Un PDF por cada página"),
-    PROTECT("Proteger con contraseña", "Cifrado AES"),
-    UNLOCK("Quitar contraseña", "Guarda una copia sin protección"),
-    IMAGES_TO_PDF("Imágenes a PDF", "Fotos o capturas en un solo PDF"),
+enum class PdfTool(val title: String, val subtitle: String, val done: String) {
+    ORGANIZE("Organizar páginas", "Reordenar, girar, duplicar y eliminar", "Organizado"),
+    FILL_SIGN("Rellenar y firmar", "Texto, firma, resaltado, notas y sellos", "Firmado"),
+    PAGE_NUMBERS("Números de página", "Añade \"Página X de Y\"", "Numerado"),
+    WATERMARK("Marca de agua", "Texto diagonal semitransparente", "Marca de agua"),
+    SIGNATURE("Estampar imagen", "Coloca un sello o logotipo", "Con sello"),
+    EXTRACT("Extraer páginas", "Crea un PDF con las páginas elegidas", "Extracto"),
+    SPLIT("Dividir en páginas", "Un PDF por cada página", "Dividido"),
+    PROTECT("Proteger con contraseña", "Cifrado AES", "Protegido"),
+    UNLOCK("Quitar contraseña", "Guarda una copia sin protección", "Sin contraseña"),
+    IMAGES_TO_PDF("Imágenes a PDF", "Fotos o capturas en un solo PDF", "De imágenes"),
 }
 
 /** Navegación y acciones comunes de la app. */

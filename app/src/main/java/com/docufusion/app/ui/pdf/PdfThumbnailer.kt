@@ -69,6 +69,42 @@ class PdfThumbnailer(
         }
     }
 
+    /** Tamaño de la página en puntos (tal como se ve). */
+    suspend fun pageSizePt(index: Int): Pair<Float, Float>? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            runCatching {
+                if (native == null && boxDoc == null) open()
+                native?.let { r -> r.openPage(index).use { it.width.toFloat() to it.height.toFloat() } }
+                    ?: boxDoc?.getPage(index)?.let { pg ->
+                        val b = pg.cropBox
+                        if (pg.rotation % 180 != 0) b.height to b.width else b.width to b.height
+                    }
+            }.getOrNull()
+        }
+    }
+
+    suspend fun pageCount(): Int = withContext(Dispatchers.IO) {
+        mutex.withLock { runCatching { if (native == null && boxDoc == null) open(); native?.pageCount ?: boxDoc?.numberOfPages ?: 0 }.getOrDefault(0) }
+    }
+
+    /** Render grande (para ver y editar una página) sin pasar por la caché de miniaturas. */
+    suspend fun renderLarge(index: Int, widthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                if (native == null && boxDoc == null) open()
+                native?.let { r ->
+                    r.openPage(index).use { page ->
+                        val h = (widthPx * page.height / page.width.toFloat()).toInt().coerceIn(1, widthPx * 4)
+                        Bitmap.createBitmap(widthPx, h, Bitmap.Config.ARGB_8888).also {
+                            it.eraseColor(Color.WHITE)
+                            page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        }
+                    }
+                } ?: boxDoc?.let { d -> boxRenderer!!.renderImage(index, widthPx / d.getPage(index).cropBox.width) }
+            } catch (e: Exception) { null } catch (e: OutOfMemoryError) { cache.evictAll(); null }
+        }
+    }
+
     private fun open() {
         if (password.isNullOrEmpty()) {
             try {

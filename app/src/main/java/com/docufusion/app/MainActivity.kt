@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
                             is Screen.Organizer -> OrganizerScreen(app, s)
                             is Screen.Tool -> ToolScreen(app, s)
                             is Screen.Viewer -> OfficeViewerScreen(app, s)
+                            is Screen.PdfSign -> com.docufusion.app.ui.pdf.FillSignScreen(app, s)
                         }
                         BusyOverlay(app.busy, "Abriendo…")
                         ErrorDialog(app.error) { app.error = null }

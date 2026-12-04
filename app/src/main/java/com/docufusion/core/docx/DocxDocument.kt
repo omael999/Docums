@@ -5,6 +5,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.OutputStream
 import java.util.IdentityHashMap
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -584,6 +585,139 @@ class DocxDocument private constructor(private val pkg: OoxmlPackage) : Closeabl
         }
         return null
     }
+
+    // ------------------------------------------------------------------ diseño de página
+
+    enum class MarginPreset(val label: String, val top: Int, val bottom: Int, val left: Int, val right: Int) {
+        NORMAL("Normal (2,5 cm)", 1417, 1417, 1417, 1417),
+        NARROW("Estrecho (1,27 cm)", 720, 720, 720, 720),
+        MODERATE("Moderado", 1440, 1440, 1080, 1080),
+        WIDE("Ancho", 1440, 1440, 2880, 2880),
+    }
+
+    private fun allSections(): List<Element> = body.descendantsW("sectPr")
+
+    val isLandscape: Boolean get() = body.childW("sectPr")?.childW("pgSz")?.wAttr("orient") == "landscape"
+
+    /** Cambia la orientación de todas las secciones (intercambia ancho y alto de la página). */
+    fun setOrientation(landscape: Boolean) {
+        for (sect in allSections()) {
+            val pg = ensureOrdered(sect, "pgSz", SchemaOrder.SECTPR)
+            val w = pg.wAttr("w")?.toIntOrNull() ?: 11906
+            val h = pg.wAttr("h")?.toIntOrNull() ?: 16838
+            val isLand = w > h
+            if (isLand != landscape) { pg.setW("w", h.toString()); pg.setW("h", w.toString()) }
+            if (landscape) pg.setW("orient", "landscape") else pg.removeW("orient")
+        }
+    }
+
+    fun setMargins(preset: MarginPreset) {
+        for (sect in allSections()) {
+            val m = ensureOrdered(sect, "pgMar", SchemaOrder.SECTPR)
+            m.setW("top", preset.top.toString()); m.setW("bottom", preset.bottom.toString())
+            m.setW("left", preset.left.toString()); m.setW("right", preset.right.toString())
+            if (m.wAttr("header") == null) m.setW("header", "708")
+            if (m.wAttr("footer") == null) m.setW("footer", "708")
+            if (m.wAttr("gutter") == null) m.setW("gutter", "0")
+        }
+    }
+
+    /** Configuración de página de la última sección (la que se aplica al final del documento). */
+    data class PageSetup(val widthTwips: Int, val heightTwips: Int, val top: Int, val bottom: Int, val left: Int, val right: Int) {
+        val landscape get() = widthTwips > heightTwips
+        val sizeName: String get() = PageSize.entries.firstOrNull { p ->
+            (abs(p.w - widthTwips) < 40 && abs(p.h - heightTwips) < 40) || (abs(p.h - widthTwips) < 40 && abs(p.w - heightTwips) < 40)
+        }?.label ?: "Personalizado"
+    }
+
+    enum class PageSize(val label: String, val w: Int, val h: Int) {
+        A4("A4 (21 × 29,7 cm)", 11906, 16838),
+        LETTER("Carta (21,6 × 27,9 cm)", 12240, 15840),
+        LEGAL("Oficio (21,6 × 35,6 cm)", 12240, 20160),
+        A5("A5 (14,8 × 21 cm)", 8391, 11906),
+    }
+
+    fun pageSetup(): PageSetup {
+        val sect = body.childW("sectPr")
+        val pg = sect?.childW("pgSz"); val m = sect?.childW("pgMar")
+        return PageSetup(
+            pg?.wAttr("w")?.toIntOrNull() ?: 11906, pg?.wAttr("h")?.toIntOrNull() ?: 16838,
+            m?.wAttr("top")?.toIntOrNull() ?: 1440, m?.wAttr("bottom")?.toIntOrNull() ?: 1440,
+            (m?.wAttr("left") ?: m?.wAttr("start"))?.toIntOrNull() ?: 1440, (m?.wAttr("right") ?: m?.wAttr("end"))?.toIntOrNull() ?: 1440,
+        )
+    }
+
+    fun setPageSize(size: PageSize) {
+        for (sect in allSections()) {
+            val pg = ensureOrdered(sect, "pgSz", SchemaOrder.SECTPR)
+            val land = (pg.wAttr("w")?.toIntOrNull() ?: 0) > (pg.wAttr("h")?.toIntOrNull() ?: 1)
+            pg.setW("w", (if (land) size.h else size.w).toString())
+            pg.setW("h", (if (land) size.w else size.h).toString())
+        }
+    }
+
+    /** Márgenes a medida (en twips: 567 = 1 cm). */
+    fun setMarginsCustom(top: Int, bottom: Int, left: Int, right: Int) {
+        for (sect in allSections()) {
+            val m = ensureOrdered(sect, "pgMar", SchemaOrder.SECTPR)
+            m.setW("top", top.coerceIn(0, 31680).toString()); m.setW("bottom", bottom.coerceIn(0, 31680).toString())
+            m.removeW("start"); m.removeW("end")
+            m.setW("left", left.coerceIn(0, 31680).toString()); m.setW("right", right.coerceIn(0, 31680).toString())
+            if (m.wAttr("header") == null) m.setW("header", "708")
+            if (m.wAttr("footer") == null) m.setW("footer", "708")
+            if (m.wAttr("gutter") == null) m.setW("gutter", "0")
+        }
+    }
+
+    /** Espacio antes del párrafo, en puntos. */
+    fun setSpaceBefore(p: Element, pt: Int) {
+        val sp = ensureOrdered(ensurePPr(p), "spacing", SchemaOrder.PPR)
+        sp.removeW("beforeAutospacing")
+        sp.setW("before", (pt * 20).toString())
+    }
+
+    /** Interlineado del párrafo: 1.0, 1.15, 1.5, 2.0… */
+    fun setLineSpacing(p: Element, multiple: Float) {
+        val sp = ensureOrdered(ensurePPr(p), "spacing", SchemaOrder.PPR)
+        sp.setW("line", (240 * multiple).roundToInt().toString())
+        sp.setW("lineRule", "auto")
+    }
+
+    /** Espacio después del párrafo, en puntos. */
+    fun setSpaceAfter(p: Element, pt: Int) {
+        val sp = ensureOrdered(ensurePPr(p), "spacing", SchemaOrder.PPR)
+        sp.removeW("afterAutospacing")
+        sp.setW("after", (pt * 20).toString())
+    }
+
+    // ------------------------------------------------------------------ insertar
+
+    /** Convierte el texto [start, end) en un enlace a [url] (azul y subrayado, como en Word). */
+    fun insertHyperlink(p: Element, start: Int, end: Int, url: String) {
+        val target = if (url.contains("://") || url.startsWith("mailto:")) url else "https://$url"
+        val runs = ParagraphText.runsInRange(p, start, end, split = true)
+        if (runs.isEmpty()) return
+        val rid = pkg.rels(mainPart).add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink", target, external = true)
+        val link = p.wNew("hyperlink")
+        link.setAttributeNS(Ns.R, "r:id", rid)
+        link.setW("history", "1")
+        val first = runs.first()
+        (first.parentNode as Element).insertBefore(link, first)
+        val hyperlinkStyle = styles.findStyleByName("hyperlink")
+        for (r in runs) {
+            link.appendChild(r)
+            val rPr = ensureRPr(r)
+            if (hyperlinkStyle != null) {
+                val rs = r.wNew("rStyle"); rs.setW("val", hyperlinkStyle); setOrdered(rPr, rs, SchemaOrder.RPR)
+            } else {
+                val c = r.wNew("color"); c.setW("val", "0563C1"); setOrdered(rPr, c, SchemaOrder.RPR)
+                val u = r.wNew("u"); u.setW("val", "single"); setOrdered(rPr, u, SchemaOrder.RPR)
+            }
+        }
+    }
+
+    /** Inserta texto en la posición del cursor (p. ej. la fecha de hoy). */
+    fun insertText(p: Element, pos: Int, text: String) = ParagraphText.insert(p, pos, text)
 
     // ------------------------------------------------------------------ buscar y reemplazar
 

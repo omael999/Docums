@@ -233,7 +233,7 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
                 },
                 actions = {
                     IconButton(onClick = vm::selectAll) { Icon(Icons.Filled.SelectAll, "Seleccionar todo") }
-                    IconButton(onClick = { vm.save { app.record(it, it.name, DocType.PDF, "Páginas organizadas", pages = vm.pages.size) } },
+                    IconButton(onClick = { vm.save { app.record(it, it.name, DocType.PDF, "Organizado", pages = vm.pages.size) } },
                         enabled = vm.changed) { Icon(Icons.Filled.Save, "Guardar") }
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más") }
@@ -241,7 +241,8 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
                             for (t in PdfTool.entries.filter { it != PdfTool.ORGANIZE && it != PdfTool.IMAGES_TO_PDF }) {
                                 DropdownMenuItem(text = { Text(t.title) }, onClick = {
                                     menu = false
-                                    app.push(Screen.Tool(t, LocalFile(screen.file, screen.name, DocType.PDF, screen.uri)))
+                                    if (t == PdfTool.FILL_SIGN) app.push(Screen.PdfSign(screen.file, screen.name, screen.uri))
+                                    else app.push(Screen.Tool(t, LocalFile(screen.file, screen.name, DocType.PDF, screen.uri)))
                                 })
                             }
                         }
@@ -257,7 +258,7 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
                 IconButton(onClick = { vm.move(1) }) { Icon(Icons.Filled.KeyboardArrowRight, "Mover después") }
                 IconButton(onClick = vm::duplicate) { Icon(Icons.Filled.ContentCopy, "Duplicar") }
                 IconButton(onClick = vm::delete) { Icon(Icons.Filled.Delete, "Eliminar") }
-                IconButton(onClick = { vm.extractSelected { app.record(it, it.name, DocType.PDF, "Páginas extraídas", pages = vm.selected.size) } }) {
+                IconButton(onClick = { vm.extractSelected { app.record(it, it.name, DocType.PDF, "Extracto", pages = vm.selected.size) } }) {
                     Icon(Icons.Filled.FileUpload, "Extraer")
                 }
             }

@@ -31,6 +31,9 @@ data class ParagraphLook(
     val numId: String?,
     val ilvl: Int,
     val markLook: RunLook,
+    /** Interlineado múltiple (1.0 = sencillo) o null si es exacto/mínimo. */
+    val lineSpacing: Float? = 1f,
+    val lineExactPt: Float? = null,
 )
 
 data class StyleInfo(val id: String, val name: String, val type: String, val outlineLevel: Int?)
@@ -98,6 +101,7 @@ class StyleResolver(private val stylesRoot: Element?, private val theme: ThemeIn
         var outline: Int? = null
         var indLeft = 0; var firstLine = 0; var before = 0; var after = 0
         var numId: String? = null; var ilvl = 0
+        var lineMult: Float? = 1f; var lineExact: Float? = null
         for (l in layers) {
             l.childW("jc")?.wAttr("val")?.let {
                 align = when (it) {
@@ -116,6 +120,12 @@ class StyleResolver(private val stylesRoot: Element?, private val theme: ThemeIn
             l.childW("spacing")?.let { sp ->
                 sp.wAttr("before")?.toIntOrNull()?.let { before = it }
                 sp.wAttr("after")?.toIntOrNull()?.let { after = it }
+                sp.wAttr("line")?.toIntOrNull()?.let { line ->
+                    when (sp.wAttr("lineRule") ?: "auto") {
+                        "auto" -> { lineMult = line / 240f; lineExact = null }
+                        else -> { lineMult = null; lineExact = line / 20f }
+                    }
+                }
             }
             l.childW("numPr")?.let { np ->
                 np.childW("numId")?.wAttr("val")?.let { numId = it.takeIf { v -> v != "0" } }
@@ -124,7 +134,7 @@ class StyleResolver(private val stylesRoot: Element?, private val theme: ThemeIn
         }
         val mark = runLook(p, null)
         return ParagraphLook(styleId, styleId?.let { displayName(it) }, align, outline, indLeft, firstLine,
-            before, after, numId, ilvl, mark)
+            before, after, numId, ilvl, mark, lineMult, lineExact)
     }
 
     /** Aspecto efectivo de un run dentro del párrafo [p]. */

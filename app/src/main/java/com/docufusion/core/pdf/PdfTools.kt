@@ -24,6 +24,9 @@ import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationText
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.util.Matrix
@@ -46,6 +49,18 @@ class PdfPasswordRequiredException(val file: File, val title: String) :
     IOException("\"$title\" está protegido con contraseña")
 
 enum class StampPosition { BOTTOM_CENTER, BOTTOM_RIGHT, TOP_RIGHT, TOP_CENTER, CENTER }
+
+/**
+ * Ediciones "Rellenar y firmar" (como en Acrobat). Las posiciones son fracciones (0..1) de la página
+ * tal como se ve en pantalla, medidas desde la esquina superior izquierda.
+ */
+sealed class PdfEdit(val page: Int) {
+    class Text(page: Int, val x: Float, val y: Float, val text: String, val sizePt: Float = 12f, val rgb: Int = 0x1A1A1A) : PdfEdit(page)
+    class Image(page: Int, val x: Float, val y: Float, val w: Float, val file: File) : PdfEdit(page)
+    class Highlight(page: Int, val x: Float, val y: Float, val w: Float, val h: Float, val rgb: Int = 0xFFE34D) : PdfEdit(page)
+    class Note(page: Int, val x: Float, val y: Float, val text: String) : PdfEdit(page)
+    class Stamp(page: Int, val x: Float, val y: Float, val label: String, val rgb: Int = 0xC62828) : PdfEdit(page)
+}
 
 /**
  * Operaciones PDF sobre PdfBox-Android.
@@ -284,6 +299,95 @@ class PdfTools(private val tempDir: File) {
             applyVisualTransform(cs, page)
             cs.drawImage(img, x, y, iw, ih)
             cs.restoreGraphicsState()
+        }
+    }
+
+    // ------------------------------------------------------------------ rellenar y firmar
+
+    /** Aplica todas las ediciones en una sola pasada y guarda el resultado en [output]. */
+    fun applyEdits(input: File, password: String?, output: File, edits: List<PdfEdit>) = editAndSave(input, password, output) { doc ->
+        val font = loadFont(doc)
+        for ((pageIndex, list) in edits.groupBy { it.page }) {
+            val page = doc.getPage(pageIndex.coerceIn(0, doc.numberOfPages - 1))
+            val (w, h) = visualSize(page)
+            val notes = list.filterIsInstance<PdfEdit.Note>()
+            val drawn = list.filter { it !is PdfEdit.Note }
+            if (drawn.isNotEmpty()) PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                for (e in drawn) {
+                    cs.saveGraphicsState()
+                    applyVisualTransform(cs, page)
+                    when (e) {
+                        is PdfEdit.Highlight -> {
+                            cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.38f })
+                            setFill(cs, e.rgb)
+                            cs.addRect(e.x * w, h - (e.y + e.h) * h, e.w * w, e.h * h)
+                            cs.fill()
+                        }
+                        is PdfEdit.Text -> {
+                            setFill(cs, e.rgb)
+                            var baseline = h - e.y * h - e.sizePt * 0.85f
+                            for (line in e.text.split('\n')) {
+                                cs.beginText(); cs.setFont(font, e.sizePt)
+                                cs.newLineAtOffset(e.x * w, baseline)
+                                cs.showText(safeText(font, line)); cs.endText()
+                                baseline -= e.sizePt * 1.25f
+                            }
+                        }
+                        is PdfEdit.Image -> {
+                            val bmp = decodeSampled(e.file, 1600) ?: continue
+                            val img = LosslessFactory.createFromImage(doc, bmp); bmp.recycle()
+                            val iw = e.w * w
+                            val ih = iw * img.height / img.width
+                            cs.drawImage(img, e.x * w, h - e.y * h - ih, iw, ih)
+                        }
+                        is PdfEdit.Stamp -> {
+                            val size = 18f
+                            val text = safeText(font, e.label)
+                            val tw = font.getStringWidth(text) / 1000f * size
+                            val bx = e.x * w; val top = h - e.y * h
+                            cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.9f; strokingAlphaConstant = 0.9f })
+                            setStroke(cs, e.rgb); cs.setLineWidth(2.5f)
+                            cs.addRect(bx, top - size * 1.9f, tw + size * 1.2f, size * 1.9f); cs.stroke()
+                            setFill(cs, e.rgb)
+                            cs.beginText(); cs.setFont(font, size); cs.newLineAtOffset(bx + size * 0.6f, top - size * 1.32f)
+                            cs.showText(text); cs.endText()
+                        }
+                        is PdfEdit.Note -> {}
+                    }
+                    cs.restoreGraphicsState()
+                }
+            }
+            // Notas: anotaciones de comentario estándar (se pueden abrir y leer en cualquier lector de PDF)
+            for (n in notes) {
+                val (ux, uy) = visualToUser(page, n.x * w, h - n.y * h)
+                val a = PDAnnotationText()
+                a.name = PDAnnotationText.NAME_COMMENT
+                a.contents = n.text
+                a.titlePopup = "DocuFusion"
+                a.rectangle = PDRectangle(ux, uy - 24f, 24f, 24f)
+                a.color = PDColor(floatArrayOf(1f, 0.85f, 0.2f), PDDeviceRGB.INSTANCE)
+                a.isPrinted = true
+                a.setPage(page)
+                runCatching { a.constructAppearances(doc) }
+                page.annotations.add(a)
+            }
+        }
+    }
+
+    private fun setFill(cs: PDPageContentStream, rgb: Int) =
+        cs.setNonStrokingColor((rgb shr 16 and 255) / 255f, (rgb shr 8 and 255) / 255f, (rgb and 255) / 255f)
+
+    private fun setStroke(cs: PDPageContentStream, rgb: Int) =
+        cs.setStrokingColor((rgb shr 16 and 255) / 255f, (rgb shr 8 and 255) / 255f, (rgb and 255) / 255f)
+
+    /** Punto visual (origen abajo a la izquierda de la página tal como se ve) -> coordenadas de la página. */
+    private fun visualToUser(page: PDPage, vx: Float, vy: Float): Pair<Float, Float> {
+        val b = page.cropBox
+        return when (page.rotation) {
+            90 -> (b.lowerLeftX + b.width - vy) to (b.lowerLeftY + vx)
+            180 -> (b.lowerLeftX + b.width - vx) to (b.lowerLeftY + b.height - vy)
+            270 -> (b.lowerLeftX + vy) to (b.lowerLeftY + b.height - vx)
+            else -> (b.lowerLeftX + vx) to (b.lowerLeftY + vy)
         }
     }
 
