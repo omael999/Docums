@@ -1,5 +1,11 @@
 package com.docufusion.app.ui.editor
 
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.AppColors
+import com.docufusion.app.ui.theme.bar
+import com.docufusion.app.ui.theme.tone
+import com.docufusion.app.ui.theme.forDocument
+import com.docufusion.app.ui.theme.highlightFor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,7 +84,7 @@ private fun hexColor(hex: String?): Color? {
     return hex.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
 }
 
-fun spanStyle(look: RunLook, zoom: Float): SpanStyle {
+fun spanStyle(look: RunLook, zoom: Float, colors: AppColors): SpanStyle {
     val deco = listOfNotNull(
         if (look.underline) TextDecoration.Underline else null,
         if (look.strike) TextDecoration.LineThrough else null,
@@ -88,8 +94,8 @@ fun spanStyle(look: RunLook, zoom: Float): SpanStyle {
         fontStyle = if (look.italic) FontStyle.Italic else FontStyle.Normal,
         textDecoration = if (deco.isEmpty()) TextDecoration.None else TextDecoration.combine(deco),
         fontSize = (look.sizePt * PT_TO_SP * zoom * (if (look.superscript || look.subscript) 0.7f else 1f)).sp,
-        color = hexColor(look.colorHex) ?: Color(0xFF1B1B1B),
-        background = hexColor(look.highlightHex) ?: Color.Unspecified,
+        color = hexColor(look.colorHex)?.forDocument(colors) ?: colors.docInk,
+        background = hexColor(look.highlightHex)?.highlightFor(colors) ?: Color.Unspecified,
         fontFamily = fontFamilyFor(look.font),
         baselineShift = when {
             look.superscript -> BaselineShift.Superscript
@@ -100,14 +106,14 @@ fun spanStyle(look: RunLook, zoom: Float): SpanStyle {
 }
 
 /** Pinta el texto con el formato real de cada fragmento sin cambiar las posiciones del cursor. */
-private class RichTextTransformation(private val spans: List<Span>, private val zoom: Float) : VisualTransformation {
+private class RichTextTransformation(private val spans: List<Span>, private val zoom: Float, private val colors: AppColors) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val b = AnnotatedString.Builder(text.text)
         for (s in spans) {
             if (s.end > text.length || s.start >= s.end) continue
             // El carácter "objeto" (imagen, nota…) se muestra como una pequeña marca discreta; la imagen se ve debajo.
             val style = if (s.isObject) SpanStyle(background = Color(0x332B579A), color = Color.Transparent, fontSize = (6 * zoom).sp)
-            else spanStyle(s.look, zoom)
+            else spanStyle(s.look, zoom, colors)
             b.addStyle(style, s.start, s.end)
         }
         return TransformedText(b.toAnnotatedString(), OffsetMapping.Identity)
@@ -119,6 +125,7 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
     val d = vm.doc ?: return
     val version = vm.version
     val zoom = vm.zoom
+    val colors = AppTheme.colors
     val key = d.keyOf(p)
     val modelText = remember(version, p) { d.text(p) }
     val spans = remember(version, p) { d.spans(p) }
@@ -145,7 +152,7 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
     val base = TextStyle(
         fontSize = (look.markLook.sizePt * PT_TO_SP * zoom).sp,
         fontFamily = fontFamilyFor(look.markLook.font),
-        color = hexColor(look.markLook.colorHex) ?: Color(0xFF1B1B1B),
+        color = hexColor(look.markLook.colorHex)?.forDocument(colors) ?: colors.docInk,
         textAlign = when (look.alignment) {
             DocAlign.CENTER -> TextAlign.Center
             DocAlign.RIGHT -> TextAlign.End
@@ -162,7 +169,7 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
     Column(modifier.fillMaxWidth().padding(top = topPad, bottom = bottomPad)) {
         Row(
             Modifier.fillMaxWidth().padding(start = indent)
-                .background(if (isActive) Color(0x0F2B579A) else Color.Transparent),
+                .background(if (isActive) com.docufusion.app.io.DocType.DOCX.tone().copy(alpha = 0.08f) else Color.Transparent),
             verticalAlignment = Alignment.Top,
         ) {
             if (label != null) {
@@ -172,8 +179,8 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
                 value = shown,
                 onValueChange = { nv -> fieldValue = vm.onValueChange(p, shown, nv) },
                 textStyle = base,
-                cursorBrush = SolidColor(Color(0xFF2B579A)),
-                visualTransformation = RichTextTransformation(spans, zoom),
+                cursorBrush = SolidColor(com.docufusion.app.io.DocType.DOCX.tone()),
+                visualTransformation = RichTextTransformation(spans, zoom, colors),
                 modifier = Modifier.weight(1f).heightIn(min = 20.dp)
                     .focusRequester(focus)
                     .onFocusChanged { vm.onFocus(p, it.isFocused) }
@@ -193,7 +200,7 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
                 Image(
                     it.asImageBitmap(), contentDescription = "Imagen",
                     modifier = Modifier.fillMaxWidth().heightIn(max = (320 * zoom).dp)
-                        .border(1.dp, Color(0x22000000)),
+                        .border(1.dp, colors.line),
                     contentScale = ContentScale.Fit,
                 )
             }

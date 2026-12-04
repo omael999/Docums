@@ -85,11 +85,37 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.docufusion.app.ui.common.DocAvatar
+import com.docufusion.app.ui.common.DocSheet
 import com.docufusion.app.ui.common.TypeBadge
 import com.docufusion.app.ui.common.chatTime
 import com.docufusion.app.ui.merge.MergeContent
 import com.docufusion.app.ui.theme.DocColors
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.FormatListNumbered
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.tone
+import android.text.format.DateUtils
 import com.docufusion.app.ui.theme.color
 
 val OPENABLE_MIMES = arrayOf(
@@ -99,10 +125,9 @@ val OPENABLE_MIMES = arrayOf(
     "application/msword", "image/*",
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(app: AppViewModel) {
-    var searching by remember { mutableStateOf(false) }
+    val c = AppTheme.colors
     var query by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var fabMenu by remember { mutableStateOf(false) }
@@ -111,54 +136,46 @@ fun MainScreen(app: AppViewModel) {
     }
 
     Scaffold(
+        containerColor = c.paper,
         topBar = {
-            if (searching && app.tab == MainTab.DOCS) {
-                TopAppBar(
-                    navigationIcon = { IconButton(onClick = { searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
-                    title = {
-                        TextField(
-                            query, { query = it }, placeholder = { Text("Buscar documentos…") }, singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                            ),
-                            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Borrar") } },
-                        )
-                    },
-                )
-            } else {
-                TopAppBar(
-                    title = {
-                        Text(
-                            when (app.tab) { MainTab.DOCS -> "DocuFusion"; MainTab.MERGE -> "Unir documentos"; MainTab.TOOLS -> "Herramientas" },
-                            fontWeight = FontWeight.Bold,
-                            color = if (app.tab == MainTab.DOCS) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    },
-                    actions = {
-                        if (app.tab == MainTab.DOCS) {
-                            IconButton(onClick = { searching = true }) { Icon(Icons.Filled.Search, "Buscar") }
-                            Box {
-                                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más opciones") }
-                                DropdownMenu(menu, { menu = false }) {
-                                    DropdownMenuItem(text = { Text("Documento de Word nuevo") }, onClick = { menu = false; app.newDocument() })
-                                    DropdownMenuItem(text = { Text("Vaciar la lista") }, onClick = { menu = false; app.clearRecents() })
-                                }
-                            }
+            Column(Modifier.background(c.paper).statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        when (app.tab) { MainTab.DOCS -> "DocuFusion"; MainTab.MERGE -> "Unir documentos"; MainTab.TOOLS -> "Herramientas" },
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = if (app.tab == MainTab.DOCS) c.brand else c.ink,
+                    )
+                    if (app.tab == MainTab.DOCS) Box {
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más opciones", tint = c.ink) }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem(text = { Text("Documento de Word nuevo") }, onClick = { menu = false; app.newDocument() })
+                            DropdownMenuItem(text = { Text("Vaciar la lista") }, onClick = { menu = false; app.clearRecents() })
                         }
-                    },
-                )
+                    }
+                }
+                when (app.tab) {
+                    MainTab.DOCS -> SearchPill(query, { query = it }, Modifier.padding(end = 12.dp, top = 6.dp, bottom = 4.dp))
+                    MainTab.MERGE -> Text("Junta varios PDF o varios Word en uno, sin perder el formato.",
+                        Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
+                    MainTab.TOOLS -> Text("Modifica PDF y crea documentos nuevos.",
+                        Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
+                }
             }
         },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(containerColor = c.card, tonalElevation = 0.dp) {
+                val itemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = c.brand, selectedTextColor = c.brand,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = c.muted, unselectedTextColor = c.muted,
+                )
                 NavigationBarItem(
-                    selected = app.tab == MainTab.DOCS, onClick = { app.tab = MainTab.DOCS },
+                    selected = app.tab == MainTab.DOCS, onClick = { app.tab = MainTab.DOCS }, colors = itemColors,
                     icon = { Icon(Icons.Filled.Forum, null) }, label = { Text("Documentos") },
                 )
                 NavigationBarItem(
-                    selected = app.tab == MainTab.MERGE, onClick = { app.tab = MainTab.MERGE },
+                    selected = app.tab == MainTab.MERGE, onClick = { app.tab = MainTab.MERGE }, colors = itemColors,
                     icon = {
                         BadgedBox(badge = { if (app.pendingMerge.isNotEmpty()) Badge { Text("${app.pendingMerge.size}") } }) {
                             Icon(Icons.Filled.MergeType, null)
@@ -167,24 +184,25 @@ fun MainScreen(app: AppViewModel) {
                     label = { Text("Unir") },
                 )
                 NavigationBarItem(
-                    selected = app.tab == MainTab.TOOLS, onClick = { app.tab = MainTab.TOOLS },
+                    selected = app.tab == MainTab.TOOLS, onClick = { app.tab = MainTab.TOOLS }, colors = itemColors,
                     icon = { Icon(Icons.Filled.Build, null) }, label = { Text("Herramientas") },
                 )
             }
         },
         floatingActionButton = {
             if (app.tab == MainTab.DOCS) Box {
-                FloatingActionButton(onClick = { fabMenu = true }, containerColor = MaterialTheme.colorScheme.secondary, contentColor = Color.White) {
+                FloatingActionButton(onClick = { fabMenu = true }, containerColor = c.brand, contentColor = c.onBrand,
+                    shape = RoundedCornerShape(18.dp)) {
                     Icon(Icons.Filled.Add, "Nuevo")
                 }
                 DropdownMenu(fabMenu, { fabMenu = false }) {
                     DropdownMenuItem(text = { Text("Abrir documento") }, leadingIcon = { Icon(Icons.Filled.FolderOpen, null) },
                         onClick = { fabMenu = false; openDoc.launch(OPENABLE_MIMES) })
-                    DropdownMenuItem(text = { Text("Nuevo documento de Word") }, leadingIcon = { Icon(Icons.Filled.NoteAdd, null, tint = DocColors.Word) },
+                    DropdownMenuItem(text = { Text("Nuevo documento de Word") }, leadingIcon = { Icon(Icons.Filled.NoteAdd, null, tint = DocType.DOCX.tone()) },
                         onClick = { fabMenu = false; app.newDocument() })
                     DropdownMenuItem(text = { Text("Unir documentos") }, leadingIcon = { Icon(Icons.Filled.MergeType, null) },
                         onClick = { fabMenu = false; app.tab = MainTab.MERGE })
-                    DropdownMenuItem(text = { Text("Imágenes a PDF") }, leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null, tint = DocColors.Pdf) },
+                    DropdownMenuItem(text = { Text("Imágenes a PDF") }, leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null, tint = DocType.PDF.tone()) },
                         onClick = { fabMenu = false; app.push(Screen.Tool(PdfTool.IMAGES_TO_PDF)) })
                 }
             }
@@ -192,7 +210,8 @@ fun MainScreen(app: AppViewModel) {
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (app.tab) {
-                MainTab.DOCS -> DocumentsTab(app, query, onOpenNew = { openDoc.launch(OPENABLE_MIMES) })
+                MainTab.DOCS -> DocumentsTab(app, query,
+                    onOpenNew = { openDoc.launch(OPENABLE_MIMES) }, onCreate = { app.newDocument() })
                 MainTab.MERGE -> MergeContent(app)
                 MainTab.TOOLS -> ToolsTab(app)
             }
@@ -200,11 +219,52 @@ fun MainScreen(app: AppViewModel) {
     }
 }
 
+/** Buscador siempre visible, en forma de píldora. */
+@Composable
+private fun SearchPill(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val c = AppTheme.colors
+    Row(
+        modifier.fillMaxWidth().height(46.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(23.dp))
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Filled.Search, null, tint = c.muted, modifier = Modifier.size(20.dp))
+        Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            if (value.isEmpty()) Text("Buscar en tus documentos", color = c.muted, style = MaterialTheme.typography.bodyLarge)
+            BasicTextField(value, onChange, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink), cursorBrush = SolidColor(c.brand))
+        }
+        if (value.isNotEmpty()) IconButton(onClick = { onChange("") }, Modifier.size(32.dp)) {
+            Icon(Icons.Filled.Close, "Borrar búsqueda", tint = c.muted)
+        }
+    }
+}
+
 private enum class Filter(val label: String) { ALL("Todos"), WORD("Word"), PDF("PDF"), OTHER("Otros") }
+
+private fun Filter.matches(d: RecentDoc) = when (this) {
+    Filter.ALL -> true
+    Filter.WORD -> d.type == DocType.DOCX
+    Filter.PDF -> d.type == DocType.PDF
+    Filter.OTHER -> d.type != DocType.DOCX && d.type != DocType.PDF
+}
+
+/** Agrupa por antigüedad, como los chats: Hoy, Ayer, Esta semana, Anteriores. */
+private fun dayGroup(millis: Long): String {
+    val now = System.currentTimeMillis()
+    return when {
+        DateUtils.isToday(millis) -> "Hoy"
+        DateUtils.isToday(millis + DateUtils.DAY_IN_MILLIS) -> "Ayer"
+        now - millis < 7 * DateUtils.DAY_IN_MILLIS -> "Esta semana"
+        else -> "Anteriores"
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit) {
+private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit, onCreate: () -> Unit) {
+    val c = AppTheme.colors
     val context = LocalContext.current
     val store = (context.applicationContext as Application).recentStore
     val items by store.items.collectAsState()
@@ -215,40 +275,48 @@ private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit
     var filter by remember { mutableStateOf(Filter.ALL) }
     var menuFor by remember { mutableStateOf<RecentDoc?>(null) }
 
-    val shown = items.filter { d ->
-        (query.isBlank() || d.name.contains(query, ignoreCase = true)) && when (filter) {
-            Filter.ALL -> true
-            Filter.WORD -> d.type == DocType.DOCX
-            Filter.PDF -> d.type == DocType.PDF
-            Filter.OTHER -> d.type != DocType.DOCX && d.type != DocType.PDF
-        }
-    }
+    val searched = items.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
+    val shown = searched.filter { filter.matches(it) }
 
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             for (f in Filter.entries) {
-                FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) }, shape = CircleShape)
+                val n = searched.count { f.matches(it) }
+                FilterChip(
+                    selected = filter == f, onClick = { filter = f }, shape = CircleShape,
+                    label = { Text(if (n > 0 && f != Filter.ALL) "${f.label} $n" else f.label) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        labelColor = c.muted,
+                    ),
+                    border = if (filter == f) null else FilterChipDefaults.filterChipBorder(enabled = true, selected = false, borderColor = c.line),
+                )
             }
         }
         if (shown.isEmpty()) {
-            Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center) {
-                Text(if (items.isEmpty()) "Aún no hay documentos" else "No hay resultados",
-                    style = MaterialTheme.typography.titleMedium)
-                Text("Toca + para abrir un PDF o un Word, crear uno nuevo o unir varios.",
-                    Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (items.isEmpty()) androidx.compose.material3.TextButton(onClick = onOpenNew) { Text("Abrir documento") }
-            }
-        } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 88.dp)) {
-            items(shown, key = { it.id }) { d ->
-                Box {
-                    DocumentRow(d, previews[d.path], onClick = { app.openRecent(d) }, onLongClick = { menuFor = d })
-                    DropdownMenu(menuFor?.id == d.id, { menuFor = null }) {
-                        DropdownMenuItem(text = { Text("Abrir") }, onClick = { menuFor = null; app.openRecent(d) })
-                        DropdownMenuItem(text = { Text("Quitar de la lista") }, onClick = { menuFor = null; app.removeRecent(d) })
+            EmptyState(hasAny = items.isNotEmpty(), onOpen = onOpenNew, onCreate = onCreate)
+        } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+            var lastGroup: String? = null
+            for (d in shown) {
+                val g = dayGroup(d.lastUsed)
+                if (g != lastGroup) {
+                    lastGroup = g
+                    item(key = "g-$g") {
+                        Text(g, Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp),
+                            style = MaterialTheme.typography.titleSmall, color = c.muted)
+                    }
+                }
+                item(key = d.id) {
+                    Box {
+                        DocumentRow(d, previews[d.path], onClick = { app.openRecent(d) }, onLongClick = { menuFor = d })
+                        DropdownMenu(menuFor?.id == d.id, { menuFor = null }) {
+                            DropdownMenuItem(text = { Text("Abrir") }, onClick = { menuFor = null; app.openRecent(d) })
+                            DropdownMenuItem(text = { Text("Quitar de la lista") }, onClick = { menuFor = null; app.removeRecent(d) })
+                        }
                     }
                 }
             }
@@ -256,92 +324,144 @@ private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit
     }
 }
 
-/** Una fila tipo "conversación": avatar, nombre, última acción, hora e icono del tipo a la derecha. */
+/** Pantalla vacía: tres hojas apiladas (Word, PDF, PowerPoint) y las dos acciones principales. */
+@Composable
+private fun EmptyState(hasAny: Boolean, onOpen: () -> Unit, onCreate: () -> Unit) {
+    val c = AppTheme.colors
+    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center) {
+        if (!hasAny) {
+            Box(Modifier.size(150.dp, 120.dp)) {
+                DocSheet("Informe", DocType.PPTX, null, Modifier.align(Alignment.CenterStart).rotate(-12f), size = 72)
+                DocSheet("Contrato", DocType.PDF, null, Modifier.align(Alignment.CenterEnd).rotate(10f), size = 72)
+                DocSheet("Carta", DocType.DOCX, null, Modifier.align(Alignment.Center), size = 84)
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+        Text(if (hasAny) "Nada coincide con la búsqueda" else "Tus documentos aparecerán aquí",
+            style = MaterialTheme.typography.titleLarge, color = c.ink)
+        Text(
+            if (hasAny) "Prueba con otro nombre o cambia el filtro."
+            else "Abre un Word, PDF, PowerPoint o Excel para editarlo, o crea un documento nuevo.",
+            Modifier.padding(top = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        if (!hasAny) Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = onOpen, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = c.brand, contentColor = c.onBrand)) {
+                Text("Abrir documento")
+            }
+            OutlinedButton(onClick = onCreate) { Text("Crear un Word", color = c.ink) }
+        }
+    }
+}
+
+/** Una fila tipo "conversación": hoja cuadrada, nombre, última acción, extracto, hora e insignia del tipo a la derecha. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocumentRow(d: RecentDoc, preview: Preview?, onClick: () -> Unit, onLongClick: () -> Unit) {
-    val c = d.type.color()
-    Column(Modifier.background(c.copy(alpha = 0.06f))) {
+    val c = AppTheme.colors
+    val tone = d.type.tone()
+    Column(Modifier.background(d.type.color().copy(alpha = c.rowTint))) {
         Row(
             Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val thumb by produceState<android.graphics.Bitmap?>(null, preview?.thumb) {
                 value = preview?.thumb?.let { f -> withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(f.absolutePath) } }
             }
-            if (thumb != null) {
-                Image(thumb!!.asImageBitmap(), null, Modifier.size(52.dp).clip(CircleShape).background(Color.White),
-                    contentScale = ContentScale.Crop)
-            } else DocAvatar(d.name, d.type)
-            Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
-                Text(d.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+            DocSheet(d.name, d.type, thumb)
+            Column(Modifier.weight(1f).padding(start = 14.dp, end = 10.dp)) {
+                Text(d.name, style = MaterialTheme.typography.titleMedium, color = c.ink,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.DoneAll, null, Modifier.size(16.dp), tint = c)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                    Icon(Icons.Filled.DoneAll, null, Modifier.size(16.dp), tint = tone)
                     val pages = d.pages ?: preview?.pages
+                    val unit = when (d.type) {
+                        DocType.PPTX -> if (pages == 1) "diapositiva" else "diapositivas"
+                        DocType.XLSX -> if (pages == 1) "hoja" else "hojas"
+                        else -> if (pages == 1) "página" else "páginas"
+                    }
                     Text(
-                        listOfNotNull(d.note, pages?.let { "$it ${if (d.type == DocType.PPTX) "diap." else if (d.type == DocType.XLSX) "hojas" else "pág."}" },
-                            preview?.snippet).joinToString(" · "),
+                        d.note + (pages?.let { ", $it $unit" } ?: ""),
                         Modifier.padding(start = 4.dp), style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                }
+                preview?.snippet?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted.copy(alpha = 0.85f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text(chatTime(d.lastUsed), style = MaterialTheme.typography.labelSmall, color = c)
-                Spacer(Modifier.height(6.dp))
+                Text(chatTime(d.lastUsed), style = MaterialTheme.typography.labelSmall, color = tone)
+                Spacer(Modifier.height(8.dp))
                 TypeBadge(d.type, size = 26)
             }
         }
-        HorizontalDivider(Modifier.padding(start = 82.dp), color = c.copy(alpha = 0.15f))
+        HorizontalDivider(Modifier.padding(start = 90.dp), color = c.line)
     }
+}
+
+private fun PdfTool.icon(): ImageVector = when (this) {
+    PdfTool.ORGANIZE -> Icons.Filled.GridView
+    PdfTool.PAGE_NUMBERS -> Icons.Filled.FormatListNumbered
+    PdfTool.WATERMARK -> Icons.Filled.WaterDrop
+    PdfTool.SIGNATURE -> Icons.Filled.Draw
+    PdfTool.EXTRACT -> Icons.Filled.ContentCut
+    PdfTool.SPLIT -> Icons.Filled.CallSplit
+    PdfTool.PROTECT -> Icons.Filled.Lock
+    PdfTool.UNLOCK -> Icons.Filled.LockOpen
+    PdfTool.IMAGES_TO_PDF -> Icons.Filled.PhotoLibrary
 }
 
 @Composable
 private fun ToolsTab(app: AppViewModel) {
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            Text("PDF", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
-                color = DocColors.Pdf, fontWeight = FontWeight.Bold)
+    val c = AppTheme.colors
+    LazyVerticalGrid(
+        GridCells.Fixed(2), Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(span = { GridItemSpan(2) }) {
+            ToolTile(Icons.Filled.NoteAdd, DocType.DOCX, "Documento de Word nuevo",
+                "Escribe con estilos, listas, tablas e imágenes", wide = true) { app.newDocument() }
         }
-        items(PdfTool.entries) { t ->
-            Row(
-                Modifier.fillMaxWidth().background(DocColors.Pdf.copy(alpha = 0.04f))
-                    .combinedClickableCompat { app.push(Screen.Tool(t)) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TypeBadge(if (t == PdfTool.IMAGES_TO_PDF) DocType.IMAGE else DocType.PDF, size = 44)
-                Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                    Text(t.title, style = MaterialTheme.typography.titleMedium)
-                    Text(t.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            HorizontalDivider(Modifier.padding(start = 74.dp))
+        item(span = { GridItemSpan(2) }) {
+            Text("PDF", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleLarge, color = c.ink)
         }
-        item {
-            Text("Word", Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
-                color = DocColors.Word, fontWeight = FontWeight.Bold)
-        }
-        item {
-            Row(
-                Modifier.fillMaxWidth().background(DocColors.Word.copy(alpha = 0.04f))
-                    .combinedClickableCompat { app.newDocument() }.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TypeBadge(DocType.DOCX, size = 44)
-                Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                    Text("Documento nuevo", style = MaterialTheme.typography.titleMedium)
-                    Text("Editor con estilos, listas, tablas e imágenes", style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Icon(Icons.Filled.ChevronRight, null)
+        gridItems(PdfTool.entries) { t ->
+            ToolTile(t.icon(), if (t == PdfTool.IMAGES_TO_PDF) DocType.IMAGE else DocType.PDF, t.title, t.subtitle) {
+                app.push(Screen.Tool(t))
             }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-private fun Modifier.combinedClickableCompat(onClick: () -> Unit) = this.combinedClickable(onClick = onClick)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ToolTile(icon: ImageVector, type: DocType, title: String, subtitle: String, wide: Boolean = false, onClick: () -> Unit) {
+    val c = AppTheme.colors
+    Surface(onClick = onClick, color = c.card, shape = RoundedCornerShape(18.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, c.line), modifier = Modifier.fillMaxWidth()) {
+        val content: @Composable () -> Unit = {
+            Box(Modifier.size(44.dp).background(type.color().copy(alpha = if (c.isDark) 0.28f else 0.12f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = type.tone())
+            }
+        }
+        if (wide) Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            content()
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted)
+            }
+            Icon(Icons.Filled.ChevronRight, null, tint = c.muted)
+        } else Column(Modifier.padding(14.dp).height(118.dp)) {
+            content()
+            Spacer(Modifier.height(12.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

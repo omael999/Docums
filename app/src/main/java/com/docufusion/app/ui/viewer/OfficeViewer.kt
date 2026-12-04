@@ -1,5 +1,11 @@
 package com.docufusion.app.ui.viewer
 
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.AppColors
+import com.docufusion.app.ui.theme.bar
+import com.docufusion.app.ui.theme.tone
+import com.docufusion.app.ui.theme.forDocument
+import com.docufusion.app.ui.theme.highlightFor
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -74,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -215,6 +222,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
+    com.docufusion.app.ui.common.WhiteStatusBarIcons()
     val vm: ViewerViewModel = viewModel(key = "viewer:" + screen.file.absolutePath)
     LaunchedEffect(screen) { vm.load(screen.file, screen.type, screen.name, screen.uri) }
     val context = LocalContext.current
@@ -254,7 +262,7 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
     }
     Scaffold(topBar = {
         TopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = screen.type.color(), titleContentColor = Color.White,
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = screen.type.bar(), titleContentColor = Color.White,
                 navigationIconContentColor = Color.White, actionIconContentColor = Color.White),
             navigationIcon = { IconButton(onClick = { if (vm.dirty) confirmExit = true else app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
             title = {
@@ -290,7 +298,7 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
 
 @Composable
 private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().background(Color(0xFFECECEC)), contentPadding = PaddingValues(12.dp),
+    LazyColumn(Modifier.fillMaxSize().background(AppTheme.colors.workspace), contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         items((0 until deck.slideCount).toList(), key = { "$it-${vm.version}" }) { i ->
             val slide by produceState<Slide?>(null, i, vm.version) { value = vm.slide(i) }
@@ -298,7 +306,7 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
             var editing by remember { mutableStateOf<SlideItem.Text?>(null) }
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Diapositiva ${i + 1}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Color.DarkGray)
+                    Text("Diapositiva ${i + 1}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = AppTheme.colors.muted)
                     IconButton(onClick = { onPresent(i) }) { Icon(Icons.Filled.PlayArrow, "Presentar desde aquí") }
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Opciones de la diapositiva") }
@@ -314,7 +322,7 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                         }
                     }
                 }
-                Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect).border(1.dp, Color(0x33000000))) {
+                Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect).border(1.dp, AppTheme.colors.line)) {
                     slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> editing = t }) } ?: Box(Modifier.fillMaxSize().background(Color.White))
                 }
                 editing?.let { t ->
@@ -322,7 +330,7 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                         onDismiss = { editing = null }) { newText -> editing = null; t.shapeId?.let { vm.setText(i, it, newText) } }
                 }
                 slide?.notes?.takeIf { it.isNotBlank() }?.let {
-                    Text("Notas: $it", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+                    Text("Notas: $it", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
                 }
             }
         }
@@ -442,14 +450,16 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
     Column(Modifier.fillMaxSize()) {
         val hScroll = rememberScrollState()
         val widths = (0 until colCount).map { c -> ((sheet.columnWidths[c] ?: 11f) * 7.5f).coerceIn(48f, 320f).dp }
-        val header = Color(0xFFF1F3F4)
-        val line = Color(0xFFD0D4D9)
+        val ac = AppTheme.colors
+        val header = if (ac.isDark) Color(0xFF1E2A33) else Color(0xFFF1F3F4)
+        val line = if (ac.isDark) Color(0xFF2E3B46) else Color(0xFFD0D4D9)
+        val cellBg = if (ac.isDark) ac.docPaper else Color.White
         // Encabezado con letras de columna
         Row(Modifier.horizontalScroll(hScroll)) {
             Box(Modifier.width(44.dp).height(26.dp).background(header).border(0.5.dp, line))
             widths.forEachIndexed { c, w ->
                 Box(Modifier.width(w).height(26.dp).background(header).border(0.5.dp, line), contentAlignment = Alignment.Center) {
-                    Text(XlsxBook.columnName(c), fontSize = 12.sp, color = Color.DarkGray)
+                    Text(XlsxBook.columnName(c), fontSize = 12.sp, color = ac.muted)
                 }
             }
         }
@@ -458,21 +468,21 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
                 val row = byIndex[rowIndex]
                 Row(Modifier.horizontalScroll(hScroll)) {
                     Box(Modifier.width(44.dp).height(30.dp).background(header).border(0.5.dp, line), contentAlignment = Alignment.Center) {
-                        Text("${rowIndex + 1}", fontSize = 12.sp, color = Color.DarkGray)
+                        Text("${rowIndex + 1}", fontSize = 12.sp, color = ac.muted)
                     }
                     widths.forEachIndexed { c, w ->
                         val cell = row?.cells?.get(c)
-                        Box(Modifier.width(w).height(30.dp).background(hex(cell?.fillHex) ?: Color.White).border(0.5.dp, line)
+                        Box(Modifier.width(w).height(30.dp).background(hex(cell?.fillHex)?.let { if (ac.isDark) it.copy(alpha = 0.5f).compositeOver(ac.docPaper) else it } ?: cellBg).border(0.5.dp, line)
                             .clickable { editing = c to rowIndex }.padding(horizontal = 4.dp),
                             contentAlignment = if (cell?.numeric == true) Alignment.CenterEnd else Alignment.CenterStart) {
                             if (cell != null) Text(cell.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (cell.bold) FontWeight.Bold else FontWeight.Normal, color = Color(0xFF202124))
+                                fontWeight = if (cell.bold) FontWeight.Bold else FontWeight.Normal, color = ac.docInk)
                         }
                     }
                 }
             }
             if (sheet.truncated) item {
-                Text("Se muestran las primeras ${sheet.rows.size} filas.", Modifier.padding(12.dp), color = Color.Gray)
+                Text("Se muestran las primeras ${sheet.rows.size} filas.", Modifier.padding(12.dp), color = AppTheme.colors.muted)
             }
         }
     }
@@ -491,8 +501,8 @@ private fun TextEditDialog(title: String, initial: String, multiLine: Boolean, h
                 OutlinedTextField(text, { text = it }, singleLine = !multiLine, minLines = if (multiLine) 3 else 1,
                     modifier = Modifier.fillMaxWidth())
                 if (multiLine) Text("Cada línea es un párrafo; se conserva el formato.", Modifier.padding(top = 6.dp),
-                    style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                hint?.let { Text(it, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = Color.Gray) }
+                    style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
+                hint?.let { Text(it, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted) }
             }
         },
         confirmButton = { Button(onClick = { onSave(text) }) { Text("Aplicar") } },

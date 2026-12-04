@@ -1,5 +1,11 @@
 package com.docufusion.app.ui.merge
 
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.AppColors
+import com.docufusion.app.ui.theme.bar
+import com.docufusion.app.ui.theme.tone
+import com.docufusion.app.ui.theme.forDocument
+import com.docufusion.app.ui.theme.highlightFor
 import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -255,7 +261,7 @@ fun MergeContent(app: AppViewModel) {
                 onClick = { vm.merge { f, t, n -> app.record(f, f.name, t, "Unido · $n documentos") } },
                 icon = { Icon(Icons.Filled.MergeType, null) }, text = { Text("Unir ${vm.items.size}") },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                containerColor = (vm.kind ?: DocType.PDF).color(), contentColor = androidx.compose.ui.graphics.Color.White,
+                containerColor = AppTheme.colors.brand, contentColor = AppTheme.colors.onBrand,
             )
         }
         BusyOverlay(vm.busy, if (vm.progress > 0f) "Uniendo documentos…" else "Preparando…", vm.progress.takeIf { it > 0f })
@@ -269,7 +275,8 @@ fun MergeContent(app: AppViewModel) {
 @Composable
 private fun OptionsCard(vm: MergeViewModel) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        colors = CardDefaults.cardColors(containerColor = AppTheme.colors.card),
+        border = androidx.compose.foundation.BorderStroke(1.dp, AppTheme.colors.line)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Opciones", style = MaterialTheme.typography.titleSmall)
             if (vm.kind == DocType.PDF) {

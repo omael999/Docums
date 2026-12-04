@@ -1,5 +1,11 @@
 package com.docufusion.app.ui.pdf
 
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.AppColors
+import com.docufusion.app.ui.theme.bar
+import com.docufusion.app.ui.theme.tone
+import com.docufusion.app.ui.theme.forDocument
+import com.docufusion.app.ui.theme.highlightFor
 import android.app.Application
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -139,6 +145,7 @@ class ToolViewModel(app: Application) : AndroidViewModel(app) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToolScreen(app: AppViewModel, screen: Screen.Tool) {
+    com.docufusion.app.ui.common.WhiteStatusBarIcons()
     val vm: ToolViewModel = viewModel(key = "tool:${screen.tool}:${screen.input?.file?.absolutePath}")
     val tool = screen.tool
     LaunchedEffect(screen) {
@@ -153,7 +160,7 @@ fun ToolScreen(app: AppViewModel, screen: Screen.Tool) {
 
     Scaffold(topBar = {
         TopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = DocColors.Pdf, titleContentColor = Color.White,
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = DocType.PDF.bar(), titleContentColor = Color.White,
                 navigationIconContentColor = Color.White),
             navigationIcon = { IconButton(onClick = { app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
             title = { Text(tool.title) },

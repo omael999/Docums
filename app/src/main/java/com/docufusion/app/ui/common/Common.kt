@@ -53,32 +53,66 @@ import androidx.compose.ui.unit.sp
 import com.docufusion.app.fileStore
 import com.docufusion.app.io.DocType
 import com.docufusion.app.io.Mime
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.Fira
 import com.docufusion.app.ui.theme.badge
 import com.docufusion.app.ui.theme.color
+import com.docufusion.app.ui.theme.foldShape
+import com.docufusion.app.ui.theme.sheetShape
+import com.docufusion.app.ui.theme.tone
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Insignia cuadrada del tipo de documento (W azul, PDF rojo, P naranja…). */
+/** Insignia del tipo de documento (W azul, PDF rojo, P naranja…), como el logotipo de Office. */
 @Composable
 fun TypeBadge(type: DocType, modifier: Modifier = Modifier, size: Int = 28) {
     Box(
-        modifier.size(size.dp).background(type.color(), RoundedCornerShape(6.dp)),
+        modifier.size(size.dp).background(type.color(), RoundedCornerShape((size * 0.24f).dp)),
         contentAlignment = Alignment.Center,
     ) {
         val label = type.badge()
-        Text(label, color = Color.White, fontWeight = FontWeight.Bold,
-            fontSize = (if (label.length > 1) size * 0.32f else size * 0.55f).sp, maxLines = 1)
+        Text(label, color = Color.White, fontFamily = Fira, fontWeight = FontWeight.Bold,
+            fontSize = (if (label.length > 1) size * 0.32f else size * 0.52f).sp, maxLines = 1)
     }
 }
 
-/** Avatar circular como el de un contacto, con el color del tipo. */
+/**
+ * Vista previa cuadrada de un documento: una "hoja" con la esquina doblada.
+ * Muestra la miniatura real si existe; si no, la inicial sobre el color del tipo.
+ */
 @Composable
-fun DocAvatar(name: String, type: DocType, modifier: Modifier = Modifier) {
-    Box(modifier.size(52.dp).background(type.color(), CircleShape), contentAlignment = Alignment.Center) {
-        Text(name.trim().firstOrNull()?.uppercase() ?: "?", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+fun DocSheet(name: String, type: DocType, thumb: Bitmap?, modifier: Modifier = Modifier, size: Int = 56) {
+    val c = AppTheme.colors
+    val shape = remember { sheetShape() }
+    Box(modifier.size(size.dp)) {
+        if (thumb != null) {
+            Image(
+                thumb.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(shape).background(Color.White)
+                    .border(1.dp, c.line, shape),
+            )
+        } else {
+            Box(
+                Modifier.fillMaxSize().clip(shape)
+                    .background(type.color().copy(alpha = if (c.isDark) 0.26f else 0.14f))
+                    .border(1.dp, type.color().copy(alpha = 0.35f), shape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(name.trim().firstOrNull()?.uppercase() ?: "?", color = type.tone(),
+                    style = MaterialTheme.typography.headlineSmall)
+            }
+        }
+        // Esquina doblada con el color del tipo
+        Box(Modifier.fillMaxSize().clip(remember { foldShape() }).background(type.color()))
     }
 }
 
@@ -163,7 +197,7 @@ fun ResultCard(
     }
     Card(
         Modifier.fillMaxWidth().padding(16.dp),
-        colors = CardDefaults.cardColors(containerColor = type.color().copy(alpha = 0.08f)),
+        colors = CardDefaults.cardColors(containerColor = type.color().copy(alpha = if (AppTheme.colors.isDark) 0.14f else 0.07f)),
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -211,4 +245,20 @@ fun parsePageRanges(text: String, pageCount: Int): List<Int>? {
         for (i in a..b) out.add(i - 1)
     }
     return out.takeIf { it.isNotEmpty() }
+}
+
+/** En pantallas con barra superior de color, los iconos de la barra de estado (hora, batería) van en blanco. */
+@Composable
+fun WhiteStatusBarIcons() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    if (view.isInEditMode) return
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        var ctx = view.context
+        while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) ctx = ctx.baseContext
+        val window = (ctx as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        val previous = controller?.isAppearanceLightStatusBars
+        controller?.isAppearanceLightStatusBars = false
+        onDispose { if (previous != null) controller.isAppearanceLightStatusBars = previous }
+    }
 }

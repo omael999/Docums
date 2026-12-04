@@ -1,5 +1,11 @@
 package com.docufusion.app.ui.pdf
 
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.AppColors
+import com.docufusion.app.ui.theme.bar
+import com.docufusion.app.ui.theme.tone
+import com.docufusion.app.ui.theme.forDocument
+import com.docufusion.app.ui.theme.highlightFor
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
@@ -205,6 +211,7 @@ class OrganizerViewModel(app: Application) : AndroidViewModel(app) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
+    com.docufusion.app.ui.common.WhiteStatusBarIcons()
     val vm: OrganizerViewModel = viewModel(key = "org:" + screen.file.absolutePath)
     LaunchedEffect(screen) { vm.load(screen.file, screen.name, screen.uri) }
     var menu by remember { mutableStateOf(false) }
@@ -213,7 +220,7 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
     Scaffold(
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DocColors.Pdf, titleContentColor = Color.White,
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = DocType.PDF.bar(), titleContentColor = Color.White,
                     navigationIconContentColor = Color.White, actionIconContentColor = Color.White),
                 navigationIcon = { IconButton(onClick = { app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
                 title = {
@@ -255,7 +262,7 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
             }
         },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize().background(Color(0xFFF3F3F3))) {
+        Box(Modifier.padding(padding).fillMaxSize().background(AppTheme.colors.workspace)) {
             val thumbs = vm.thumbs
             LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
@@ -266,13 +273,13 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
                         modifier = Modifier.combinedClickable(onClick = { vm.toggle(p.id) }, onLongClick = { vm.toggle(p.id) })) {
                         Box(
                             Modifier.fillMaxWidth().aspectRatio(0.72f).background(Color.White, RoundedCornerShape(4.dp))
-                                .border(if (sel) 3.dp else 1.dp, if (sel) DocColors.Pdf else Color(0x22000000), RoundedCornerShape(4.dp)),
+                                .border(if (sel) 3.dp else 1.dp, if (sel) DocType.PDF.tone() else AppTheme.colors.line, RoundedCornerShape(4.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             val bmp by produceState<Bitmap?>(null, thumbs, p.src) { value = thumbs?.render(p.src) }
                             if (bmp == null) CircularProgressIndicator(Modifier.padding(24.dp))
                             else Image(bmp!!.asImageBitmap(), "Página ${i + 1}", Modifier.padding(4.dp).rotate(p.rotation.toFloat()))
-                            if (sel) Icon(Icons.Filled.CheckCircle, null, tint = DocColors.Pdf, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp))
+                            if (sel) Icon(Icons.Filled.CheckCircle, null, tint = DocType.PDF.color(), modifier = Modifier.align(Alignment.TopEnd).padding(4.dp))
                         }
                         Text("${i + 1}" + if (p.src != i) "  (orig. ${p.src + 1})" else "", style = MaterialTheme.typography.labelMedium)
                     }
@@ -280,8 +287,8 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
             }
             if (vm.pages.isNotEmpty() && vm.selected.isEmpty() && !vm.changed) {
                 Text("Toca páginas para seleccionarlas y girarlas, moverlas, duplicarlas o eliminarlas.",
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xEEFFFFFF)).padding(12.dp),
-                    style = MaterialTheme.typography.bodySmall)
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(AppTheme.colors.card.copy(alpha = 0.95f)).padding(12.dp),
+                    style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
             }
         }
         BusyOverlay(vm.busy)

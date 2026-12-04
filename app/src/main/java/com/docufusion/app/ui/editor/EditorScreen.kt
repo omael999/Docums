@@ -1,6 +1,12 @@
 @file:Suppress("DEPRECATION")
 package com.docufusion.app.ui.editor
 
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.AppColors
+import com.docufusion.app.ui.theme.bar
+import com.docufusion.app.ui.theme.tone
+import com.docufusion.app.ui.theme.forDocument
+import com.docufusion.app.ui.theme.highlightFor
 import android.app.Application
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -109,6 +115,7 @@ private val HIGHLIGHT_COLORS = listOf(null to "Ninguno", "yellow" to "Amarillo",
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
+    com.docufusion.app.ui.common.WhiteStatusBarIcons()
     val vm: EditorViewModel = viewModel(key = "editor:" + (screen.file?.absolutePath ?: "blank:${screen.hashCode()}"))
     LaunchedEffect(screen) { vm.load(screen.file, screen.name, screen.uri) }
     val context = LocalContext.current
@@ -144,7 +151,7 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = DocColors.Word, titleContentColor = Color.White,
+                    containerColor = DocType.DOCX.bar(), titleContentColor = Color.White,
                     navigationIconContentColor = Color.White, actionIconContentColor = Color.White,
                 ),
                 navigationIcon = {
@@ -193,7 +200,7 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = { FormatToolbar(vm, onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) },
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize().background(Color(0xFFE9EDF3))) {
+        Box(Modifier.padding(padding).fillMaxSize().background(AppTheme.colors.workspace)) {
             // La "hoja" de papel
             LazyColumn(
                 state = listState,
@@ -201,11 +208,11 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
             ) {
                 items(vm.blocks, key = { it.key }) { b ->
-                    Surface(color = Color.White, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
+                    Surface(color = AppTheme.colors.docPaper, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
                         Box(Modifier.padding(horizontal = 18.dp)) { BlockView(vm, b) }
                     }
                 }
-                item { Box(Modifier.fillMaxWidth().background(Color.White).padding(40.dp).clickable { vm.insertParagraph() }) }
+                item { Box(Modifier.fillMaxWidth().background(AppTheme.colors.docPaper).padding(40.dp).clickable { vm.insertParagraph() }) }
             }
         }
         BusyOverlay(vm.busy)
@@ -237,14 +244,14 @@ private fun BlockView(vm: EditorViewModel, b: Block) {
     when (b) {
         is Block.Para -> ParagraphEditor(vm, b.el)
         is Block.Table -> TableView(vm, b)
-        is Block.Other -> Text(b.label, Modifier.padding(8.dp).background(Color(0x11000000), RoundedCornerShape(6.dp)).padding(8.dp),
-            color = Color.DarkGray)
+        is Block.Other -> Text(b.label, Modifier.padding(8.dp).background(AppTheme.colors.line, RoundedCornerShape(6.dp)).padding(8.dp),
+            color = AppTheme.colors.muted)
     }
 }
 
 @Composable
 private fun TableView(vm: EditorViewModel, t: Block.Table) {
-    val line = Color(0xFF9AA5B1)
+    val line = AppTheme.colors.muted.copy(alpha = 0.55f)
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).border(1.dp, line)) {
         for (row in t.rows) {
             Row(Modifier.fillMaxWidth()) {
@@ -297,7 +304,7 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit) {
                 // Estilo de párrafo
                 Box {
                     TextButton(onClick = { styleMenu = true }) {
-                        Text(look?.styleName ?: "Estilo", maxLines = 1, fontWeight = FontWeight.SemiBold, color = DocColors.Word)
+                        Text(look?.styleName ?: "Estilo", maxLines = 1, fontWeight = FontWeight.SemiBold, color = DocType.DOCX.tone())
                     }
                     DropdownMenu(styleMenu, { styleMenu = false }) {
                         DropdownMenuItem(text = { Text("Normal") }, onClick = { styleMenu = false; vm.heading(0) })
@@ -383,8 +390,8 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit) {
 @Composable
 private fun Tool(icon: ImageVector, desc: String, checked: Boolean = false, onClick: () -> Unit) {
     IconToggleButton(checked = checked, onCheckedChange = { onClick() }) {
-        Icon(icon, desc, tint = if (checked) DocColors.Word else MaterialTheme.colorScheme.onSurface,
-            modifier = if (checked) Modifier.background(DocColors.Word.copy(alpha = 0.12f), RoundedCornerShape(6.dp)).padding(2.dp) else Modifier)
+        Icon(icon, desc, tint = if (checked) DocType.DOCX.tone() else MaterialTheme.colorScheme.onSurface,
+            modifier = if (checked) Modifier.background(DocType.DOCX.tone().copy(alpha = 0.16f), RoundedCornerShape(6.dp)).padding(2.dp) else Modifier)
     }
 }
 
