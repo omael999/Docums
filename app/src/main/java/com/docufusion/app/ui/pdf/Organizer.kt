@@ -1,6 +1,7 @@
 package com.docufusion.app.ui.pdf
 
 import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.color
 import com.docufusion.app.ui.theme.AppColors
 import com.docufusion.app.ui.theme.bar
 import com.docufusion.app.ui.theme.tone
