@@ -2,11 +2,18 @@
 # Instala el APK, abre la app y un documento de cada tipo; falla si la app se cierra.
 set -x
 PKG=com.docufusion
-DIR=/sdcard/Android/data/$PKG/files
+DIR=/data/data/$PKG/files/muestras
 mkdir -p shots
 adb install -r DocuFusion.apk
-adb shell mkdir -p $DIR
-for f in ci-samples/*.docx ci-samples/*.pptx ci-samples/*.xlsx ci-samples/*.pdf; do adb push "$f" $DIR/; done
+# Copia los documentos a la carpeta privada de la app (APK de depuración => run-as)
+adb shell run-as $PKG mkdir -p files/muestras
+for f in ci-samples/*.docx ci-samples/*.pptx ci-samples/*.xlsx ci-samples/*.pdf; do
+  b=$(basename "$f")
+  adb push "$f" /data/local/tmp/"$b"
+  adb shell chmod 644 /data/local/tmp/"$b"
+  adb shell run-as $PKG cp /data/local/tmp/"$b" files/muestras/"$b"
+done
+adb shell run-as $PKG ls -la files/muestras
 adb logcat -c
 adb shell am start -W -n $PKG/.app.MainActivity
 sleep 8
