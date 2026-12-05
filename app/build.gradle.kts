@@ -77,7 +77,10 @@ dependencies {
 // Robolectric: el Android de pruebas se descarga con Gradle (queda en caché) y se usa sin conexión,
 // así las pruebas no dependen de descargas sueltas durante la ejecución.
 val robolectricAndroid: Configuration by configurations.creating
-dependencies { robolectricAndroid("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") }
+dependencies {
+    robolectricAndroid("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7")
+    robolectricAndroid("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+}
 val robolectricJars = tasks.register<Sync>("robolectricJars") {
     from(robolectricAndroid)
     into(layout.buildDirectory.dir("robolectric-jars"))
