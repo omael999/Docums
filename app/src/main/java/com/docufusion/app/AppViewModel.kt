@@ -147,8 +147,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 recents.touch(f.file, f.name, f.type, f.sourceUri, note)
                 push(Screen.Viewer(f.file, f.name, f.type, f.sourceUri))
             }
-            DocType.LEGACY_OFFICE -> error = "\"${f.name}\" usa un formato antiguo (.doc/.ppt/.xls). Guárdalo como .docx desde Word o Google Docs para editarlo aquí."
+            DocType.LEGACY_OFFICE -> convertAndOpen(f)
             DocType.UNKNOWN -> error = "Tipo de archivo no compatible: ${f.name}"
+        }
+    }
+
+    /** Convierte OpenDocument, CSV, TXT, RTF, .doc, .xls o .ppt y lo abre en Escribe, Calcula o Presenta. */
+    private fun convertAndOpen(f: LocalFile) {
+        viewModelScope.launch {
+            busy = true
+            try {
+                val conv = withContext(Dispatchers.IO) { com.docufusion.app.io.Converter.convert(getApplication<Application>(), files, f) }
+                info = "Convertido desde ${com.docufusion.app.io.Converter.formatName(f.name)}: al guardar se crea \"${conv.name}\" y el original no cambia."
+                openLocal(conv, "Convertido de ${f.name.substringAfterLast('.').uppercase()}")
+            } catch (e: Exception) {
+                android.util.Log.e("Docums", "No se pudo convertir ${f.name}", e)
+                error = e.message ?: "No se pudo convertir \"${f.name}\""
+            } finally { busy = false }
         }
     }
 

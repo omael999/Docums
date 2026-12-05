@@ -229,21 +229,21 @@ fun DocType.icon(): ImageVector = when (this) {
 }
 
 fun DocType.label(): String = when (this) {
-    DocType.DOCX -> "Word"
+    DocType.DOCX -> "Escribe"
     DocType.PDF -> "PDF"
-    DocType.PPTX -> "PowerPoint"
-    DocType.XLSX -> "Excel"
+    DocType.PPTX -> "Presenta"
+    DocType.XLSX -> "Calcula"
     DocType.IMAGE -> "Imagen"
-    DocType.LEGACY_OFFICE -> "Office antiguo"
+    DocType.LEGACY_OFFICE -> "Se convierte"
     DocType.UNKNOWN -> "Archivo"
 }
 
-/** Letra corta del tipo (como el logotipo de cada app de Office). */
+/** Letra corta del tipo: E (Escribe), C (Calcula), P (Presenta), PDF. */
 fun DocType.badge(): String = when (this) {
-    DocType.DOCX -> "W"
+    DocType.DOCX -> "E"
     DocType.PDF -> "PDF"
     DocType.PPTX -> "P"
-    DocType.XLSX -> "X"
+    DocType.XLSX -> "C"
     DocType.IMAGE -> "IMG"
     else -> "?"
 }

@@ -1,12 +1,15 @@
 #!/bin/bash
 # Instala el APK, abre la app y un documento de cada tipo en modo claro y oscuro; falla si la app se cierra.
 set -x
+# $1 = "completo" (Android moderno: claro, oscuro, horizontal y tablet) o "rapido" (Android antiguo)
+MODO=${1:-completo}
 PKG=com.docufusion
 DIR=/data/data/$PKG/files/muestras
 mkdir -p shots
 adb install -r Docums.apk
 adb shell run-as $PKG mkdir -p files/muestras
-for f in ci-samples/*.docx ci-samples/*.pptx ci-samples/*.xlsx ci-samples/*.pdf; do
+for f in ci-samples/*.docx ci-samples/*.pptx ci-samples/*.xlsx ci-samples/*.pdf ci-samples/*.od? ci-samples/*.csv ci-samples/*.txt ci-samples/*.rtf ci-samples/*.doc ci-samples/*.xls ci-samples/*.ppt; do
+  [ -f "$f" ] || continue
   b=$(basename "$f")
   adb push "$f" /data/local/tmp/"$b"
   adb shell chmod 644 /data/local/tmp/"$b"
@@ -14,7 +17,9 @@ for f in ci-samples/*.docx ci-samples/*.pptx ci-samples/*.xlsx ci-samples/*.pdf;
 done
 # Documentos "del teléfono" en Descargas, y acceso a todos los archivos concedido
 for f in ci-samples/A.docx ci-samples/Informe.pdf ci-samples/P.pptx ci-samples/F.xlsx; do adb push "$f" /sdcard/Download/; done
-adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow
+adb shell appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow || adb shell appops set $PKG MANAGE_EXTERNAL_STORAGE allow || true
+adb shell pm grant $PKG android.permission.READ_EXTERNAL_STORAGE || true
+adb shell pm grant $PKG android.permission.WRITE_EXTERNAL_STORAGE || true
 SIZE=$(adb shell wm size | grep -o '[0-9]*x[0-9]*' | tail -1); W=${SIZE%x*}; H=${SIZE#*x}
 DENS=$(adb shell wm density | grep -o '[0-9]*' | tail -1)
 dp() { echo $(( $1 * DENS / 160 )); }
@@ -64,13 +69,46 @@ run_pass() {  # $1 = prefijo
   adb shell input keyevent 4; sleep 2
   adb shell input tap $(( W / 8 )) $TAB_Y; sleep 2
 }
+# Formatos que se convierten al abrirlos (OpenDocument, CSV, TXT, RTF y los antiguos .doc/.xls/.ppt)
+open_converted() {
+  for f in $(adb shell run-as $PKG ls files/muestras | tr -d '\r' | grep -E '\.(odt|ods|odp|csv|txt|rtf|doc|xls|ppt)$'); do
+    case "$f" in
+      *.odt) t=application/vnd.oasis.opendocument.text;; *.ods) t=application/vnd.oasis.opendocument.spreadsheet;;
+      *.odp) t=application/vnd.oasis.opendocument.presentation;; *.csv) t=text/csv;; *.txt) t=text/plain;; *.rtf) t=application/rtf;;
+      *.doc) t=application/msword;; *.xls) t=application/vnd.ms-excel;; *.ppt) t=application/vnd.ms-powerpoint;;
+    esac
+    open_doc "${1}c_${f}" "$f" "$t"
+  done
+}
 adb logcat -c
-adb shell cmd uimode night no
-run_pass "1"
-adb shell cmd uimode night yes
-sleep 3
-run_pass "2"
-adb shell cmd uimode night no
+if [ "$MODO" = "rapido" ]; then
+  run_pass "a"
+  open_converted "a"
+else
+  adb shell cmd uimode night no
+  run_pass "1"
+  open_converted "1"
+  adb shell cmd uimode night yes
+  sleep 3
+  run_pass "2"
+  adb shell cmd uimode night no
+  # En horizontal
+  adb shell settings put system accelerometer_rotation 0
+  adb shell settings put system user_rotation 1
+  sleep 3
+  adb shell am force-stop $PKG; adb shell am start -W -n $PKG/.app.MainActivity; sleep 6; shot "3h_inicio"
+  open_doc "3h_escribe" A.docx application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  open_doc "3h_presenta" P.pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
+  open_doc "3h_calcula" F.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  adb shell settings put system user_rotation 0
+  sleep 2
+  # Como una tablet
+  adb shell wm size 1600x2560; adb shell wm density 320; sleep 4
+  adb shell am force-stop $PKG; adb shell am start -W -n $PKG/.app.MainActivity; sleep 6; shot "4t_inicio"
+  open_doc "4t_escribe" A.docx application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  open_doc "4t_pdf" Informe.pdf application/pdf
+  adb shell wm size reset; adb shell wm density reset
+fi
 adb logcat -d > shots/logcat.txt
 if grep -q "FATAL EXCEPTION" shots/logcat.txt; then
   grep -A 30 "FATAL EXCEPTION" shots/logcat.txt

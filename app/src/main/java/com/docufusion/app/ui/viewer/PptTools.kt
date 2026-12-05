@@ -149,7 +149,7 @@ class SlidePlayback(private val anims: List<Animation>, val revealed: Int) {
 // ------------------------------------------------------------------ panel de animaciones
 
 private fun itemLabel(item: SlideItem): String = when (item) {
-    is SlideItem.Text -> item.wordArt?.let { "WordArt: ${it.text}" } ?: item.plainText.ifBlank { item.hint ?: "Cuadro de texto" }
+    is SlideItem.Text -> item.wordArt?.let { "ArteLetra: ${it.text}" } ?: item.plainText.ifBlank { item.hint ?: "Cuadro de texto" }
     is SlideItem.Picture -> "Imagen"
     is SlideItem.Media -> if (item.video) "Vídeo" else "Audio"
     else -> "Objeto"
@@ -190,7 +190,7 @@ fun AnimationsDialog(vm: ViewerViewModel, slideIndex: Int, startAdding: Boolean,
                             Text("${i + 1}", color = tone, style = MaterialTheme.typography.labelMedium)
                         }
                         Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                            Text(a.effect?.label ?: "Efecto de PowerPoint", style = MaterialTheme.typography.titleSmall)
+                            Text(a.effect?.label ?: "Efecto importado", style = MaterialTheme.typography.titleSmall)
                             Text("${names[a.shapeId] ?: "Objeto"}, ${a.trigger.label.lowercase()}, ${"%.1f".format(a.durationMs / 1000f)} s",
                                 style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }

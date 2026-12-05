@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.home
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.docufusion.app.ui.common.readable
 import android.app.Application
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -130,7 +132,7 @@ val OPENABLE_MIMES = arrayOf(
     Mime.PDF, Mime.DOCX,
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/msword", "image/*",
+    "image/*", *com.docufusion.app.io.Converter.MIMES,
 )
 
 @Composable
@@ -162,7 +164,7 @@ fun MainScreen(app: AppViewModel) {
                     if (app.tab == MainTab.DOCS) Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más opciones", tint = c.ink) }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(text = { Text("Documento de Word nuevo") }, onClick = { menu = false; app.newDocument() })
+                            DropdownMenuItem(text = { Text("Nuevo documento de texto") }, onClick = { menu = false; app.newDocument() })
                             DropdownMenuItem(text = { Text("Vaciar la lista") }, onClick = { menu = false; app.clearRecents() })
                         }
                     }
@@ -171,7 +173,7 @@ fun MainScreen(app: AppViewModel) {
                     MainTab.DOCS -> SearchPill(query, { query = it }, Modifier.padding(end = 12.dp, top = 6.dp, bottom = 4.dp))
                     MainTab.PHONE -> SearchPill(phoneQuery, { phoneQuery = it }, Modifier.padding(end = 12.dp, top = 6.dp, bottom = 4.dp),
                         placeholder = "Buscar en el teléfono")
-                    MainTab.MERGE -> Text("Junta varios PDF o varios Word en uno, sin perder el formato.",
+                    MainTab.MERGE -> Text("Junta varios PDF o varios documentos de texto en uno, sin perder el formato.",
                         Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
                     MainTab.TOOLS -> Text("Modifica PDF y crea documentos nuevos.",
                         Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
@@ -217,7 +219,7 @@ fun MainScreen(app: AppViewModel) {
                 DropdownMenu(fabMenu, { fabMenu = false }) {
                     DropdownMenuItem(text = { Text("Abrir documento") }, leadingIcon = { Icon(Icons.Filled.FolderOpen, null) },
                         onClick = { fabMenu = false; openDoc.launch(OPENABLE_MIMES) })
-                    DropdownMenuItem(text = { Text("Nuevo documento de Word") }, leadingIcon = { Icon(Icons.Filled.NoteAdd, null, tint = DocType.DOCX.tone()) },
+                    DropdownMenuItem(text = { Text("Nuevo documento de texto") }, leadingIcon = { Icon(Icons.Filled.NoteAdd, null, tint = DocType.DOCX.tone()) },
                         onClick = { fabMenu = false; app.newDocument() })
                     DropdownMenuItem(text = { Text("Unir documentos") }, leadingIcon = { Icon(Icons.Filled.MergeType, null) },
                         onClick = { fabMenu = false; app.tab = MainTab.MERGE })
@@ -266,7 +268,7 @@ private fun SearchPill(value: String, onChange: (String) -> Unit, modifier: Modi
     }
 }
 
-private enum class Filter(val label: String) { ALL("Todos"), WORD("Word"), PDF("PDF"), OTHER("Otros") }
+private enum class Filter(val label: String) { ALL("Todos"), WORD("Escribe"), PDF("PDF"), OTHER("Otros") }
 
 private fun Filter.matches(d: RecentDoc) = when (this) {
     Filter.ALL -> true
@@ -324,7 +326,7 @@ private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit
         }
         if (shown.isEmpty()) {
             EmptyState(hasAny = items.isNotEmpty(), onOpen = onOpenNew, onCreate = onCreate)
-        } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+        } else LazyColumn(Modifier.fillMaxHeight().readable(), contentPadding = PaddingValues(bottom = 96.dp)) {
             var lastGroup: String? = null
             for (d in shown) {
                 val g = dayGroup(d.lastUsed)
@@ -369,7 +371,7 @@ private fun EmptyState(hasAny: Boolean, onOpen: () -> Unit, onCreate: () -> Unit
             style = MaterialTheme.typography.titleLarge, color = c.ink)
         Text(
             if (hasAny) "Prueba con otro nombre o cambia el filtro."
-            else "Abre un Word, PDF, PowerPoint o Excel para editarlo, o crea un documento nuevo.",
+            else "Abre un documento de texto, un PDF, una presentación o una hoja de cálculo para editarlo, o crea uno nuevo.",
             Modifier.padding(top = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
@@ -378,8 +380,8 @@ private fun EmptyState(hasAny: Boolean, onOpen: () -> Unit, onCreate: () -> Unit
                 colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = c.brand, contentColor = c.onBrand)) {
                 Text("Abrir documento")
             }
-            OutlinedButton(onClick = onCreate, modifier = Modifier.fillMaxWidth()) { Text("Crear un Word", color = c.ink) }
-            Spacer(Modifier.height(72.dp))   // que el botón + no tape "Crear un Word"
+            OutlinedButton(onClick = onCreate, modifier = Modifier.fillMaxWidth()) { Text("Crear un documento", color = c.ink) }
+            Spacer(Modifier.height(72.dp))   // que el botón + no tape "Crear un documento"
         }
     }
     }
@@ -462,12 +464,12 @@ private fun PdfTool.icon(): ImageVector = when (this) {
 private fun ToolsTab(app: AppViewModel) {
     val c = AppTheme.colors
     LazyVerticalGrid(
-        GridCells.Fixed(2), Modifier.fillMaxSize(),
+        GridCells.Adaptive(170.dp), Modifier.fillMaxHeight().readable(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(span = { GridItemSpan(2) }) {
-            ToolTile(Icons.Filled.NoteAdd, DocType.DOCX, "Documento de Word nuevo",
+            ToolTile(Icons.Filled.NoteAdd, DocType.DOCX, "Nuevo documento de texto",
                 "Escribe con estilos, listas, tablas e imágenes", wide = true) { app.newDocument() }
         }
         item(span = { GridItemSpan(2) }) {

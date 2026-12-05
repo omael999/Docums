@@ -74,6 +74,30 @@ jobs:
       - name: Validar con el Open XML SDK de Microsoft (que se abra bien en Office)
         run: dotnet run --project tools/ooxml-validator -c Release -- app/build/ooxml-check/pares.txt
 
+      - name: Abrir cada documento en LibreOffice (que se vea igual en la PC)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress poppler-utils > /dev/null
+          mkdir -p pc-check && cd app/build/ooxml-check
+          fallos=0
+          for f in *.docx *.xlsx *.pptx; do
+            case "$f" in orig_*) continue;; esac
+            if timeout 120 soffice --headless --convert-to pdf --outdir ../../../pc-check "$f" > /dev/null 2>&1 && [ -s "../../../pc-check/${f%.*}.pdf" ]; then
+              pdftoppm -r 30 -png -f 1 -l 1 "../../../pc-check/${f%.*}.pdf" "../../../pc-check/pc_${f%.*}"
+              echo "✓ $f"
+            else
+              echo "✗ $f: LibreOffice no pudo abrirlo"; fallos=$((fallos+1))
+            fi
+          done
+          exit $fallos
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pc-check
+          path: pc-check/*.png
+          if-no-files-found: ignore
+
   # Prueba real en un emulador: abre la app y un documento de cada tipo, y guarda capturas.
   smoke:
     needs: build
@@ -88,6 +112,11 @@ jobs:
         with:
           name: pdf-check
           path: pdf-check
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: pc-check
+          path: pc-check
       - name: Activar KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -100,7 +129,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash ci-samples/smoke.sh
+          script: bash ci-samples/smoke.sh completo
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -115,6 +144,41 @@ jobs:
           git rm -rfq .
           cp shots/*.png . || true
           cp pdf-check/*.pdf pdf-check/*.txt . 2>/dev/null || true
-          git add *.png *.pdf *.txt 2>/dev/null || git add *.png
+          mkdir -p pc && cp pc-check/*.png pc/ 2>/dev/null || true
+          for p in *.png *.pdf *.txt pc; do if [ -e "$p" ]; then git add "$p"; fi; done
           git commit -qm "Capturas del emulador ($GITHUB_SHA)"
           git push -fq origin capturas
+
+  # Teléfono antiguo: Android 7.0 (lo mínimo que admite la app)
+  smoke-android7:
+    needs: smoke
+    if: always() && needs.smoke.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Docums-apk
+      - name: Activar KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Probar en Android 7.0
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 24
+          target: default
+          arch: x86_64
+          disable-animations: true
+          script: bash ci-samples/smoke.sh rapido
+      - name: Añadir capturas a la rama "capturas"
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          mkdir -p /tmp/a7 && cp shots/*.png /tmp/a7/ 2>/dev/null || true
+          cp shots/logcat.txt /tmp/a7/logcat_android7.txt 2>/dev/null || true
+          git fetch -q origin capturas && git checkout -q -B capturas origin/capturas
+          mkdir -p android7 && cp /tmp/a7/* android7/ 2>/dev/null || true
+          git add android7 && git commit -qm "Capturas en Android 7.0 ($GITHUB_SHA)" && git push -q origin capturas || true

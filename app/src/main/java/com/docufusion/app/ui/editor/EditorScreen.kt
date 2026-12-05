@@ -1,6 +1,8 @@
 @file:Suppress("DEPRECATION")
 package com.docufusion.app.ui.editor
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.docufusion.app.ui.common.readable
 import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Image
@@ -212,12 +214,13 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize().background(AppTheme.colors.workspace)) {
             // La "hoja" de papel: los márgenes laterales son proporcionales a los del documento
             val ps = vm.pageSetup
-            val paperW = maxWidth - 20.dp
+            // En tablets o en horizontal, la hoja no se estira más de lo cómodo
+            val paperW = minOf(maxWidth, 820.dp) - 20.dp
             val padL = ps?.let { (paperW * (it.left.toFloat() / it.widthTwips)).coerceIn(10.dp, 64.dp) } ?: 18.dp
             val padR = ps?.let { (paperW * (it.right.toFloat() / it.widthTwips)).coerceIn(10.dp, 64.dp) } ?: 18.dp
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxHeight().readable(820.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
             ) {
                 items(vm.blocks, key = { it.key }) { b ->
@@ -335,7 +338,7 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: 
                     RibbonAction(Icons.Filled.Notes, "Párrafo") { vm.insertParagraph() }
                     RibbonAction(Icons.Filled.TableChart, "Tabla") { tableDialog = true }
                     RibbonAction(Icons.Filled.Image, "Imagen") { onPickImage() }
-                    RibbonAction(Icons.Filled.TextFields, "WordArt") { wordArtDialog = true }
+                    RibbonAction(Icons.Filled.TextFields, "ArteLetra") { wordArtDialog = true }
                     RibbonAction(Icons.Filled.Link, "Enlace") { linkDialog = true }
                     RibbonAction(Icons.Filled.Today, "Fecha") { vm.insertDate() }
                     RibbonAction(Icons.Filled.LastPage, "Salto de página") { vm.insertPageBreak() }

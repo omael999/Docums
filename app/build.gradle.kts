@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.docufusion"
-        minSdk = 26
+        minSdk = 24   // Android 7.0 o superior
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
@@ -34,6 +34,8 @@ android {
         }
     }
     compileOptions {
+        // java.time y otras APIs modernas también en Android 7
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -48,6 +50,7 @@ android {
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/versions/9/module-info.class", "module-info.class")
     }
 }
 
@@ -68,7 +71,12 @@ dependencies {
     // PDF: unir, organizar, marcas de agua, contraseñas… (Apache 2.0)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
+    // Formatos antiguos .doc, .xls y .ppt: se convierten al abrirlos (Apache 2.0)
+    implementation("org.apache.poi:poi:5.3.0")
+    implementation("org.apache.poi:poi-scratchpad:5.3.0")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.3")
     testImplementation("junit:junit:4.13.2")
     // Para probar el motor PDF (PdfBox-Android necesita el AssetManager de Android)
     testImplementation("org.robolectric:robolectric:4.14.1")

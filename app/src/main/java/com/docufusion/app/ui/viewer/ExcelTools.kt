@@ -199,7 +199,7 @@ fun InsertChartDialog(initialRange: String, onDismiss: () -> Unit, onOk: (CellRa
             SectionLabel("Tipo de gráfico")
             KindChips(kind) { kind = it }
             OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Título del gráfico") }, singleLine = true)
-            Text("Como en Excel: la primera fila son los nombres de las series y la primera columna, si es texto, las categorías.",
+            Text("La primera fila da los nombres de las series y la primera columna, si es texto, las categorías.",
                 Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
         }
     }, confirmButton = {
@@ -324,7 +324,7 @@ fun ListValidationDialog(initialRange: String, onDismiss: () -> Unit, onOk: (Cel
         Column(Modifier.verticalScroll(rememberScrollState())) {
             RangeField(range) { range = it }
             OutlinedTextField(items, { items = it }, Modifier.fillMaxWidth().padding(top = 6.dp), label = { Text("Opciones (una por línea)") }, minLines = 3)
-            Text("En esas celdas solo se podrá elegir una de las opciones (Datos > Validación de datos de Excel).",
+            Text("En esas celdas solo se podrá elegir una de las opciones (validación de datos).",
                 Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
             TextButton(onClick = { CellRange.parse(range)?.let(onRemove) }) { Text("Quitar la lista de este rango") }
         }

@@ -98,8 +98,8 @@ enum class NewSlideLayout(val label: String, val layoutType: String) {
 class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
     private val main = pkg.mainDocumentPart()
     var slideParts: List<String>; private set
-    val widthEmu: Long
-    val heightEmu: Long
+    var widthEmu: Long; private set
+    var heightEmu: Long; private set
     val aspect: Float get() = widthEmu.toFloat() / heightEmu
 
     companion object {
@@ -916,7 +916,7 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         val lines = text.split('\n')
         val cx = minOf(widthEmu * 9 / 10, ((lines.maxOf { it.length }.coerceAtLeast(1) * sizePt * 0.78f + 14f) * 12700f).toLong())
         val cy = ((lines.size * sizePt * 1.3f + 10f) * 12700f).toLong()
-        val xml = """<p:sp xmlns:a="$A" xmlns:p="$PML"><p:nvSpPr><p:cNvPr id="$id" name="WordArt $id"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>""" +
+        val xml = """<p:sp xmlns:a="$A" xmlns:p="$PML"><p:nvSpPr><p:cNvPr id="$id" name="ArteLetra $id"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>""" +
             """<p:spPr><a:xfrm><a:off x="${(widthEmu - cx) / 2}" y="${(heightEmu - cy) / 2}"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>""" +
             """<p:txBody><a:bodyPr wrap="none" rtlCol="0"><a:spAutoFit/></a:bodyPr><a:lstStyle/>""" +
             lines.joinToString("") { wordArtRun(it, style, sizePt) } + """</p:txBody></p:sp>"""
@@ -953,6 +953,53 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             ext.setAttribute("cx", cx.toString()); ext.setAttribute("cy", cy.toString())
         }
         modified = true
+    }
+
+    /** Cambia el tamaño de las diapositivas (para presentaciones convertidas de otros formatos). */
+    fun setSlideSize(cx: Long, cy: Long) {
+        val size = pkg.xml(main).documentElement.descendants(PML, "sldSz").firstOrNull() ?: return
+        size.setAttribute("cx", cx.toString()); size.setAttribute("cy", cy.toString()); size.removeAttribute("type")
+        widthEmu = cx; heightEmu = cy
+        modified = true
+    }
+
+    /** Cuadro de texto con párrafos con formato (negrita, tamaño, color, alineación, viñetas). Devuelve su id. */
+    fun addRichText(slideIndex: Int, f: Frac, paras: List<com.docufusion.core.convert.RPara>, fillHex: String? = null): String {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val id = nextShapeId(root)
+        fun e(t: String) = com.docufusion.core.convert.esc(t)
+        val sb = StringBuilder()
+        sb.append("""<p:sp xmlns:a="$A" xmlns:p="$PML"><p:nvSpPr><p:cNvPr id="$id" name="Texto $id"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>""")
+        sb.append("""<p:spPr><a:xfrm><a:off x="${(f.x * widthEmu).toLong()}" y="${(f.y * heightEmu).toLong()}"/><a:ext cx="${(f.w * widthEmu).toLong().coerceAtLeast(12700)}" cy="${(f.h * heightEmu).toLong().coerceAtLeast(12700)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>""")
+        sb.append(if (fillHex != null) """<a:solidFill><a:srgbClr val="$fillHex"/></a:solidFill>""" else "<a:noFill/>")
+        sb.append("""</p:spPr><p:txBody><a:bodyPr wrap="square" rtlCol="0"><a:normAutofit/></a:bodyPr><a:lstStyle/>""")
+        for (p in paras.ifEmpty { listOf(com.docufusion.core.convert.RPara(emptyList())) }) {
+            val algn = when (p.align) { "center" -> "ctr"; "right" -> "r"; "both" -> "just"; else -> null }
+            val bullet = when (p.list) { null -> ""; '1' -> """<a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/>"""; else -> """<a:buFont typeface="Arial"/><a:buChar char="•"/>""" }
+            val indent = if (p.list != null) """ marL="${342900 + p.level * 457200}" indent="-342900"""" else if (p.level > 0) """ lvl="${p.level.coerceAtMost(8)}"""" else ""
+            sb.append("<a:p>")
+            if (algn != null || bullet.isNotEmpty() || indent.isNotEmpty()) sb.append("<a:pPr${indent}${algn?.let { " algn=\"$it\"" } ?: ""}>$bullet</a:pPr>")
+            for (r in p.runs.filter { it.text.isNotEmpty() }) {
+                for ((k, piece) in r.text.split('\n').withIndex()) {
+                    if (k > 0) sb.append("<a:br/>")
+                    if (piece.isEmpty()) continue
+                    sb.append("""<a:r><a:rPr lang="es-ES"""")
+                    r.sizePt?.let { sb.append(""" sz="${(it * 100).toInt().coerceIn(100, 400000)}"""") }
+                    if (r.bold) sb.append(""" b="1""""); if (r.italic) sb.append(""" i="1"""")
+                    if (r.underline) sb.append(""" u="sng""""); if (r.strike) sb.append(""" strike="sngStrike"""")
+                    sb.append(""" dirty="0">""")
+                    r.color?.let { sb.append("""<a:solidFill><a:srgbClr val="$it"/></a:solidFill>""") }
+                    r.font?.let { sb.append("""<a:latin typeface="${e(it)}"/>""") }
+                    sb.append("""</a:rPr><a:t>${e(piece)}</a:t></a:r>""")
+                }
+            }
+            sb.append("</a:p>")
+        }
+        sb.append("</p:txBody></p:sp>")
+        val sp = root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(sb.toString().toByteArray()).documentElement, true) as Element
+        spTree(slideIndex).appendChild(sp)
+        modified = true
+        return id.toString()
     }
 
     /** Color de fondo sólido de una diapositiva (null = el del diseño). */

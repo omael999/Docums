@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.viewer
 
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import com.docufusion.app.ui.theme.AppTheme
 import com.docufusion.app.ui.theme.AppColors
 import com.docufusion.app.ui.theme.bar
@@ -387,7 +389,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteShape(slide: Int, shapeId: String) = edit { deck?.deleteShape(slide, shapeId); slides.evictAll() }
     fun addWordArt(slide: Int, text: String, style: WordArtStyle, size: Float) = edit {
         deck?.addWordArt(slide, text, style, size); slides.evictAll()
-        message = "Mantén pulsado el WordArt para cambiar su tamaño y posición"
+        message = "Mantén pulsado el ArteLetra para cambiar su tamaño y posición"
     }
     fun setWordArt(slide: Int, shapeId: String, text: String, style: WordArtStyle, size: Float) =
         edit { deck?.setWordArt(slide, shapeId, text, style, size); slides.evictAll() }
@@ -518,7 +520,7 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
 
 @Composable
 private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().background(AppTheme.colors.workspace), contentPadding = PaddingValues(12.dp),
+    LazyColumn(Modifier.fillMaxSize().background(AppTheme.colors.workspace).wrapContentWidth().widthIn(max = 900.dp), contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         items((0 until deck.slideCount).toList(), key = { "$it-${vm.version}" }) { i ->
             val slide by produceState<Slide?>(null, i, vm.version) { value = vm.slide(i) }
@@ -1024,7 +1026,7 @@ private fun ExcelToolsHost(vm: ViewerViewModel, showTools: Boolean, onCloseTools
     }
     if (showTools) {
         val I = Icons.Filled
-        com.docufusion.app.ui.common.ToolsSheet("Herramientas de Excel", tone, listOf(
+        com.docufusion.app.ui.common.ToolsSheet("Herramientas de Docums Calcula", tone, listOf(
             com.docufusion.app.ui.common.ToolSection("Datos", listOf(
                 com.docufusion.app.ui.common.ToolItem(I.FilterAlt, "Filtro", "Ver solo algunas filas") { open(ExcelTool.FILTER) },
                 com.docufusion.app.ui.common.ToolItem(I.FilterAltOff, "Quitar filtro", "Mostrar todas las filas") { vm.clearFilter(sheet) },
@@ -1143,7 +1145,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                 RibbonButton(Icons.Filled.Image, "Imagen", tone) {
                     pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
-                RibbonButton(Icons.Filled.FormatColorText, "WordArt", tone) { wordArt = true }
+                RibbonButton(Icons.Filled.FormatColorText, "ArteLetra", tone) { wordArt = true }
                 RibbonButton(Icons.Filled.Animation, "Animaciones", tone) { animPanel = false }
                 RibbonButton(Icons.Filled.Movie, "Vídeo", tone) { pickVideo.launch("video/*") }
                 RibbonButton(Icons.Filled.MusicNote, "Audio", tone) { pickAudio.launch("audio/*") }
@@ -1168,7 +1170,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     }
     if (tools) {
         val I = Icons.Filled
-        com.docufusion.app.ui.common.ToolsSheet("Herramientas de PowerPoint", tone, listOf(
+        com.docufusion.app.ui.common.ToolsSheet("Herramientas de Docums Presenta", tone, listOf(
             com.docufusion.app.ui.common.ToolSection("Animaciones", listOf(
                 com.docufusion.app.ui.common.ToolItem(I.Animation, "Añadir animación", "Entrada, énfasis o salida") { animPanel = true },
                 com.docufusion.app.ui.common.ToolItem(I.FormatListNumbered, "Panel de animaciones", "Orden, inicio y duración") { animPanel = false },
@@ -1180,7 +1182,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                 com.docufusion.app.ui.common.ToolItem(I.Image, "Imagen", "De la galería") {
                     pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
-                com.docufusion.app.ui.common.ToolItem(I.FormatColorText, "WordArt", "Texto decorado") { wordArt = true },
+                com.docufusion.app.ui.common.ToolItem(I.FormatColorText, "ArteLetra", "Texto decorado") { wordArt = true },
                 com.docufusion.app.ui.common.ToolItem(I.TextFields, "Cuadro de texto", "Texto libre") { vm.addTextBox(cur) { editNewBox = it } },
             )),
             com.docufusion.app.ui.common.ToolSection("Diapositiva", listOf(

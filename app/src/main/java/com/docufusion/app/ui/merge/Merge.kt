@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.merge
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.docufusion.app.ui.common.readable
 import com.docufusion.app.ui.theme.AppTheme
 import com.docufusion.app.ui.theme.AppColors
 import com.docufusion.app.ui.theme.bar
@@ -118,8 +120,12 @@ class MergeViewModel(app: Application) : AndroidViewModel(app) {
                             items.add(MergeItem(System.nanoTime(), lf, pages, locked))
                         }
                         DocType.DOCX, DocType.IMAGE -> items.add(MergeItem(System.nanoTime(), lf))
-                        DocType.LEGACY_OFFICE -> error = "\"${lf.name}\" es un formato antiguo. Guárdalo como .docx o .pdf para unirlo."
-                        else -> error = "\"${lf.name}\" no se puede unir (sólo PDF, Word .docx e imágenes)."
+                        DocType.LEGACY_OFFICE ->
+                            if (com.docufusion.app.io.Converter.targetType(lf.name) == DocType.DOCX) {
+                                val conv = withContext(Dispatchers.IO) { com.docufusion.app.io.Converter.convert(getApplication<android.app.Application>(), files, lf.copy(sourceUri = null)) }
+                                items.add(MergeItem(System.nanoTime(), conv))
+                            } else error = "\"${lf.name}\" no se puede unir (solo PDF, documentos de texto e imágenes)."
+                        else -> error = "\"${lf.name}\" no se puede unir (solo PDF, documentos .docx e imágenes)."
                     }
                 }
                 result = null
@@ -150,7 +156,7 @@ class MergeViewModel(app: Application) : AndroidViewModel(app) {
         val k = kind
         when {
             items.size < 2 -> { error = "Añade al menos dos documentos."; return }
-            k == DocType.UNKNOWN -> { error = "No se pueden mezclar Word con PDF. Une archivos del mismo tipo: todos Word (.docx) o todos PDF/imágenes."; return }
+            k == DocType.UNKNOWN -> { error = "No se pueden mezclar documentos de texto con PDF. Une archivos del mismo tipo: todos .docx o todos PDF/imágenes."; return }
             items.any { it.locked } -> { passwordFor = items.first { it.locked }; return }
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
@@ -210,10 +216,10 @@ fun MergeContent(app: AppViewModel) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxHeight().readable()) {
             item {
                 Text(
-                    "Elige varios PDF (o imágenes) o varios Word. Se unirán en este orden conservando la tipografía y el formato originales.",
+                    "Elige varios PDF (o imágenes) o varios documentos de texto (.docx). Se unirán en este orden conservando la tipografía y el formato originales.",
                     Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

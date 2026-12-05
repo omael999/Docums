@@ -55,7 +55,7 @@ class FileStore(private val context: Context) {
             mime == Mime.DOCX || ext == "docx" || ext == "docm" || ext == "dotx" -> DocType.DOCX
             ext == "pptx" || ext == "ppsx" -> DocType.PPTX
             ext == "xlsx" || ext == "xlsm" -> DocType.XLSX
-            ext in setOf("doc", "rtf", "ppt", "xls") || mime == "application/msword" -> DocType.LEGACY_OFFICE
+            ext in Converter.EXTENSIONS -> DocType.LEGACY_OFFICE   // se convierte al abrirlo
             mime?.startsWith("image/") == true || ext in setOf("jpg", "jpeg", "png", "webp", "heic", "gif", "bmp") -> DocType.IMAGE
             else -> DocType.UNKNOWN
         }

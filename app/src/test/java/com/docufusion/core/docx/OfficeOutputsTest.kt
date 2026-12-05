@@ -175,6 +175,34 @@ class OfficeOutputsTest {
         }
         record("powerpoint_animaciones_video.pptx", p)
 
+        // Otros formatos convertidos al abrirlos (OpenDocument, CSV, TXT, RTF y los antiguos de 1997)
+        val samples = File("../ci-samples")
+        val tpl = File("src/main/assets/plantilla.pptx")
+        tpl.copyTo(File(out, "orig_plantilla.pptx"), overwrite = true)
+        fun docx(name: String, blocks: List<com.docufusion.core.convert.RBlock>) {
+            require(blocks.isNotEmpty()) { "$name sin contenido" }
+            File(out, name).outputStream().use { com.docufusion.core.convert.DocxWriter.write(blocks, it) }; record(name)
+        }
+        fun xlsx(name: String, sheets: List<com.docufusion.core.convert.XSheet>) {
+            require(sheets.any { it.cells.isNotEmpty() }) { "$name sin celdas" }
+            File(out, name).outputStream().use { com.docufusion.core.convert.XlsxWriter.write(sheets, it) }; record(name)
+        }
+        fun pptx(name: String, deck: com.docufusion.core.convert.ImportedDeck) {
+            require(deck.slides.isNotEmpty()) { "$name sin diapositivas" }
+            com.docufusion.core.convert.DeckBuilder.build(deck, tpl, File(out, name))
+            PptxDeck.open(File(out, name)).use { check(it.slideCount == deck.slides.size) { "$name: ${it.slideCount} diapositivas" } }
+            record(name, "orig_plantilla.pptx")
+        }
+        docx("convertido_txt.docx", com.docufusion.core.convert.TextImport.toBlocks(com.docufusion.core.convert.decodeText(File(samples, "notas.txt").readBytes())))
+        docx("convertido_rtf.docx", com.docufusion.core.convert.RtfImport.toBlocks(File(samples, "A.rtf").readBytes()))
+        docx("convertido_odt.docx", com.docufusion.core.convert.OdtImport.toBlocks(File(samples, "A.odt")))
+        docx("convertido_doc.docx", com.docufusion.core.convert.LegacyImport.doc(File(samples, "A.doc")))
+        xlsx("convertido_csv.xlsx", listOf(com.docufusion.core.convert.CsvImport.toSheet(com.docufusion.core.convert.decodeText(File(samples, "ventas.csv").readBytes()), "ventas")))
+        xlsx("convertido_ods.xlsx", com.docufusion.core.convert.OdsImport.toSheets(File(samples, "X.ods")))
+        xlsx("convertido_xls.xlsx", com.docufusion.core.convert.LegacyImport.xls(File(samples, "X.xls")))
+        pptx("convertido_odp.pptx", com.docufusion.core.convert.OdpImport.read(File(samples, "P.odp")))
+        pptx("convertido_ppt.pptx", com.docufusion.core.convert.LegacyImport.ppt(File(samples, "P.ppt")))
+
         File(out, "pares.txt").writeText(pairs.toString())
     }
 }

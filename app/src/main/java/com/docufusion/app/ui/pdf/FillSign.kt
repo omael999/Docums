@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.pdf
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.docufusion.app.ui.common.readable
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -119,7 +121,7 @@ enum class SignTool(val label: String, val hint: String) {
     NOTE("Nota", "Toca donde quieras dejar un comentario"),
     STAMP("Sello", "Toca donde quieras poner el sello"),
     IMAGE("Imagen", "Toca donde quieras poner una imagen; tócala después para ajustar tamaño y posición"),
-    WORDART("WordArt", "Toca donde quieras poner el WordArt; tócalo después para moverlo"),
+    WORDART("ArteLetra", "Toca donde quieras poner el ArteLetra; tócalo después para moverlo"),
 }
 
 class FillSignViewModel(app: Application) : AndroidViewModel(app) {
@@ -310,7 +312,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
         bottomBar = { SignToolbar(vm) { askSignature = true } },
     ) { padding ->
         val thumbs = vm.thumbs
-        LazyColumn(Modifier.padding(padding).fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.padding(padding).fillMaxHeight().readable(900.dp), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Text(vm.tool.hint, Modifier.fillMaxWidth().background(c.card, RoundedCornerShape(12.dp)).padding(12.dp),
                     color = c.muted, style = MaterialTheme.typography.bodyMedium)
@@ -690,7 +692,7 @@ private fun PdfPlaceDialog(e: PdfEdit, pageWPt: Float, pageHPt: Float, onDismiss
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (art != null) "WordArt: posición" else "Imagen: tamaño y posición") },
+        title = { Text(if (art != null) "ArteLetra: posición" else "Imagen: tamaño y posición") },
         text = {
             Column {
                 Text("Página de ${com.docufusion.app.ui.common.formatCm(wCm)} × ${com.docufusion.app.ui.common.formatCm(hCm)} cm, medida desde la esquina superior izquierda.",

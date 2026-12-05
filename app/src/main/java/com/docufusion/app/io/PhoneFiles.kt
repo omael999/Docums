@@ -43,7 +43,9 @@ class PhoneFiles(private val context: Context) {
     private var lastScan = 0L
 
     companion object {
-        val EXTENSIONS = setOf("docx", "docm", "dotx", "pdf", "pptx", "ppsx", "xlsx", "xlsm")
+        // Además de los propios, los que se convierten al abrirlos (menos .txt y .csv, que hay demasiados)
+        val EXTENSIONS = setOf("docx", "docm", "dotx", "pdf", "pptx", "ppsx", "xlsx", "xlsm",
+            "odt", "ods", "odp", "rtf", "doc", "xls", "ppt", "pps")
         private const val MAX_DEPTH = 9
         private val SKIP_DIRS = setOf("Android/data", "Android/obb")
 
@@ -52,7 +54,7 @@ class PhoneFiles(private val context: Context) {
             "docx", "docm", "dotx" -> DocType.DOCX
             "pptx", "ppsx" -> DocType.PPTX
             "xlsx", "xlsm" -> DocType.XLSX
-            else -> DocType.UNKNOWN
+            else -> Converter.targetType(name)
         }
     }
 

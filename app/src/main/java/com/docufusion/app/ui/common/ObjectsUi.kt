@@ -95,7 +95,7 @@ fun WordArtDialog(
     var size by remember { mutableStateOf(initialSize) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (editing) "Editar WordArt" else "Insertar WordArt") },
+        title = { Text(if (editing) "Editar ArteLetra" else "Insertar ArteLetra") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("Texto") }, minLines = 1, maxLines = 3)

@@ -775,7 +775,7 @@ class DocxDocument private constructor(private val pkg: OoxmlPackage) : Closeabl
         val id = nextDocPrId()
         val xml = """<w:p xmlns:w="${Ns.W}" xmlns:wp="${Ns.WP}" xmlns:a="${Ns.A}" xmlns:wps="${Ns.WPS}" xmlns:w14="${Ns.W14}" xmlns:r="${Ns.R}">""" +
             """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/><wp:effectExtent l="0" t="0" r="0" b="0"/>""" +
-            """<wp:docPr id="$id" name="WordArt $id"/><wp:cNvGraphicFramePr/>""" +
+            """<wp:docPr id="$id" name="ArteLetra $id"/><wp:cNvGraphicFramePr/>""" +
             """<a:graphic><a:graphicData uri="${Ns.WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/>""" +
             """<wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr>""" +
             """<wps:txbx><w:txbxContent>${wordArtContent(text, style, sizePt)}</w:txbxContent></wps:txbx>""" +

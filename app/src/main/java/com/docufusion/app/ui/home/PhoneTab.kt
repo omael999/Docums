@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.home
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.docufusion.app.ui.common.readable
 import android.Manifest
 import android.app.Application
 import android.os.Build
@@ -70,8 +72,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private enum class PhoneFilter(val label: String, val type: DocType?) {
-    ALL("Todos", null), WORD("Word", DocType.DOCX), PDF("PDF", DocType.PDF),
-    PPT("PowerPoint", DocType.PPTX), XLS("Excel", DocType.XLSX),
+    ALL("Todos", null), WORD("Escribe", DocType.DOCX), PDF("PDF", DocType.PDF),
+    PPT("Presenta", DocType.PPTX), XLS("Calcula", DocType.XLSX),
 }
 
 /** Los Word, PDF, PowerPoint y Excel que ya están en el teléfono, listos para editar. */
@@ -153,13 +155,13 @@ fun PhoneTab(app: AppViewModel, query: String) {
                     style = MaterialTheme.typography.titleLarge, color = c.ink, textAlign = TextAlign.Center,
                 )
                 if (!scanning) Text(
-                    if (items.isEmpty()) "Cuando descargues o recibas un Word, PDF, PowerPoint o Excel aparecerá aquí."
+                    if (items.isEmpty()) "Cuando descargues o recibas un documento, PDF, presentación u hoja de cálculo aparecerá aquí."
                     else "Prueba con otro nombre o cambia el filtro.",
                     Modifier.padding(top = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
                 )
             }
-        } else LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        } else LazyColumn(Modifier.fillMaxHeight().readable(), contentPadding = PaddingValues(bottom = 24.dp)) {
             var lastGroup: String? = null
             for (d in shown) {
                 val g = dayGroup(d.modified)
@@ -224,7 +226,7 @@ private fun AccessRequest(onAllow: () -> Unit) {
         Text("Edita los documentos de tu teléfono", style = MaterialTheme.typography.titleLarge, color = c.ink,
             textAlign = TextAlign.Center)
         Text(
-            "Permite el acceso a los archivos para ver aquí tus Word, PDF, PowerPoint y Excel de Descargas, WhatsApp y otras carpetas, y guardar los cambios en el mismo archivo.",
+            "Permite el acceso a los archivos para ver aquí tus documentos, PDF, presentaciones y hojas de cálculo de Descargas, WhatsApp y otras carpetas, y guardar los cambios en el mismo archivo.",
             Modifier.padding(top = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
         )
         Button(onClick = onAllow, modifier = Modifier.padding(top = 20.dp).fillMaxWidth(0.8f),

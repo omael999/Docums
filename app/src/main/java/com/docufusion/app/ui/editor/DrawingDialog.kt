@@ -67,7 +67,7 @@ fun DrawingLayoutDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isWordArt) "WordArt: tamaño y posición" else "Imagen: tamaño y posición") },
+        title = { Text(if (isWordArt) "ArteLetra: tamaño y posición" else "Imagen: tamaño y posición") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Tamaño", style = MaterialTheme.typography.labelLarge, color = c.muted)

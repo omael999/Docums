@@ -34,7 +34,7 @@ class OoxmlPackage private constructor(private val zip: ZipFile?) : Closeable {
 
         fun open(file: File): OoxmlPackage {
             val z = try { ZipFile(file) } catch (e: IOException) {
-                throw DocxException("El archivo no es un documento de Office válido (.docx).", e)
+                throw DocxException("El archivo no es un documento .docx válido.", e)
             }
             val p = OoxmlPackage(z)
             val en = z.entries()
@@ -146,9 +146,9 @@ class OoxmlPackage private constructor(private val zip: ZipFile?) : Closeable {
 
     fun mainDocumentPart(): String {
         val rel = rels("").all().firstOrNull { RelType.matches(it.type, RelType.OFFICE_DOCUMENT) }
-            ?: throw DocxException("El archivo no contiene un documento de Office válido.")
+            ?: throw DocxException("El archivo no contiene un documento válido (.docx, .xlsx o .pptx).")
         if (rel.type.contains("purl.oclc.org")) {
-            throw DocxException("Formato \"Strict Open XML\" no soportado. Guárdalo en Word como .docx normal.")
+            throw DocxException("Formato \"Strict Open XML\" no soportado. Guárdalo como .docx normal.")
         }
         return resolve(rel.targetPart) ?: throw DocxException("Falta ${rel.targetPart}")
     }
