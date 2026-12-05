@@ -853,8 +853,8 @@ private fun HeaderFooterDialog(
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((a, icon, label) in listOf(Triple(DocAlign.LEFT, Icons.Filled.FormatAlignLeft, "Izquierda"),
                 Triple(DocAlign.CENTER, Icons.Filled.FormatAlignCenter, "Centro"), Triple(DocAlign.RIGHT, Icons.Filled.FormatAlignRight, "Derecha"))) {
-                androidx.compose.material3.FilterChip(value == a, { onChange(a) }, label = { Text(label) },
-                    leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) })
+                // Solo el icono: cabe en cualquier pantalla
+                androidx.compose.material3.FilterChip(value == a, { onChange(a) }, label = { Icon(icon, label, Modifier.size(20.dp)) })
             }
         }
     }
