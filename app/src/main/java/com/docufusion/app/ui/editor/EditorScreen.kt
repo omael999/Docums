@@ -800,7 +800,7 @@ private fun PageTop(vm: EditorViewModel, page: Int, topMargin: androidx.compose.
         Surface(color = AppTheme.colors.docPaper, shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().height(topMargin).clickable(onClick = onHeader).padding(start = padL, end = padR, top = headerDist)) {
                 val lines = if (hf != null && hf.differentFirst && page == 0) hf.firstHeader else hf?.header.orEmpty()
-                if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.zoom)
+                if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.textScale)
                 else if (page == 0) Text("Encabezado", color = AppTheme.colors.muted.copy(alpha = 0.35f), style = MaterialTheme.typography.labelSmall)
             }
         }
@@ -821,7 +821,7 @@ private fun PageEnd(vm: EditorViewModel, page: Int, filler: androidx.compose.ui.
                 Column(Modifier.fillMaxWidth().height(bottomMargin).clickable(onClick = onFooter).padding(start = padL, end = padR, bottom = footerDist),
                     verticalArrangement = Arrangement.Bottom) {
                     val lines = if (hf != null && hf.differentFirst && page == 0) hf.firstFooter else hf?.footer.orEmpty()
-                    if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.zoom)
+                    if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.textScale)
                     else if (page == 0) Text("Pie de página", color = AppTheme.colors.muted.copy(alpha = 0.35f), style = MaterialTheme.typography.labelSmall)
                 }
             }

@@ -298,6 +298,16 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ diseño de página e insertar
 
+    /**
+     * Escala del texto en pantalla: el zoom por la anchura de la hoja. En horizontal o en una hoja
+     * más ancha caben más palabras por línea (y en Oficio, más líneas por página), como al imprimir.
+     */
+    val textScale: Float
+        get() {
+            val w = pageSetup?.widthTwips ?: 12240
+            return zoom * (12240f / w).coerceIn(0.55f, 1.5f)
+        }
+
     /** Datos de la hoja (tamaño, orientación y márgenes), recalculados con cada cambio. */
     val pageSetup: DocxDocument.PageSetup?
         get() { @Suppress("UNUSED_VARIABLE") val v = version; return doc?.pageSetup() }
@@ -309,8 +319,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         refresh(structure = structure)
     }
 
-    fun setPageSize(size: DocxDocument.PageSize) = docOp { it.setPageSize(size) }
-    fun setOrientation(landscape: Boolean) = docOp { it.setOrientation(landscape) }
+    fun setPageSize(size: DocxDocument.PageSize) { docOp { it.setPageSize(size) }; message = "Hoja ${size.label.substringBefore(" (")}: las páginas se reparten de nuevo" }
+    fun setOrientation(landscape: Boolean) { docOp { it.setOrientation(landscape) }; message = if (landscape) "Hoja en horizontal" else "Hoja en vertical" }
     fun setMargins(preset: DocxDocument.MarginPreset) = docOp { it.setMargins(preset) }
     fun setMarginsCm(top: Float, bottom: Float, left: Float, right: Float) =
         docOp { it.setMarginsCustom(cm(top), cm(bottom), cm(left), cm(right)) }

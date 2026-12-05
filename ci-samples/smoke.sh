@@ -86,6 +86,10 @@ new_features() {
   tap_text "Página 1 de 3"; sleep 1; tap_text "Aplicar"; sleep 5; shot "${1}n3_escribe_paginas"
   for k in 1 2 3; do adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 250; sleep 1; done
   sleep 2; shot "${1}n4_escribe_salto_de_pagina"
+  # La hoja cambia con el formato y la orientación
+  tap_text "Vertical"; sleep 2; tap_text "Horizontal"; sleep 4; shot "${1}n4b_escribe_horizontal"
+  tap_text "Carta"; sleep 2; tap_text "Oficio (21,6 × 35,6 cm)"; sleep 4; shot "${1}n4c_escribe_oficio_horizontal"
+  tap_text "Horizontal"; sleep 2; tap_text "Vertical"; sleep 4; shot "${1}n4d_escribe_oficio_vertical"
   adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
   adb shell am force-stop $PKG
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Informe.pdf" -t application/pdf

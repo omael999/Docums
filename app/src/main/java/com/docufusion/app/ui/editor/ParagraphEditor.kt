@@ -129,7 +129,8 @@ private class RichTextTransformation(private val spans: List<Span>, private val 
 fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifier, compact: Boolean = false) {
     val d = vm.doc ?: return
     val version = vm.version
-    val zoom = vm.zoom
+    // Zoom del usuario y escala de la hoja (Carta, Oficio, A4… en vertical u horizontal)
+    val zoom = vm.textScale
     val colors = AppTheme.colors
     val key = d.keyOf(p)
     val modelText = remember(version, p) { d.text(p) }
