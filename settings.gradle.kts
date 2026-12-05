@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "DocuFusion"
+rootProject.name = "Docums"
 include(":app")

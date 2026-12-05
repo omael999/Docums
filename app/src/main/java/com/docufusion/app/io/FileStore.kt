@@ -73,6 +73,26 @@ class FileStore(private val context: Context) {
         LocalFile(dest, name, typeOf(name, mime), uri)
     }
 
+    /**
+     * Ruta real en el teléfono de un documento abierto con "Abrir con" (si se puede saber),
+     * para guardar los cambios directamente en el original.
+     */
+    fun resolvePhonePath(uri: Uri): File? = runCatching {
+        val f: File? = when {
+            uri.scheme == "file" -> uri.path?.let { File(it) }
+            uri.authority == "com.android.externalstorage.documents" -> {
+                val id = android.provider.DocumentsContract.getDocumentId(uri)
+                val (vol, rel) = id.split(':', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                if (vol.equals("primary", true)) File(android.os.Environment.getExternalStorageDirectory(), rel)
+                else File("/storage/$vol", rel)
+            }
+            else -> context.contentResolver.query(uri, arrayOf("_data"), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.let { File(it) } else null
+            }
+        }
+        f?.takeIf { it.isFile && it.canRead() }
+    }.getOrNull()
+
     /** Pide permiso persistente de lectura/escritura (para poder "Guardar" sobre el original). */
     fun tryPersistPermission(uri: Uri) {
         runCatching {

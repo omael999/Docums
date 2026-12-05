@@ -27,11 +27,11 @@ sealed interface Screen {
     data class PdfSign(val file: File, val name: String, val uri: Uri?) : Screen
 }
 
-enum class MainTab { DOCS, MERGE, TOOLS }
+enum class MainTab { DOCS, PHONE, MERGE, TOOLS }
 
 enum class PdfTool(val title: String, val subtitle: String, val done: String) {
     ORGANIZE("Organizar páginas", "Reordenar, girar, duplicar y eliminar", "Organizado"),
-    FILL_SIGN("Rellenar y firmar", "Texto, firma, resaltado, notas y sellos", "Firmado"),
+    FILL_SIGN("Editar PDF", "Cambia el texto, firma, resalta y comenta", "Editado"),
     PAGE_NUMBERS("Números de página", "Añade \"Página X de Y\"", "Numerado"),
     WATERMARK("Marca de agua", "Texto diagonal semitransparente", "Marca de agua"),
     SIGNATURE("Estampar imagen", "Coloca un sello o logotipo", "Con sello"),
@@ -46,6 +46,7 @@ enum class PdfTool(val title: String, val subtitle: String, val done: String) {
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val files = app.fileStore
     private val recents = app.recentStore
+    private val phone = app.phoneFiles
 
     val stack = mutableStateListOf<Screen>(Screen.Main)
     var tab by mutableStateOf(MainTab.DOCS)
@@ -74,7 +75,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             busy = true
             try {
                 if (persist) files.tryPersistPermission(uri)
-                openLocal(files.import(uri))
+                // Con acceso a los archivos, "Guardar" escribe directamente en el archivo del teléfono.
+                val onPhone = if (phone.hasAccess()) files.resolvePhonePath(uri) else null
+                if (onPhone != null) {
+                    val f = files.import(Uri.fromFile(onPhone))
+                    openLocal(f.copy(name = onPhone.name))
+                } else openLocal(files.import(uri))
+            } catch (e: Exception) {
+                error = e.message ?: "No se pudo abrir el archivo"
+            } finally { busy = false }
+        }
+    }
+
+    /** Abre un documento del teléfono: se edita una copia y "Guardar" la escribe encima del original. */
+    fun openPhone(d: com.docufusion.app.io.PhoneDoc) {
+        viewModelScope.launch {
+            busy = true
+            try {
+                if (!d.file.exists()) { error = "\"${d.name}\" ya no está en el teléfono."; return@launch }
+                val f = files.import(Uri.fromFile(d.file))
+                openLocal(f.copy(name = d.name))
             } catch (e: Exception) {
                 error = e.message ?: "No se pudo abrir el archivo"
             } finally { busy = false }
@@ -98,7 +118,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             DocType.PDF -> {
                 recents.touch(f.file, f.name, f.type, f.sourceUri, note)
-                push(Screen.Organizer(f.file, f.name, f.sourceUri))
+                // El PDF se abre como un documento: se ve entero y se edita su texto directamente.
+                push(Screen.PdfSign(f.file, f.name, f.sourceUri))
             }
             DocType.IMAGE -> push(Screen.Tool(PdfTool.IMAGES_TO_PDF, f))
             DocType.PPTX, DocType.XLSX -> {
@@ -117,7 +138,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun handleIntent(intent: Intent?) {
         intent ?: return
         when (intent.action) {
-            Intent.ACTION_VIEW -> intent.data?.let { openUri(it, persist = false) }
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> intent.data?.let { openUri(it, persist = false) }
             Intent.ACTION_SEND -> intent.streamUris().takeIf { it.isNotEmpty() }?.let { addToMerge(it) }
             Intent.ACTION_SEND_MULTIPLE -> intent.streamUris().takeIf { it.isNotEmpty() }?.let { addToMerge(it) }
         }

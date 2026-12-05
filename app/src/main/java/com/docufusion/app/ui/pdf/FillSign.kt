@@ -93,6 +93,12 @@ import com.docufusion.app.ui.theme.AppTheme
 import com.docufusion.app.ui.theme.bar
 import com.docufusion.app.ui.theme.tone
 import com.docufusion.core.pdf.PdfEdit
+import com.docufusion.core.pdf.PdfTextLine
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.GridView
 import com.docufusion.core.pdf.PdfPasswordRequiredException
 import com.docufusion.core.pdf.PdfTools
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +109,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class SignTool(val label: String, val hint: String) {
+    EDIT("Editar texto", "Toca una línea para cambiar su texto, o un espacio vacío para escribir"),
     TEXT("Texto", "Toca la página donde quieras escribir"),
     SIGN("Firma", "Toca donde quieras poner tu firma"),
     HIGHLIGHT("Resaltar", "Arrastra el dedo sobre lo que quieras resaltar"),
@@ -120,7 +127,11 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
     var needsPassword by mutableStateOf(false)
     var thumbs by mutableStateOf<PdfThumbnailer?>(null); private set
     var pageCount by mutableIntStateOf(0); private set
-    var tool by mutableStateOf(SignTool.TEXT)
+    var tool by mutableStateOf(SignTool.EDIT)
+    /** Líneas de texto editables de cada página (se leen al verla). */
+    val lines = mutableStateMapOf<Int, List<PdfTextLine>>()
+    private val loadingLines = HashSet<Int>()
+    var saved by mutableStateOf<String?>(null)
     val edits = mutableStateListOf<PdfEdit>()
     var signature by mutableStateOf<File?>(null)
     var busy by mutableStateOf(false); private set
@@ -129,7 +140,8 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
     private var loaded: String? = null
 
     fun load(f: File, n: String, u: Uri?) {
-        if (loaded == f.absolutePath) return
+        // Tras guardar se sigue con el archivo nuevo: no volver a la copia anterior.
+        if (loaded != null) return
         loaded = f.absolutePath; file = f; name = n; uri = u
         open(null)
     }
@@ -140,6 +152,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 pageCount = withContext(Dispatchers.IO) { tools.pageCount(f, pw) }
                 password = pw; needsPassword = false
+                lines.clear(); loadingLines.clear()
                 thumbs?.close(); thumbs = PdfThumbnailer(f, pw, tools)
             } catch (e: PdfPasswordRequiredException) {
                 if (pw != null) error = "Contraseña incorrecta"
@@ -148,15 +161,49 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun loadLines(page: Int) {
+        val f = file ?: return
+        if (lines.containsKey(page) || !loadingLines.add(page)) return
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { runCatching { tools.textLines(f, password, page) }.getOrDefault(emptyList()) }
+            if (file == f) lines[page] = list
+            loadingLines.remove(page)
+        }
+    }
+
+    /** Cambia (o vuelve a cambiar) el texto de una línea del PDF. */
+    fun replaceLine(page: Int, line: PdfTextLine, text: String) {
+        edits.removeAll { it is PdfEdit.ReplaceText && it.page == page && it.line.id == line.id }
+        if (text != line.text) edits.add(PdfEdit.ReplaceText(page, line, text))
+    }
+
+    fun replacementFor(page: Int, line: PdfTextLine): PdfEdit.ReplaceText? =
+        edits.firstOrNull { it is PdfEdit.ReplaceText && it.page == page && it.line.id == line.id } as PdfEdit.ReplaceText?
+
+    /**
+     * Guarda los cambios. Si el PDF viene de un archivo del teléfono, se escribe encima del original
+     * y se sigue editando; si no, se ofrece la copia para compartirla o guardarla.
+     */
     fun save(onDone: (File) -> Unit) {
         val f = file ?: return
         if (edits.isEmpty()) return
         viewModelScope.launch {
             busy = true
             try {
-                val out = files.newExportFile(name.substringBeforeLast('.') + " (firmado).pdf")
+                val out = files.newExportFile(name)
                 withContext(Dispatchers.IO) { tools.applyEdits(f, password, out, edits.toList()) }
-                result = out; onDone(out)
+                val target = uri
+                val wroteOriginal = target != null && runCatching { files.exportTo(out, target) }.isSuccess
+                onDone(out)
+                if (wroteOriginal) {
+                    edits.clear()
+                    file = out; loaded = out.absolutePath
+                    open(null)
+                    saved = "Guardado en \"$name\""
+                } else {
+                    if (target != null) saved = "No se pudo escribir en el archivo original: se guardó una copia"
+                    result = out
+                }
             } catch (e: Exception) { error = e.message ?: e.toString() } finally { busy = false }
         }
     }
@@ -197,6 +244,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
     LaunchedEffect(screen) { vm.load(screen.file, screen.name, screen.uri) }
     val c = AppTheme.colors
     var pending by remember { mutableStateOf<Pair<Int, Offset>?>(null) }   // página y punto (fracciones) a la espera de texto
+    var editing by remember { mutableStateOf<Pair<Int, PdfTextLine>?>(null) }   // línea del PDF que se está cambiando
     var askSignature by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     BackHandler { if (vm.edits.isNotEmpty() && vm.result == null) confirmExit = true else app.back() }
@@ -211,7 +259,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
                 title = {
                     Column {
-                        Text("Rellenar y firmar", style = MaterialTheme.typography.titleMedium)
+                        Text("Editar PDF", style = MaterialTheme.typography.titleMedium)
                         Text(vm.name, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -220,7 +268,11 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                     IconButton(onClick = { if (vm.edits.isNotEmpty()) vm.edits.removeAt(vm.edits.size - 1) }, enabled = vm.edits.isNotEmpty()) {
                         Icon(Icons.AutoMirrored.Filled.Undo, "Deshacer")
                     }
-                    IconButton(onClick = { vm.save { app.record(it, it.name, DocType.PDF, "Firmado") } }, enabled = vm.edits.isNotEmpty()) {
+                    IconButton(onClick = {
+                        val f = vm.file
+                        if (f != null) app.push(Screen.Organizer(f, vm.name, vm.uri))
+                    }, enabled = vm.edits.isEmpty()) { Icon(Icons.Filled.GridView, "Organizar páginas") }
+                    IconButton(onClick = { vm.save { app.record(it, vm.name, DocType.PDF, "Editado", vm.uri) } }, enabled = vm.edits.isNotEmpty()) {
                         Icon(Icons.Filled.Save, "Guardar")
                     }
                 },
@@ -238,6 +290,10 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                 SignPage(vm, thumbs, index,
                     onTap = { pos ->
                         when (vm.tool) {
+                            SignTool.EDIT -> {
+                                val hit = vm.lines[index]?.let { lineAt(it, pos) }
+                                if (hit != null) editing = index to hit else pending = index to pos
+                            }
                             SignTool.SIGN -> if (vm.signature == null) { askSignature = true } else {
                                 vm.edits.add(PdfEdit.Image(index, (pos.x - 0.15f).coerceIn(0f, 0.7f), (pos.y - 0.03f).coerceIn(0f, 0.95f), 0.3f, vm.signature!!))
                             }
@@ -268,15 +324,23 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
     if (confirmExit) AlertDialog(
         onDismissRequest = { confirmExit = false },
         title = { Text("¿Salir sin guardar?") },
-        text = { Text("Perderás el texto, las firmas y las marcas que añadiste.") },
+        text = { Text("Perderás los cambios de texto, las firmas y las marcas que añadiste.") },
         confirmButton = { TextButton(onClick = { confirmExit = false; app.back() }) { Text("Salir sin guardar") } },
-        dismissButton = { Button(onClick = { confirmExit = false; vm.save { app.record(it, it.name, DocType.PDF, "Firmado") } }) { Text("Guardar") } },
+        dismissButton = { Button(onClick = { confirmExit = false; vm.save { app.record(it, vm.name, DocType.PDF, "Editado", vm.uri) } }) { Text("Guardar") } },
     )
     ErrorDialog(vm.error) { vm.error = null }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(vm.saved) {
+        vm.saved?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show(); vm.saved = null }
+    }
+    editing?.let { (page, line) ->
+        val current = vm.replacementFor(page, line)?.text ?: line.text
+        EditLineDialog(line, current, onDismiss = { editing = null }) { text -> vm.replaceLine(page, line, text); editing = null }
+    }
     if (vm.needsPassword) PasswordDialog(vm.name, onConfirm = { vm.open(it) }, onDismiss = { vm.needsPassword = false; app.back() })
     vm.result?.let { f ->
         Dialog(onDismissRequest = { vm.result = null; vm.edits.clear() }) {
-            Surface(shape = RoundedCornerShape(20.dp)) { ResultCard(f, DocType.PDF, "PDF firmado") }
+            Surface(shape = RoundedCornerShape(20.dp)) { ResultCard(f, DocType.PDF, "PDF editado") }
         }
     }
 }
@@ -290,6 +354,7 @@ private fun SignToolbar(vm: FillSignViewModel, onDrawSignature: () -> Unit) {
             for (t in SignTool.entries) {
                 val selected = vm.tool == t
                 val icon = when (t) {
+                    SignTool.EDIT -> Icons.Filled.EditNote
                     SignTool.TEXT -> Icons.Filled.TextFields; SignTool.SIGN -> Icons.Filled.Draw
                     SignTool.HIGHLIGHT -> Icons.Filled.BorderColor; SignTool.NOTE -> Icons.Filled.StickyNote2
                     SignTool.STAMP -> Icons.Filled.Approval
@@ -317,6 +382,7 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
     val aspect = bmp?.let { it.width.toFloat() / it.height } ?: sizePt?.let { it.first / it.second } ?: 0.707f
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragNow by remember { mutableStateOf<Offset?>(null) }
+    if (vm.tool == SignTool.EDIT) LaunchedEffect(index, vm.thumbs) { vm.loadLines(index) }
     val signatureBmp by produceState<Bitmap?>(null, vm.signature) {
         value = vm.signature?.let { f -> withContext(Dispatchers.IO) { BitmapFactory.decodeFile(f.absolutePath) } }
     }
@@ -347,9 +413,31 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
             val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
             val ptToPx = sizePt?.let { wPx / it.first } ?: (wPx / 595f)
             bmp?.let { Image(it.asImageBitmap(), "Página ${index + 1}", Modifier.fillMaxSize()) }
+            // Líneas que se pueden editar: un marco discreto alrededor de cada una
+            if (vm.tool == SignTool.EDIT) for (l in vm.lines[index].orEmpty()) {
+                Box(Modifier.offset { IntOffset((l.x * wPx).roundToInt() - 2, (l.y * hPx).roundToInt() - 1) }
+                    .size(with(density) { (l.w * wPx + 4).toDp() }, with(density) { (l.h * hPx + 2).toDp() })
+                    .border(1.dp, DocType.PDF.tone().copy(alpha = 0.35f), RoundedCornerShape(2.dp)))
+            }
             // Vista previa de lo que se va a añadir
             for (e in vm.edits.filter { it.page == index }) {
                 when (e) {
+                    is PdfEdit.ReplaceText -> {
+                        val l = e.line
+                        // Tapa la línea original y muestra el texto nuevo en el mismo sitio, tamaño y color
+                        Box(Modifier.offset { IntOffset((l.x * wPx).roundToInt() - 1, (l.y * hPx).roundToInt() - 1) }
+                            .size(with(density) { (l.w * wPx + 2).toDp() }, with(density) { (l.h * hPx + 2).toDp() })
+                            .background(Color.White))
+                        if (e.text.isNotBlank()) Text(e.text,
+                            Modifier.offset { IntOffset((l.x * wPx).roundToInt(), (l.y * hPx).roundToInt()) }.background(Color.White),
+                            color = Color(0xFF000000 or l.rgb.toLong()),
+                            fontSize = with(density) { (l.sizePt * ptToPx).toSp() },
+                            lineHeight = with(density) { (l.sizePt * ptToPx * 1.2f).toSp() },
+                            fontFamily = if (l.serif) FontFamily.Serif else FontFamily.SansSerif,
+                            fontWeight = if (l.bold) FontWeight.Bold else FontWeight.Normal,
+                            fontStyle = if (l.italic) FontStyle.Italic else FontStyle.Normal,
+                            softWrap = false)
+                    }
                     is PdfEdit.Highlight -> Box(Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }
                         .size(with(density) { (e.w * wPx).toDp() }, with(density) { (e.h * hPx).toDp() })
                         .background(Color(0x61FFE34D)))
@@ -374,6 +462,40 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                 .size(with(density) { abs(a.x - b.x).toDp() }, with(density) { abs(a.y - b.y).toDp() }).background(Color(0x61FFE34D)))
         }
     }
+}
+
+/** La línea que hay bajo el dedo (con un poco de margen para que sea fácil acertar). */
+private fun lineAt(lines: List<PdfTextLine>, p: Offset): PdfTextLine? =
+    lines.filter { l ->
+        val padY = l.h * 0.35f; val padX = 0.01f
+        p.x >= l.x - padX && p.x <= l.x + l.w + padX && p.y >= l.y - padY && p.y <= l.y + l.h + padY
+    }.minByOrNull { l -> kotlin.math.abs(p.y - (l.y + l.h / 2)) }
+
+/** Cambiar el texto de una línea del PDF, como en un procesador de textos. */
+@Composable
+private fun EditLineDialog(line: PdfTextLine, current: String, onDismiss: () -> Unit, onOk: (String) -> Unit) {
+    var text by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar texto") },
+        text = {
+            Column {
+                OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth(),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = if (line.serif) FontFamily.Serif else FontFamily.SansSerif,
+                        fontWeight = if (line.bold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (line.italic) FontStyle.Italic else FontStyle.Normal,
+                    ))
+                Text(
+                    listOfNotNull(line.fontName.ifBlank { null }, "${"%.1f".format(line.sizePt).removeSuffix(",0").removeSuffix(".0")} pt").joinToString(", "),
+                    Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelSmall, color = AppTheme.colors.muted,
+                )
+                TextButton(onClick = { onOk("") }, Modifier.padding(top = 4.dp)) { Text("Borrar esta línea") }
+            }
+        },
+        confirmButton = { Button(onClick = { onOk(text) }) { Text("Cambiar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }
 
 @Composable

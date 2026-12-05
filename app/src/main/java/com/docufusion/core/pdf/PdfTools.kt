@@ -60,6 +60,8 @@ sealed class PdfEdit(val page: Int) {
     class Highlight(page: Int, val x: Float, val y: Float, val w: Float, val h: Float, val rgb: Int = 0xFFE34D) : PdfEdit(page)
     class Note(page: Int, val x: Float, val y: Float, val text: String) : PdfEdit(page)
     class Stamp(page: Int, val x: Float, val y: Float, val label: String, val rgb: Int = 0xC62828) : PdfEdit(page)
+    /** Cambia el texto de una línea existente del PDF (vacío = borrarla). */
+    class ReplaceText(page: Int, val line: PdfTextLine, val text: String) : PdfEdit(page)
 }
 
 /**
@@ -120,7 +122,7 @@ class PdfTools(private val tempDir: File) {
                 dest.documentCatalog.documentOutline = outline
                 dest.documentCatalog.pageMode = PageMode.USE_OUTLINES
             }
-            dest.documentInformation.creator = "DocuFusion"
+            dest.documentInformation.creator = "Docums"
             output.parentFile?.mkdirs()
             dest.save(output)
         }
@@ -302,16 +304,26 @@ class PdfTools(private val tempDir: File) {
         }
     }
 
-    // ------------------------------------------------------------------ rellenar y firmar
+    // ------------------------------------------------------------------ rellenar, firmar y editar texto
+
+    /** Líneas de texto editables de una página. */
+    fun textLines(input: File, password: String?, pageIndex: Int): List<PdfTextLine> =
+        load(input, password).use { doc -> PdfTextEditor.lines(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1)) }
 
     /** Aplica todas las ediciones en una sola pasada y guarda el resultado en [output]. */
     fun applyEdits(input: File, password: String?, output: File, edits: List<PdfEdit>) = editAndSave(input, password, output) { doc ->
-        val font = loadFont(doc)
+        val font by lazy { loadFont(doc) }
         for ((pageIndex, list) in edits.groupBy { it.page }) {
-            val page = doc.getPage(pageIndex.coerceIn(0, doc.numberOfPages - 1))
+            val pi = pageIndex.coerceIn(0, doc.numberOfPages - 1)
+            val page = doc.getPage(pi)
             val (w, h) = visualSize(page)
+            // Primero el texto propio del PDF (necesita el contenido original de la página)
+            val replaced = list.filterIsInstance<PdfEdit.ReplaceText>()
+            if (replaced.isNotEmpty()) PdfTextEditor.replace(
+                doc, pi, replaced.associate { it.line.id to it.text }, replaced.associate { it.line.id to it.line.text },
+            ) { font }
             val notes = list.filterIsInstance<PdfEdit.Note>()
-            val drawn = list.filter { it !is PdfEdit.Note }
+            val drawn = list.filter { it !is PdfEdit.Note && it !is PdfEdit.ReplaceText }
             if (drawn.isNotEmpty()) PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
                 for (e in drawn) {
                     cs.saveGraphicsState()
@@ -352,7 +364,7 @@ class PdfTools(private val tempDir: File) {
                             cs.beginText(); cs.setFont(font, size); cs.newLineAtOffset(bx + size * 0.6f, top - size * 1.32f)
                             cs.showText(text); cs.endText()
                         }
-                        is PdfEdit.Note -> {}
+                        is PdfEdit.Note, is PdfEdit.ReplaceText -> {}
                     }
                     cs.restoreGraphicsState()
                 }
@@ -363,7 +375,7 @@ class PdfTools(private val tempDir: File) {
                 val a = PDAnnotationText()
                 a.name = PDAnnotationText.NAME_COMMENT
                 a.contents = n.text
-                a.titlePopup = "DocuFusion"
+                a.titlePopup = "Docums"
                 a.rectangle = PDRectangle(ux, uy - 24f, 24f, 24f)
                 a.color = PDColor(floatArrayOf(1f, 0.85f, 0.2f), PDDeviceRGB.INSTANCE)
                 a.isPrinted = true

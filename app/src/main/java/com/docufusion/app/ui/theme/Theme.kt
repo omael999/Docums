@@ -45,6 +45,15 @@ val Fira = FontFamily(
 )
 
 /** Títulos: Bitter, una serif de imprenta que remite al papel. */
+/** Letra del nombre de la app: Fraunces cursiva, suave y "wonky" (OFL). */
+val DocumsDisplay = FontFamily(Font(R.font.docums_display, FontWeight.Bold, androidx.compose.ui.text.font.FontStyle.Italic))
+
+/** Estilo del logotipo "Docums": una mayúscula y el resto en minúscula, con letra caligráfica. */
+val WordmarkStyle = TextStyle(
+    fontFamily = DocumsDisplay, fontWeight = FontWeight.Bold, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+    fontSize = 34.sp, lineHeight = 38.sp, letterSpacing = (-0.5).sp,
+)
+
 val Bitter = FontFamily(
     Font(R.font.bitter_semibold, FontWeight.SemiBold),
     Font(R.font.bitter_bold, FontWeight.Bold),
@@ -266,7 +275,7 @@ private fun scheme(c: AppColors) = if (c.isDark) darkColorScheme(
 
 /** Tema de la app: sigue automáticamente el modo claro/oscuro del teléfono. */
 @Composable
-fun DocuFusionTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun DocumsTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val colors = if (dark) DarkApp else LightApp
     CompositionLocalProvider(LocalAppColors provides colors) {
         MaterialTheme(colorScheme = scheme(colors), typography = AppTypography, shapes = AppShapes, content = content)

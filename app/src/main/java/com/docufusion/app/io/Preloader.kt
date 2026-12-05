@@ -58,13 +58,13 @@ class Preloader(context: Context) {
     }
 
     /** Lanza la precarga de los primeros documentos de la lista. */
-    fun warm(docs: List<RecentDoc>) {
+    fun warm(docs: List<RecentDoc>, deep: Boolean = true) {
         scope.launch {
             mutex.withLock {
                 for ((i, d) in docs.withIndex()) {
                     if (!d.file.exists()) continue
                     runCatching { preview(d.file, d.type) }
-                    if (i < 3) runCatching { deepWarm(d.file, d.type) }
+                    if (deep && i < 3) runCatching { deepWarm(d.file, d.type) }
                 }
             }
         }

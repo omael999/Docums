@@ -121,6 +121,8 @@ import androidx.compose.foundation.layout.width
 import com.docufusion.app.ui.common.formatSize
 import java.util.Locale
 import com.docufusion.app.ui.theme.color
+import com.docufusion.app.ui.theme.WordmarkStyle
+import androidx.compose.material.icons.filled.PhoneAndroid
 
 val OPENABLE_MIMES = arrayOf(
     Mime.PDF, Mime.DOCX,
@@ -133,6 +135,7 @@ val OPENABLE_MIMES = arrayOf(
 fun MainScreen(app: AppViewModel) {
     val c = AppTheme.colors
     var query by remember { mutableStateOf("") }
+    var phoneQuery by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var fabMenu by remember { mutableStateOf(false) }
     val openDoc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -144,11 +147,15 @@ fun MainScreen(app: AppViewModel) {
         topBar = {
             Column(Modifier.background(c.paper).statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        when (app.tab) { MainTab.DOCS -> "DocuFusion"; MainTab.MERGE -> "Unir documentos"; MainTab.TOOLS -> "Herramientas" },
+                    if (app.tab == MainTab.DOCS) Text("Docums", Modifier.weight(1f), style = WordmarkStyle, color = c.brand)
+                    else Text(
+                        when (app.tab) {
+                            MainTab.PHONE -> "En el teléfono"; MainTab.MERGE -> "Unir documentos"
+                            else -> "Herramientas"
+                        },
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.headlineSmall,
-                        color = if (app.tab == MainTab.DOCS) c.brand else c.ink,
+                        color = c.ink,
                     )
                     if (app.tab == MainTab.DOCS) Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más opciones", tint = c.ink) }
@@ -160,6 +167,8 @@ fun MainScreen(app: AppViewModel) {
                 }
                 when (app.tab) {
                     MainTab.DOCS -> SearchPill(query, { query = it }, Modifier.padding(end = 12.dp, top = 6.dp, bottom = 4.dp))
+                    MainTab.PHONE -> SearchPill(phoneQuery, { phoneQuery = it }, Modifier.padding(end = 12.dp, top = 6.dp, bottom = 4.dp),
+                        placeholder = "Buscar en el teléfono")
                     MainTab.MERGE -> Text("Junta varios PDF o varios Word en uno, sin perder el formato.",
                         Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
                     MainTab.TOOLS -> Text("Modifica PDF y crea documentos nuevos.",
@@ -177,6 +186,10 @@ fun MainScreen(app: AppViewModel) {
                 NavigationBarItem(
                     selected = app.tab == MainTab.DOCS, onClick = { app.tab = MainTab.DOCS }, colors = itemColors,
                     icon = { Icon(Icons.Filled.Forum, null) }, label = { Text("Documentos") },
+                )
+                NavigationBarItem(
+                    selected = app.tab == MainTab.PHONE, onClick = { app.tab = MainTab.PHONE }, colors = itemColors,
+                    icon = { Icon(Icons.Filled.PhoneAndroid, null) }, label = { Text("Teléfono") },
                 )
                 NavigationBarItem(
                     selected = app.tab == MainTab.MERGE, onClick = { app.tab = MainTab.MERGE }, colors = itemColors,
@@ -216,6 +229,7 @@ fun MainScreen(app: AppViewModel) {
             when (app.tab) {
                 MainTab.DOCS -> DocumentsTab(app, query,
                     onOpenNew = { openDoc.launch(OPENABLE_MIMES) }, onCreate = { app.newDocument() })
+                MainTab.PHONE -> PhoneTab(app, phoneQuery)
                 MainTab.MERGE -> MergeContent(app)
                 MainTab.TOOLS -> ToolsTab(app)
             }
@@ -225,7 +239,8 @@ fun MainScreen(app: AppViewModel) {
 
 /** Buscador siempre visible, en forma de píldora. */
 @Composable
-private fun SearchPill(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun SearchPill(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier,
+                       placeholder: String = "Buscar en tus documentos") {
     val c = AppTheme.colors
     Row(
         modifier.fillMaxWidth().height(46.dp)
@@ -235,7 +250,7 @@ private fun SearchPill(value: String, onChange: (String) -> Unit, modifier: Modi
     ) {
         Icon(Icons.Filled.Search, null, tint = c.muted, modifier = Modifier.size(20.dp))
         Box(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-            if (value.isEmpty()) Text("Buscar en tus documentos", color = c.muted, style = MaterialTheme.typography.bodyLarge)
+            if (value.isEmpty()) Text(placeholder, color = c.muted, style = MaterialTheme.typography.bodyLarge)
             BasicTextField(value, onChange, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.ink), cursorBrush = SolidColor(c.brand))
         }
@@ -255,7 +270,7 @@ private fun Filter.matches(d: RecentDoc) = when (this) {
 }
 
 /** Agrupa por antigüedad, como los chats: Hoy, Ayer, Esta semana, Anteriores. */
-private fun dayGroup(millis: Long): String {
+internal fun dayGroup(millis: Long): String {
     val now = System.currentTimeMillis()
     return when {
         DateUtils.isToday(millis) -> "Hoy"

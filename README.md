@@ -1,6 +1,6 @@
-# DocuFusion: editor y unificador de Word, PDF, PowerPoint y Excel para Android
+# Docums: editor y unificador de Word, PDF, PowerPoint y Excel para Android
 
-**Descargar el APK:** en la pestaña [Releases](../../releases/latest) del repositorio, descarga `DocuFusion.apk` desde el móvil e instálalo (Android 8.0 o superior; permite "instalar apps desconocidas"). Cada versión nueva se instala encima de la anterior.
+**Descargar el APK:** en la pestaña [Releases](../../releases/latest) del repositorio, descarga `Docums.apk` desde el móvil e instálalo (Android 8.0 o superior; permite "instalar apps desconocidas"). Cada versión nueva se instala encima de la anterior.
 
 App nativa en **Kotlin + Jetpack Compose**. La pantalla principal funciona como la lista de chats de WhatsApp, pero cada "conversación" es un documento. Cada fila lleva el color de Office según el tipo (Word azul, PDF rojo, PowerPoint naranja, Excel verde) y su icono a la derecha.
 

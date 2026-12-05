@@ -839,7 +839,7 @@ internal class Numbering private constructor(private val root: Element) {
             }
             val d = pkg.xml(part)
             val root = d.documentElement
-            val marker = if (numbered) "DocuFusionNumbered" else "DocuFusionBullets"
+            val marker = if (numbered) "DocumsNumbered" else "DocumsBullets"
             root.childrenW("abstractNum").firstOrNull { it.childW("name")?.wAttr("val") == marker }?.let { abs ->
                 val absId = abs.wAttr("abstractNumId")
                 root.childrenW("num").firstOrNull { it.childW("abstractNumId")?.wAttr("val") == absId }

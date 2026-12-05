@@ -18,7 +18,7 @@ import com.docufusion.app.ui.editor.EditorScreen
 import com.docufusion.app.ui.home.MainScreen
 import com.docufusion.app.ui.pdf.OrganizerScreen
 import com.docufusion.app.ui.pdf.ToolScreen
-import com.docufusion.app.ui.theme.DocuFusionTheme
+import com.docufusion.app.ui.theme.DocumsTheme
 import com.docufusion.app.ui.viewer.OfficeViewerScreen
 
 class MainActivity : ComponentActivity() {
@@ -29,7 +29,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (savedInstanceState == null) app.handleIntent(intent)
         setContent {
-            DocuFusionTheme {
+            DocumsTheme {
                 Surface(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize()) {
                         // El editor y el organizador gestionan su propio "atrás" (avisos de cambios sin guardar).
