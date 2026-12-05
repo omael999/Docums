@@ -23,6 +23,10 @@ android {
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
+            // Todas las firmas (v1, v2 y v3): algunos instaladores de fabricantes rechazan APK sin la v1
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }
 
