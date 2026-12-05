@@ -73,3 +73,12 @@ dependencies {
     // Para probar el motor PDF (PdfBox-Android necesita el AssetManager de Android)
     testImplementation("org.robolectric:robolectric:4.14.1")
 }
+
+// Mensajes completos de las pruebas en el registro de CI
+tasks.withType<Test>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showStandardStreams = true
+    }
+}

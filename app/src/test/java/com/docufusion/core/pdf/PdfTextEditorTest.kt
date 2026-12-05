@@ -122,6 +122,8 @@ class PdfTextEditorTest {
         assertTrue(t, t.contains("Documento B - Anexo"))
         assertTrue(t, t.contains("Dos B"))
         val after = tools.textLines(edited, null, 0)
+        println("ANTES:\n" + lines.joinToString("\n") { "  ${it.text} [${it.fontName} ${it.sizePt}]" })
+        println("DESPUES:\n" + after.joinToString("\n") { "  ${it.text} [${it.fontName} ${it.sizePt}]" })
         val nueva = after.first { it.text == "Título introductorio (1)" }
         assertTrue(abs(nueva.x - intro.x) < 0.003f && abs(nueva.y - intro.y) < 0.006f)
         assertEquals("misma fuente incrustada", intro.fontName, nueva.fontName)
