@@ -140,7 +140,7 @@ class DocPaginator(private val snap: DocSnapshot) {
         val blockPage = IntArray(snap.blocks.size)
         var y = 0f
         var pendingBreak = false
-        fun newPage() { pages += ArrayList(); y = 0f }
+        fun newPage() { pages.add(ArrayList()); y = 0f }
         fun cur() = pages.last()
 
         for (b in snap.blocks) {
