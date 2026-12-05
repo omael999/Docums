@@ -196,8 +196,11 @@ fun lerpColor(a: Color, b: Color, t: Float) = Color(
 fun Color.forDocument(colors: AppColors): Color {
     if (!colors.isDark) return this
     val l = luminance()
+    // Los colores con tono (azul, rojo, verde…) se aclaran conservando el tono; los grises oscuros pasan a tinta clara.
+    val saturation = maxOf(red, green, blue) - minOf(red, green, blue)
     return when {
-        l < 0.08f -> colors.docInk
+        l < 0.08f && saturation < 0.2f -> colors.docInk
+        l < 0.08f -> lerpColor(this, Color.White, 0.55f)
         l < 0.25f -> lerpColor(this, Color.White, 0.45f)
         else -> this
     }

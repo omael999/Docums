@@ -350,11 +350,12 @@ private fun EmptyState(hasAny: Boolean, onOpen: () -> Unit, onCreate: () -> Unit
             Modifier.padding(top = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
-        if (!hasAny) Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = onOpen, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = c.brand, contentColor = c.onBrand)) {
+        if (!hasAny) Column(Modifier.padding(top = 20.dp).fillMaxWidth(0.8f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = onOpen, modifier = Modifier.fillMaxWidth(),
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = c.brand, contentColor = c.onBrand)) {
                 Text("Abrir documento")
             }
-            OutlinedButton(onClick = onCreate) { Text("Crear un Word", color = c.ink) }
+            OutlinedButton(onClick = onCreate, modifier = Modifier.fillMaxWidth()) { Text("Crear un Word", color = c.ink) }
         }
     }
 }
