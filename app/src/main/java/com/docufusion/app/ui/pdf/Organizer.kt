@@ -101,6 +101,7 @@ class OrganizerViewModel(app: Application) : AndroidViewModel(app) {
     var file: File? = null; private set
     var name by mutableStateOf(""); private set
     var uri: Uri? = null; private set
+    fun renamed(n: String, u: Uri?) { name = n; uri = u }
     var password: String? = null; private set
     var needsPassword by mutableStateOf(false)
     var thumbs by mutableStateOf<PdfThumbnailer?>(null); private set
@@ -225,10 +226,9 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
                     navigationIconContentColor = Color.White, actionIconContentColor = Color.White),
                 navigationIcon = { IconButton(onClick = { app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
                 title = {
-                    Column {
-                        Text(vm.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        Text(if (vm.selected.isEmpty()) "${vm.pages.size} ${if (vm.pages.size == 1) "página" else "páginas"}" else "${vm.selected.size} seleccionadas",
-                            style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+                    com.docufusion.app.ui.common.RenamableTitle(vm.name,
+                        if (vm.selected.isEmpty()) "${vm.pages.size} ${if (vm.pages.size == 1) "página" else "páginas"}" else "${vm.selected.size} seleccionadas") { newBase ->
+                        app.rename(screen.file, vm.name, vm.uri, newBase) { n, u -> vm.renamed(n, u) }
                     }
                 },
                 actions = {

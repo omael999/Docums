@@ -302,29 +302,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private data class ImageData(val bytes: ByteArray, val ext: String, val w: Int, val h: Int)
-
-    /** PNG/JPEG se insertan tal cual; otros formatos (WEBP, HEIC…) se convierten a JPEG. */
-    private fun readImage(uri: Uri): ImageData {
-        val cr = getApplication<Application>().contentResolver
-        val mime = cr.getType(uri) ?: ""
-        val raw = cr.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("sin datos")
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-        if (bounds.outWidth <= 0) throw IllegalStateException("formato de imagen no reconocido")
-        val tooBig = raw.size > 6 * 1024 * 1024 || maxOf(bounds.outWidth, bounds.outHeight) > 4000
-        if ((mime == "image/png" || mime == "image/jpeg") && !tooBig) {
-            return ImageData(raw, if (mime == "image/png") "png" else "jpg", bounds.outWidth, bounds.outHeight)
-        }
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
-        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample })
-        val bos = ByteArrayOutputStream()
-        bmp.compress(Bitmap.CompressFormat.JPEG, 88, bos)
-        val r = ImageData(bos.toByteArray(), "jpg", bmp.width, bmp.height)
-        bmp.recycle()
-        return r
-    }
+    private fun readImage(uri: Uri) = com.docufusion.app.io.ImageInput.read(getApplication<Application>(), uri)
 
     fun moveBlock(el: Element, up: Boolean) {
         val d = doc ?: return
@@ -379,6 +357,38 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ imágenes (vista previa)
 
     fun imagesIn(p: Element): List<String> = doc?.imagePartsIn(p).orEmpty()
+
+    // ------------------------------------------------------------------ imágenes y WordArt: tamaño y posición
+
+    fun drawingsIn(p: Element): List<DocxDocument.DocDrawing> = runCatching { doc?.drawingsIn(p).orEmpty() }.getOrDefault(emptyList())
+    val textWidthEmu: Long get() = doc?.textWidthEmu ?: 5_760_000L
+
+    /** Objeto seleccionado (párrafo e índice) para el cuadro de tamaño y posición. */
+    var selectedDrawing by mutableStateOf<Pair<Element, Int>?>(null)
+
+    fun setDrawingLayout(p: Element, index: Int, layout: DocxDocument.DrawingLayout) {
+        val d = doc ?: return
+        d.checkpoint(); d.setDrawingLayout(p, index, layout); refresh(structure = false)
+    }
+
+    fun deleteDrawing(p: Element, index: Int) {
+        val d = doc ?: return
+        d.checkpoint(); d.deleteDrawing(p, index); refresh(structure = true)
+    }
+
+    fun insertWordArt(text: String, style: com.docufusion.core.office.WordArtStyle, sizePt: Float) {
+        val d = doc ?: return
+        val ref = refBlock()?.let { d.topLevelBlockOf(it) } ?: return
+        d.checkpoint(); d.insertWordArtAfter(ref, text, style, sizePt); refresh(structure = true)
+    }
+
+    fun setWordArt(p: Element, index: Int, text: String, style: com.docufusion.core.office.WordArtStyle, sizePt: Float) {
+        val d = doc ?: return
+        d.checkpoint(); d.setWordArt(p, index, text, style, sizePt); refresh(structure = false)
+    }
+
+    /** Nombre nuevo (y ubicación nueva del original, si se renombró también en el teléfono). */
+    fun renamed(name: String, uri: Uri?) { title = name; sourceUri = uri }
 
     suspend fun bitmap(part: String): Bitmap? {
         bitmaps.get(part)?.let { return it }

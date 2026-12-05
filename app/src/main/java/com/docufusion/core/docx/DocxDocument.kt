@@ -573,6 +573,234 @@ class DocxDocument private constructor(private val pkg: OoxmlPackage) : Closeabl
 
     fun readPart(name: String): ByteArray = pkg.bytes(name)
 
+    // ------------------------------------------------------------------ imágenes y WordArt: tamaño y posición
+
+    enum class WrapMode(val label: String) {
+        INLINE("En línea con el texto"), SQUARE("Cuadrado"), TOP_BOTTOM("Arriba y abajo"),
+        FRONT("Delante del texto"), BEHIND("Detrás del texto"),
+    }
+
+    enum class HAlign(val label: String) { LEFT("Izquierda"), CENTER("Centro"), RIGHT("Derecha"), CUSTOM("Exacta") }
+
+    /** Tamaño y colocación de un objeto. Posición exacta: [xEmu] desde el margen izquierdo, [yEmu] desde el párrafo. */
+    data class DrawingLayout(
+        val widthEmu: Long, val heightEmu: Long, val wrap: WrapMode, val hAlign: HAlign,
+        val xEmu: Long = 0, val yEmu: Long = 0,
+    )
+
+    /** Imagen o WordArt dentro de un párrafo. */
+    data class DocDrawing(val index: Int, val layout: DrawingLayout, val imagePart: String?, val wordArt: com.docufusion.core.office.WordArtInfo?) {
+        val isWordArt get() = wordArt != null
+    }
+
+    /** Ancho útil de la página (sin márgenes) en EMU, para dibujar los objetos a escala. */
+    val textWidthEmu: Long get() = textWidthTwips().toLong() * 635L
+
+    private fun drawingElements(p: Element): List<Element> =
+        p.allDescendants().filter { it.namespaceURI == Ns.WP && (it.localName == "inline" || it.localName == "anchor") }
+            .filter { d -> generateSequence(d.parentNode) { it.parentNode }.none { (it as? Element)?.localName == "txbxContent" } }
+
+    fun drawingsIn(p: Element): List<DocDrawing> = drawingElements(p).mapIndexed { i, d -> readDrawing(p, i, d) }
+
+    private fun Element.wpChild(local: String): Element? = childElements().firstOrNull { it.namespaceURI == Ns.WP && it.localName == local }
+
+    private fun readDrawing(p: Element, index: Int, d: Element): DocDrawing {
+        val ext = d.wpChild("extent")
+        val cx = ext?.getAttribute("cx")?.toLongOrNull() ?: 0L
+        val cy = ext?.getAttribute("cy")?.toLongOrNull() ?: 0L
+        val layout = if (d.localName == "inline") {
+            val jc = p.childW("pPr")?.childW("jc")?.wAttr("val")
+            DrawingLayout(cx, cy, WrapMode.INLINE, when (jc) { "center" -> HAlign.CENTER; "right", "end" -> HAlign.RIGHT; else -> HAlign.LEFT })
+        } else {
+            val wrap = when {
+                d.wpChild("wrapSquare") != null || d.wpChild("wrapTight") != null || d.wpChild("wrapThrough") != null -> WrapMode.SQUARE
+                d.wpChild("wrapTopAndBottom") != null -> WrapMode.TOP_BOTTOM
+                d.getAttribute("behindDoc") == "1" || d.getAttribute("behindDoc") == "true" -> WrapMode.BEHIND
+                else -> WrapMode.FRONT
+            }
+            val ph = d.wpChild("positionH")
+            val align = ph?.wpChild("align")?.textContent?.trim()
+            val x = ph?.wpChild("posOffset")?.textContent?.trim()?.toLongOrNull() ?: 0L
+            val y = d.wpChild("positionV")?.wpChild("posOffset")?.textContent?.trim()?.toLongOrNull() ?: 0L
+            val h = when (align) { "left", "inside" -> HAlign.LEFT; "center" -> HAlign.CENTER; "right", "outside" -> HAlign.RIGHT; else -> HAlign.CUSTOM }
+            DrawingLayout(cx, cy, wrap, h, x, y)
+        }
+        val blip = d.descendants(Ns.A, "blip").firstOrNull()?.getAttributeNS(Ns.R, "embed")?.ifEmpty { null }
+        val part = blip?.let { id -> pkg.rels(mainPart).byId(id)?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) } }
+        val wsp = d.descendants(Ns.WPS, "wsp").firstOrNull()
+        val wordArt = wsp?.let { readWordArt(it) }
+        return DocDrawing(index, layout, if (wordArt == null) part else null, wordArt)
+    }
+
+    private fun readWordArt(wsp: Element): com.docufusion.core.office.WordArtInfo? {
+        val content = wsp.descendants(Ns.W, "txbxContent").firstOrNull() ?: return null
+        val text = content.childrenW("p").joinToString("\n") { text(it) }.trimEnd()
+        if (text.isBlank()) return null
+        val rPr = content.descendantsW("r").firstOrNull()?.childW("rPr")
+        val size = rPr?.childW("sz")?.wAttr("val")?.toFloatOrNull()?.div(2f) ?: 36f
+        fun colorsIn(e: Element?): List<String> = e?.descendants(Ns.W14, "srgbClr")?.map { it.getAttributeNS(Ns.W14, "val") }.orEmpty()
+        val fillEl = rPr?.childElements()?.firstOrNull { it.namespaceURI == Ns.W14 && it.localName == "textFill" }
+        val fills = colorsIn(fillEl).ifEmpty { listOfNotNull(rPr?.childW("color")?.wAttr("val")) }
+        val outlineEl = rPr?.childElements()?.firstOrNull { it.namespaceURI == Ns.W14 && it.localName == "textOutline" }
+        val outline = if (outlineEl?.childElements()?.any { it.localName == "noFill" } == true) null else colorsIn(outlineEl).firstOrNull()
+        val shadow = rPr?.childElements()?.any { it.namespaceURI == Ns.W14 && it.localName == "shadow" } == true
+        val f1 = fills.firstOrNull(); val f2 = fills.getOrNull(1)
+        val style = com.docufusion.core.office.WordArtStyle.entries.firstOrNull {
+            it.fill.equals(f1, true) && (it.fill2 ?: "").equals(f2 ?: "", true) && (it.outline ?: "").equals(outline ?: "", true)
+        }
+        return com.docufusion.core.office.WordArtInfo(text, size, style, f1, f2, outline, shadow)
+    }
+
+    /** Cambia tamaño, ajuste del texto y posición del objeto número [index] del párrafo. */
+    fun setDrawingLayout(p: Element, index: Int, layout: DrawingLayout) {
+        val old = drawingElements(p).getOrNull(index) ?: return
+        val doc = old.ownerDocument
+        fun wp(local: String) = doc.createElementNS(Ns.WP, "wp:$local")
+        val cx = layout.widthEmu.coerceAtLeast(Emu1); val cy = layout.heightEmu.coerceAtLeast(Emu1)
+        val docPr = old.wpChild("docPr")
+        val frame = old.wpChild("cNvGraphicFramePr")
+        val graphic = old.childElements().firstOrNull { it.namespaceURI == Ns.A && it.localName == "graphic" } ?: return
+        val el: Element
+        if (layout.wrap == WrapMode.INLINE) {
+            el = wp("inline")
+            for (a in listOf("distT", "distB", "distL", "distR")) el.setAttribute(a, "0")
+            el.appendChild(wp("extent").also { it.setAttribute("cx", "$cx"); it.setAttribute("cy", "$cy") })
+            el.appendChild(effectExtent(doc))
+            // En línea, la posición la da la alineación del párrafo (si el párrafo es solo el objeto).
+            if (text(p).all { it == '\uFFFC' || it.isWhitespace() }) {
+                val jc = p.wNew("jc"); jc.setW("val", when (layout.hAlign) { HAlign.CENTER -> "center"; HAlign.RIGHT -> "right"; else -> "left" })
+                setOrdered(ensurePPr(p), jc, SchemaOrder.PPR)
+            }
+        } else {
+            el = wp("anchor")
+            el.setAttribute("distT", "0"); el.setAttribute("distB", "0")
+            el.setAttribute("distL", "114300"); el.setAttribute("distR", "114300")
+            el.setAttribute("simplePos", "0")
+            el.setAttribute("relativeHeight", nextRelativeHeight().toString())
+            el.setAttribute("behindDoc", if (layout.wrap == WrapMode.BEHIND) "1" else "0")
+            el.setAttribute("locked", "0"); el.setAttribute("layoutInCell", "1"); el.setAttribute("allowOverlap", "1")
+            el.appendChild(wp("simplePos").also { it.setAttribute("x", "0"); it.setAttribute("y", "0") })
+            val ph = wp("positionH"); ph.setAttribute("relativeFrom", "margin")
+            if (layout.hAlign == HAlign.CUSTOM) ph.appendChild(wp("posOffset").also { it.textContent = layout.xEmu.toString() })
+            else ph.appendChild(wp("align").also { it.textContent = when (layout.hAlign) { HAlign.CENTER -> "center"; HAlign.RIGHT -> "right"; else -> "left" } })
+            el.appendChild(ph)
+            val pv = wp("positionV"); pv.setAttribute("relativeFrom", "paragraph")
+            pv.appendChild(wp("posOffset").also { it.textContent = layout.yEmu.toString() })
+            el.appendChild(pv)
+            el.appendChild(wp("extent").also { it.setAttribute("cx", "$cx"); it.setAttribute("cy", "$cy") })
+            el.appendChild(effectExtent(doc))
+            el.appendChild(when (layout.wrap) {
+                WrapMode.SQUARE -> wp("wrapSquare").also { it.setAttribute("wrapText", "bothSides") }
+                WrapMode.TOP_BOTTOM -> wp("wrapTopAndBottom")
+                else -> wp("wrapNone")
+            })
+        }
+        docPr?.let { el.appendChild(it) } ?: el.appendChild(wp("docPr").also { it.setAttribute("id", nextDocPrId().toString()); it.setAttribute("name", "Objeto") })
+        frame?.let { el.appendChild(it) } ?: el.appendChild(wp("cNvGraphicFramePr"))
+        el.appendChild(graphic)
+        // El tamaño también va en la forma o imagen de dentro
+        for (xfrm in graphic.descendants(Ns.A, "xfrm")) {
+            xfrm.childElements().firstOrNull { it.localName == "ext" }?.let { it.setAttribute("cx", "$cx"); it.setAttribute("cy", "$cy") }
+            break
+        }
+        old.parentNode.replaceChild(el, old)
+    }
+
+    private val Emu1 = 12700L
+
+    private fun effectExtent(doc: org.w3c.dom.Document) = doc.createElementNS(Ns.WP, "wp:effectExtent").also { e ->
+        for (a in listOf("l", "t", "r", "b")) e.setAttribute(a, "0")
+    }
+
+    private fun nextRelativeHeight(): Long =
+        (doc.documentElement.descendants(Ns.WP, "anchor").mapNotNull { it.getAttribute("relativeHeight").toLongOrNull() }.maxOrNull() ?: 251658240L) + 1024L
+
+    /** Quita el objeto (imagen o WordArt) número [index] del párrafo. */
+    fun deleteDrawing(p: Element, index: Int) {
+        val d = drawingElements(p).getOrNull(index) ?: return
+        val run = generateSequence(d as org.w3c.dom.Node) { it.parentNode }.firstOrNull { (it as? Element)?.isW("r") == true } as? Element
+        (run ?: d).let { it.parentNode?.removeChild(it) }
+    }
+
+    /** Declara un espacio de nombres en la raíz (y lo marca como ignorable si hace falta). */
+    private fun ensureRootNamespace(prefix: String, uri: String, ignorable: Boolean) {
+        val root = doc.documentElement
+        if (root.getAttribute("xmlns:$prefix").isEmpty()) root.setAttributeNS(Ns.XMLNS, "xmlns:$prefix", uri)
+        if (ignorable) {
+            if (root.getAttribute("xmlns:mc").isEmpty()) root.setAttributeNS(Ns.XMLNS, "xmlns:mc", Ns.MC)
+            val ign = root.getAttributeNS(Ns.MC, "Ignorable").split(' ').filter { it.isNotBlank() }.toMutableList()
+            if (prefix !in ign) { ign += prefix; root.setAttributeNS(Ns.MC, "mc:Ignorable", ign.joinToString(" ")) }
+        }
+    }
+
+    /** Tamaño aproximado del cuadro de un WordArt para su texto. */
+    private fun wordArtBox(text: String, sizePt: Float): Pair<Long, Long> {
+        val lines = text.split('\n')
+        val longest = lines.maxOf { it.length }.coerceAtLeast(1)
+        val w = (longest * sizePt * 0.78f + 14f) * 12700f
+        val h = (lines.size * sizePt * 1.3f + 8f) * 12700f
+        return w.toLong().coerceAtMost(textWidthEmu) to h.toLong()
+    }
+
+    private fun wordArtRunPr(style: com.docufusion.core.office.WordArtStyle, sizePt: Float): String {
+        val half = (sizePt * 2).roundToInt()
+        val sb = StringBuilder("<w:rPr>")
+        sb.append("""<w:rFonts w:ascii="${com.docufusion.core.office.WordArtStyle.FONT}" w:hAnsi="${com.docufusion.core.office.WordArtStyle.FONT}" w:cs="${com.docufusion.core.office.WordArtStyle.FONT}"/>""")
+        sb.append("<w:b/><w:bCs/>")
+        // Color de reserva para programas sin efectos de Word 2010 (p. ej. LibreOffice): si el relleno es
+        // blanco y solo se ve por el contorno, se usa el color del contorno para que el texto no desaparezca.
+        val fallback = if (style.fill.equals("FFFFFF", true) && style.outline != null) style.outline else style.fill
+        sb.append("""<w:color w:val="$fallback"/><w:sz w:val="$half"/><w:szCs w:val="$half"/>""")
+        if (style.shadow) sb.append("""<w14:shadow w14:blurRad="38100" w14:dist="25400" w14:dir="2700000" w14:sx="100000" w14:sy="100000" w14:kx="0" w14:ky="0" w14:algn="tl"><w14:srgbClr w14:val="000000"><w14:alpha w14:val="60000"/></w14:srgbClr></w14:shadow>""")
+        if (style.outline != null) sb.append("""<w14:textOutline w14:w="${(style.outlineWidthPt * 12700).roundToInt()}" w14:cap="flat" w14:cmpd="sng" w14:algn="ctr"><w14:solidFill><w14:srgbClr w14:val="${style.outline}"/></w14:solidFill><w14:prstDash w14:val="solid"/><w14:round/></w14:textOutline>""")
+        if (style.fill2 != null) sb.append("""<w14:textFill><w14:gradFill><w14:gsLst><w14:gs w14:pos="0"><w14:srgbClr w14:val="${style.fill}"/></w14:gs><w14:gs w14:pos="100000"><w14:srgbClr w14:val="${style.fill2}"/></w14:gs></w14:gsLst><w14:lin w14:ang="5400000" w14:scaled="0"/></w14:gradFill></w14:textFill>""")
+        else sb.append("""<w14:textFill><w14:solidFill><w14:srgbClr w14:val="${style.fill}"/></w14:solidFill></w14:textFill>""")
+        sb.append("</w:rPr>")
+        return sb.toString()
+    }
+
+    private fun escapeXml(t: String) = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+    private fun wordArtContent(text: String, style: com.docufusion.core.office.WordArtStyle, sizePt: Float): String =
+        text.split('\n').joinToString("") { line ->
+            """<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r>${wordArtRunPr(style, sizePt)}<w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r></w:p>"""
+        }
+
+    /** Inserta un WordArt (cuadro de texto con letras decoradas) en un párrafo nuevo tras [ref]. */
+    fun insertWordArtAfter(ref: Element, text: String, style: com.docufusion.core.office.WordArtStyle, sizePt: Float = 40f): Element {
+        ensureRootNamespace("w14", Ns.W14, ignorable = true)
+        ensureRootNamespace("wps", Ns.WPS, ignorable = false)
+        ensureRootNamespace("wp", Ns.WP, ignorable = false)
+        val (cx, cy) = wordArtBox(text, sizePt)
+        val id = nextDocPrId()
+        val xml = """<w:p xmlns:w="${Ns.W}" xmlns:wp="${Ns.WP}" xmlns:a="${Ns.A}" xmlns:wps="${Ns.WPS}" xmlns:w14="${Ns.W14}" xmlns:r="${Ns.R}">""" +
+            """<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$cx" cy="$cy"/><wp:effectExtent l="0" t="0" r="0" b="0"/>""" +
+            """<wp:docPr id="$id" name="WordArt $id"/><wp:cNvGraphicFramePr/>""" +
+            """<a:graphic><a:graphicData uri="${Ns.WPS}"><wps:wsp><wps:cNvSpPr txBox="1"/>""" +
+            """<wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr>""" +
+            """<wps:txbx><w:txbxContent>${wordArtContent(text, style, sizePt)}</w:txbxContent></wps:txbx>""" +
+            """<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="91440" tIns="45720" rIns="91440" bIns="45720" anchor="t" anchorCtr="0"><a:spAutoFit/></wps:bodyPr>""" +
+            """</wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"""
+        val p = doc.importNode(Xml.parse(xml.toByteArray()).documentElement, true) as Element
+        (ref.parentNode as Element).insertAfter(p, ref)
+        // Por defecto, centrado y con el texto arriba y abajo (no tapa nada)
+        setDrawingLayout(p, 0, DrawingLayout(cx, cy, WrapMode.TOP_BOTTOM, HAlign.CENTER))
+        return p
+    }
+
+    /** Cambia el texto, el estilo o el tamaño de letra de un WordArt (el cuadro se ajusta al texto). */
+    fun setWordArt(p: Element, index: Int, text: String, style: com.docufusion.core.office.WordArtStyle, sizePt: Float) {
+        val d = drawingElements(p).getOrNull(index) ?: return
+        val content = d.descendants(Ns.W, "txbxContent").firstOrNull() ?: return
+        ensureRootNamespace("w14", Ns.W14, ignorable = true)
+        while (content.firstChild != null) content.removeChild(content.firstChild)
+        val wrapper = Xml.parse(("""<w:txbxContent xmlns:w="${Ns.W}" xmlns:w14="${Ns.W14}">""" + wordArtContent(text, style, sizePt) + "</w:txbxContent>").toByteArray()).documentElement
+        for (c in wrapper.childElements()) content.appendChild(doc.importNode(c, true))
+        val old = readDrawing(p, index, d).layout
+        val (cx, cy) = wordArtBox(text, sizePt)
+        setDrawingLayout(p, index, old.copy(widthEmu = cx, heightEmu = cy))
+    }
+
     /** Índice del bloque (en [blocks]) que contiene el elemento. */
     fun topLevelBlockOf(e: Element): Element? {
         var n: org.w3c.dom.Node? = e

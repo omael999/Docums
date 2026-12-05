@@ -4,6 +4,7 @@ package com.docufusion.app.ui.editor
 import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.LastPage
@@ -169,10 +170,9 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                     }
                 },
                 title = {
-                    Column {
-                        Text(vm.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        Text(if (vm.dirty) "Cambios sin guardar" else "Guardado", style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.8f))
+                    com.docufusion.app.ui.common.RenamableTitle(vm.title, if (vm.dirty) "Cambios sin guardar" else "Guardado") { newBase ->
+                        val base = if (vm.title.contains('.')) vm.title else vm.title + ".docx"
+                        app.rename(screen.file, base, vm.sourceUri, newBase) { n, u -> vm.renamed(n, u) }
                     }
                 },
                 actions = {
@@ -230,6 +230,23 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
         }
         BusyOverlay(vm.busy)
         ErrorDialog(vm.error) { vm.error = null; if (vm.doc == null) app.back() }
+        // Imagen o WordArt tocado: tamaño, ajuste y posición
+        vm.selectedDrawing?.let { (p, i) ->
+            val dr = remember(vm.version, p, i) { vm.drawingsIn(p).getOrNull(i) }
+            var editArt by remember(p, i) { mutableStateOf(false) }
+            if (dr == null) LaunchedEffect(Unit) { vm.selectedDrawing = null }
+            else if (editArt && dr.wordArt != null) {
+                val art = dr.wordArt!!
+                com.docufusion.app.ui.common.WordArtDialog(art.text, art.style ?: com.docufusion.core.office.WordArtStyle.AZUL, art.sizePt,
+                    editing = true, onDismiss = { editArt = false }) { t, st, sz -> editArt = false; vm.setWordArt(p, i, t, st, sz) }
+            } else DrawingLayoutDialog(
+                dr.layout, dr.isWordArt, vm.textWidthEmu,
+                onDismiss = { vm.selectedDrawing = null },
+                onApply = { vm.setDrawingLayout(p, i, it); vm.selectedDrawing = null },
+                onDelete = { vm.selectedDrawing = null; vm.deleteDrawing(p, i) },
+                onEditWordArt = if (dr.isWordArt) ({ editArt = true }) else null,
+            )
+        }
     }
 
     if (showFind) FindReplaceDialog(vm) { showFind = false }
@@ -304,6 +321,10 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: 
     var tableDialog by remember { mutableStateOf(false) }
     var linkDialog by remember { mutableStateOf(false) }
     var marginsDialog by remember { mutableStateOf(false) }
+    var wordArtDialog by remember { mutableStateOf(false) }
+    if (wordArtDialog) com.docufusion.app.ui.common.WordArtDialog(onDismiss = { wordArtDialog = false }) { t, st, sz ->
+        wordArtDialog = false; vm.insertWordArt(t, st, sz)
+    }
 
     Surface(shadowElevation = 8.dp, color = ac.card, modifier = Modifier.imePadding()) {
         Column {
@@ -314,6 +335,7 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: 
                     RibbonAction(Icons.Filled.Notes, "Párrafo") { vm.insertParagraph() }
                     RibbonAction(Icons.Filled.TableChart, "Tabla") { tableDialog = true }
                     RibbonAction(Icons.Filled.Image, "Imagen") { onPickImage() }
+                    RibbonAction(Icons.Filled.TextFields, "WordArt") { wordArtDialog = true }
                     RibbonAction(Icons.Filled.Link, "Enlace") { linkDialog = true }
                     RibbonAction(Icons.Filled.Today, "Fecha") { vm.insertDate() }
                     RibbonAction(Icons.Filled.LastPage, "Salto de página") { vm.insertPageBreak() }

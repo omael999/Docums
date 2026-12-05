@@ -1,6 +1,7 @@
 package com.docufusion.core.docx
 
 import com.docufusion.core.office.NewSlideLayout
+import com.docufusion.core.office.Frac
 import com.docufusion.core.office.NumberFormatKind
 import com.docufusion.core.office.PptxDeck
 import com.docufusion.core.office.SlideItem
@@ -69,6 +70,23 @@ class OfficeOutputsTest {
             File(out, "word_nuevo.docx").outputStream().use { d.save(it) }
         }
         record("word_nuevo.docx")
+        // Imágenes con tamaño, ajuste y posición, y WordArt
+        DocxDocument.open(res("A.docx")).use { d ->
+            val first = d.blocks().first().el
+            val wa = d.insertWordArtAfter(first, "WordArt de prueba", com.docufusion.core.office.WordArtStyle.AZUL, 40f)
+            var prev = wa
+            for ((i, mode) in DocxDocument.WrapMode.entries.withIndex()) {
+                val img = d.insertImageAfter(prev, png(), "png", 120, 60)
+                val h = DocxDocument.HAlign.entries[i % DocxDocument.HAlign.entries.size]
+                d.setDrawingLayout(img, 0, DocxDocument.DrawingLayout(360000L * (2 + i), 180000L * (2 + i), mode, h, 360000L * i, 90000L * i))
+                prev = img
+            }
+            val wa2 = d.insertWordArtAfter(prev, "Otro\nWordArt", com.docufusion.core.office.WordArtStyle.CONTORNO, 28f)
+            d.setWordArt(wa2, 0, "WordArt cambiado", com.docufusion.core.office.WordArtStyle.DORADO, 36f)
+            d.setDrawingLayout(wa2, 0, d.drawingsIn(wa2).first().layout.copy(wrap = DocxDocument.WrapMode.FRONT, hAlign = DocxDocument.HAlign.CUSTOM, xEmu = 720000))
+            File(out, "word_imagenes_wordart.docx").outputStream().use { d.save(it) }
+        }
+        record("word_imagenes_wordart.docx", a)
 
         // Excel
         XlsxBook.open(res("F.xlsx")).use { bk ->
@@ -102,6 +120,17 @@ class OfficeOutputsTest {
             File(out, "powerpoint_editado.pptx").outputStream().use { d.save(it) }
         }
         record("powerpoint_editado.pptx", p)
+        PptxDeck.open(res("P.pptx")).use { d ->
+            val pid = d.addPicture(0, png(), "png", 120, 60)
+            d.setFrame(0, pid, Frac(0.05f, 0.6f, 0.25f, 0.3f))
+            for ((i, st) in com.docufusion.core.office.WordArtStyle.entries.withIndex()) d.addWordArt(i % d.slideCount, "WordArt ${st.label}", st, 40f)
+            val w = d.addWordArt(1, "Antes", com.docufusion.core.office.WordArtStyle.ROJO)
+            d.setWordArt(1, w, "Después\ndos líneas", com.docufusion.core.office.WordArtStyle.VERDE, 48f)
+            val t = d.readSlide(0).items.filterIsInstance<SlideItem.Text>().first()
+            d.setFrame(0, t.shapeId!!, Frac(0.1f, 0.05f, 0.8f, 0.2f))
+            File(out, "powerpoint_imagenes_wordart.pptx").outputStream().use { d.save(it) }
+        }
+        record("powerpoint_imagenes_wordart.pptx", p)
 
         File(out, "pares.txt").writeText(pairs.toString())
     }

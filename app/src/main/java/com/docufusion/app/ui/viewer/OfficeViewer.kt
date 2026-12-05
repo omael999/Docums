@@ -39,6 +39,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.FormatColorText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -166,6 +169,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
+import com.docufusion.app.ui.common.CmField
+import com.docufusion.app.ui.common.KeepRatio
+import com.docufusion.app.ui.common.RenamableTitle
+import com.docufusion.app.ui.common.WordArtDialog
+import com.docufusion.app.ui.common.WordArtText
+import com.docufusion.app.ui.common.formatCm
+import com.docufusion.app.ui.common.parseCm
+import com.docufusion.core.office.Emu
+import com.docufusion.core.office.Frac
+import com.docufusion.core.office.WordArtStyle
 
 class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     var deck by mutableStateOf<PptxDeck?>(null); private set
@@ -179,6 +192,9 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf(false); private set
     private var loaded: String? = null
     private var title = "documento"
+    /** Nombre visible (cambia al renombrar con doble toque en el título). */
+    var displayName by mutableStateOf(""); private set
+    fun renamed(name: String, newUri: Uri?) { displayName = name; title = name; uri = newUri }
     private var type = DocType.PPTX
     var uri: Uri? = null; private set
     private val lock = Mutex()   // los lectores no son seguros entre hilos
@@ -191,7 +207,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun load(file: File, type: DocType, name: String, uri: Uri?) {
         if (loaded == file.absolutePath) return
         loaded = file.absolutePath
-        this.title = name; this.type = type; this.uri = uri
+        this.title = name; this.type = type; this.uri = uri; displayName = name
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -289,6 +305,27 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { onCreated(id) }
     }
     fun setBackground(slide: Int, hex: String?) = edit { deck?.setBackground(slide, hex); slides.evictAll() }
+    fun setFrame(slide: Int, shapeId: String, f: Frac) = edit { deck?.setFrame(slide, shapeId, f); slides.evictAll() }
+    fun deleteShape(slide: Int, shapeId: String) = edit { deck?.deleteShape(slide, shapeId); slides.evictAll() }
+    fun addWordArt(slide: Int, text: String, style: WordArtStyle, size: Float) = edit {
+        deck?.addWordArt(slide, text, style, size); slides.evictAll()
+        message = "Mantén pulsado el WordArt para cambiar su tamaño y posición"
+    }
+    fun setWordArt(slide: Int, shapeId: String, text: String, style: WordArtStyle, size: Float) =
+        edit { deck?.setWordArt(slide, shapeId, text, style, size); slides.evictAll() }
+    fun addPicture(slide: Int, image: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            busy = true
+            try {
+                val data = withContext(Dispatchers.IO) { com.docufusion.app.io.ImageInput.read(ctx, image) }
+                edit { deck?.addPicture(slide, data.bytes, data.ext, data.w, data.h); slides.evictAll() }
+                message = "Mantén pulsada la imagen para cambiar su tamaño y posición"
+            } catch (e: Exception) {
+                message = "No se pudo insertar la imagen: ${e.message}"
+            } finally { busy = false }
+        }
+    }
     fun duplicateSlide(i: Int) = edit { deck?.duplicateSlide(i); slides.evictAll() }
     fun deleteSlide(i: Int) = edit { deck?.deleteSlide(i); slides.evictAll() }
     fun moveSlide(i: Int, d: Int) = edit { deck?.moveSlide(i, d); slides.evictAll() }
@@ -366,10 +403,10 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
                 navigationIconContentColor = Color.White, actionIconContentColor = Color.White),
             navigationIcon = { IconButton(onClick = { if (vm.dirty) confirmExit = true else app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
             title = {
-                Column {
-                    Text(screen.name + if (vm.dirty) " •" else "", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                    Text(deck?.let { "${it.slideCount} diapositivas" } ?: vm.book?.let { "${it.sheets.size} hojas" } ?: "Cargando…",
-                        style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+                val shown = vm.displayName.ifEmpty { screen.name }
+                RenamableTitle(shown + if (vm.dirty) " •" else "",
+                    deck?.let { "${it.slideCount} diapositivas" } ?: vm.book?.let { "${it.sheets.size} hojas" } ?: "Cargando…") { newBase ->
+                    app.rename(screen.file, shown, vm.uri, newBase) { n, u -> vm.renamed(n, u) }
                 }
             },
             actions = {
@@ -409,6 +446,7 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
             val slide by produceState<Slide?>(null, i, vm.version) { value = vm.slide(i) }
             var menu by remember { mutableStateOf(false) }
             var editing by remember { mutableStateOf<SlideItem.Text?>(null) }
+            var framing by remember { mutableStateOf<SlideItem?>(null) }
             val selected = vm.currentSlide == i
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -433,11 +471,23 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                 Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect)
                     .border(if (selected) 3.dp else 1.dp, if (selected) DocType.PPTX.tone() else AppTheme.colors.line)
                     .pointerInput(i) { detectTapGestures { vm.currentSlide = i } }) {
-                    slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> editing = t }) } ?: Box(Modifier.fillMaxSize().background(Color.White))
+                    slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> vm.currentSlide = i; editing = t },
+                        onSelect = { item -> vm.currentSlide = i; framing = item }) } ?: Box(Modifier.fillMaxSize().background(Color.White))
                 }
                 editing?.let { t ->
-                    TextEditDialog("Editar texto", t.plainText, multiLine = true,
+                    val art = t.wordArt
+                    if (art != null) WordArtDialog(art.text, art.style ?: WordArtStyle.AZUL, art.sizePt, editing = true,
+                        onDismiss = { editing = null }) { txt, st, sz -> editing = null; t.shapeId?.let { vm.setWordArt(i, it, txt, st, sz) } }
+                    else TextEditDialog("Editar texto", t.plainText, multiLine = true,
                         onDismiss = { editing = null }) { newText -> editing = null; t.shapeId?.let { vm.setText(i, it, newText) } }
+                }
+                framing?.let { item ->
+                    val id = (item as? SlideItem.Text)?.shapeId ?: (item as? SlideItem.Picture)?.shapeId
+                    if (id == null) framing = null
+                    else FrameDialog(item.frame, deck.widthEmu, deck.heightEmu, isPicture = item is SlideItem.Picture,
+                        onDismiss = { framing = null },
+                        onApply = { f -> framing = null; vm.setFrame(i, id, f) },
+                        onDelete = { framing = null; vm.deleteShape(i, id) })
                 }
                 slide?.notes?.takeIf { it.isNotBlank() }?.let {
                     Text("Notas: $it", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
@@ -500,7 +550,8 @@ private fun hex(h: String?): Color? = h?.takeIf { it.length == 6 }?.toLongOrNull
 
 /** Dibuja una diapositiva escalando posiciones y tamaños de letra al ancho disponible. */
 @Composable
-private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null) {
+private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null,
+                        onSelect: ((SlideItem) -> Unit)? = null) {
     BoxWithConstraints(Modifier.fillMaxSize().background(hex(slide.backgroundHex) ?: Color.White)) {
         val density = LocalDensity.current
         val wPx = constraints.maxWidth.toFloat()
@@ -515,14 +566,22 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
             when (item) {
                 is SlideItem.Picture -> {
                     val bmp by produceState<Bitmap?>(null, item.part) { value = vm.bitmap(item.part) }
-                    bmp?.let { Image(it.asImageBitmap(), null, mod, contentScale = ContentScale.FillBounds) }
+                    val pm = if (onSelect != null && item.shapeId != null)
+                        mod.pointerInput(item.shapeId) { detectTapGestures(onTap = { onSelect(item) }, onLongPress = { onSelect(item) }) } else mod
+                    bmp?.let { Image(it.asImageBitmap(), null, pm, contentScale = ContentScale.FillBounds) }
                 }
                 is SlideItem.Text -> {
                     var m = mod
-                    if (onEditText != null && item.shapeId != null) m = m.clickable { onEditText(item) }
+                    if (onEditText != null && item.shapeId != null) m = m.pointerInput(item.shapeId, item.plainText) {
+                        detectTapGestures(onTap = { onEditText(item) }, onLongPress = { onSelect?.invoke(item) })
+                    }
                     hex(item.fillHex)?.let { m = m.background(it) }
                     hex(item.lineHex)?.let { m = m.border(1.dp, it) }
-                    if (item.hint != null) {
+                    val art = item.wordArt
+                    if (art != null) {
+                        WordArtText(art.text, ptToSp(art.sizePt), art.fillHex, art.fill2Hex, art.outlineHex,
+                            art.style?.outlineWidthPt ?: 0.75f, art.shadow, m)
+                    } else if (item.hint != null) {
                         if (onEditText != null) Box(m.border(1.dp, Color(0x55808080)), contentAlignment = Alignment.Center) {
                             Text(item.hint, color = Color(0xFF8A8A8A), fontSize = ptToSp(18f))
                         }
@@ -780,7 +839,10 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     var bgMenu by remember { mutableStateOf(false) }
     var transitions by remember { mutableStateOf(false) }
     var editNewBox by remember { mutableStateOf<String?>(null) }
+    var wordArt by remember { mutableStateOf(false) }
     val cur = vm.currentSlide.coerceIn(0, (deck.slideCount - 1).coerceAtLeast(0))
+    val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.addPicture(cur, u) }
     Surface(color = AppTheme.colors.card, shadowElevation = 8.dp) {
         Column {
             HorizontalDivider(color = AppTheme.colors.line)
@@ -794,6 +856,10 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                     }
                 }
                 RibbonButton(Icons.Filled.TextFields, "Cuadro de texto", tone) { vm.addTextBox(cur) { editNewBox = it } }
+                RibbonButton(Icons.Filled.Image, "Imagen", tone) {
+                    pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                RibbonButton(Icons.Filled.FormatColorText, "WordArt", tone) { wordArt = true }
                 RibbonButton(Icons.Filled.AutoAwesomeMotion, "Transiciones", tone) { transitions = true }
                 Box {
                     RibbonButton(Icons.Filled.Wallpaper, "Fondo", tone) { bgMenu = true }
@@ -809,6 +875,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
         }
     }
     if (transitions) TransitionDialog(onDismiss = { transitions = false }) { t, all -> transitions = false; vm.setTransition(cur, t, all) }
+    if (wordArt) WordArtDialog(initialSize = 54f, onDismiss = { wordArt = false }) { t, st, sz -> wordArt = false; vm.addWordArt(cur, t, st, sz) }
     editNewBox?.let { id ->
         TextEditDialog("Texto del cuadro", "Texto", multiLine = true, onDismiss = { editNewBox = null }) { txt ->
             editNewBox = null; vm.setText(cur, id, txt)
@@ -872,5 +939,51 @@ private fun TextEditDialog(title: String, initial: String, multiLine: Boolean, h
         },
         confirmButton = { Button(onClick = { onSave(text) }) { Text("Aplicar") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+
+/** Posición y tamaño exactos de un objeto de la diapositiva, en centímetros. */
+@Composable
+private fun FrameDialog(frame: Frac, slideWEmu: Long, slideHEmu: Long, isPicture: Boolean,
+                        onDismiss: () -> Unit, onApply: (Frac) -> Unit, onDelete: () -> Unit) {
+    val wCm = Emu.toCm(slideWEmu); val hCm = Emu.toCm(slideHEmu)
+    val ratio = if (frame.w > 0) (frame.h * hCm) / (frame.w * wCm) else 1.0
+    var x by remember { mutableStateOf(formatCm(frame.x * wCm)) }
+    var y by remember { mutableStateOf(formatCm(frame.y * hCm)) }
+    var w by remember { mutableStateOf(formatCm(frame.w * wCm)) }
+    var h by remember { mutableStateOf(formatCm(frame.h * hCm)) }
+    var keep by remember { mutableStateOf(isPicture) }
+    fun result(): Frac? {
+        val xv = parseCm(x) ?: return null; val yv = parseCm(y) ?: return null
+        val wv = parseCm(w)?.takeIf { it > 0.1 } ?: return null; val hv = parseCm(h)?.takeIf { it > 0.1 } ?: return null
+        return Frac((xv / wCm).toFloat(), (yv / hCm).toFloat(), (wv / wCm).toFloat(), (hv / hCm).toFloat())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isPicture) "Imagen: tamaño y posición" else "Tamaño y posición") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Diapositiva de ${formatCm(wCm)} × ${formatCm(hCm)} cm. La posición se mide desde la esquina superior izquierda.",
+                    style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CmField("Ancho", w, { v -> w = v; if (keep) parseCm(v)?.let { h = formatCm(it * ratio) } }, Modifier.weight(1f))
+                    CmField("Alto", h, { v -> h = v; if (keep && ratio > 0) parseCm(v)?.let { w = formatCm(it / ratio) } }, Modifier.weight(1f))
+                }
+                KeepRatio(keep) { keep = it }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CmField("Horizontal", x, { x = it }, Modifier.weight(1f))
+                    CmField("Vertical", y, { y = it }, Modifier.weight(1f))
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    androidx.compose.material3.FilterChip(false, onClick = { parseCm(w)?.let { x = formatCm((wCm - it) / 2) } }, label = { Text("Centrar horizontal") })
+                    androidx.compose.material3.FilterChip(false, onClick = { parseCm(h)?.let { y = formatCm((hCm - it) / 2) } }, label = { Text("Centrar vertical") })
+                    androidx.compose.material3.FilterChip(false, onClick = { x = "0"; y = "0"; w = formatCm(wCm); h = formatCm(hCm) }, label = { Text("Toda la diapositiva") })
+                }
+                TextButton(onClick = onDelete, Modifier.padding(top = 6.dp)) { Text("Eliminar", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { Button(onClick = { result()?.let(onApply) }, enabled = result() != null) { Text("Aplicar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
     )
 }

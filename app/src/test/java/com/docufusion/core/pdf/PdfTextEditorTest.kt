@@ -129,4 +129,16 @@ class PdfTextEditorTest {
         assertEquals("misma fuente incrustada", intro.fontName, nueva.fontName)
         File(out, "lineas.txt").writeText(after.joinToString("\n") { "${it.id}: ${it.text} [${it.fontName} ${it.sizePt}]" })
     }
+
+    @Test fun drawsWordArt() {
+        val src = sample()
+        val edited = File(out, "muestra_wordart.pdf")
+        tools.applyEdits(src, null, edited, com.docufusion.core.office.WordArtStyle.entries.mapIndexed { i, st ->
+            PdfEdit.WordArt(0, 0.1f, 0.3f + i * 0.07f, "WordArt ${st.label}", st, 28f)
+        } + PdfEdit.WordArt(0, 0.1f, 0.9f, "Dos\nlíneas", com.docufusion.core.office.WordArtStyle.AZUL, 20f))
+        val t = text(edited)
+        assertTrue(t, t.contains("WordArt Degradado azul"))
+        assertTrue(t, t.contains("WordArt Contorno negro"))
+        assertTrue(t, t.contains("Hola mundo"))
+    }
 }

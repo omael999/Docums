@@ -23,6 +23,7 @@ object Ns {
     const val PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
     const val MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
     const val W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+    const val WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
     const val O = "urn:schemas-microsoft-com:office:office"
     const val XML = "http://www.w3.org/XML/1998/namespace"
     const val XMLNS = "http://www.w3.org/2000/xmlns/"

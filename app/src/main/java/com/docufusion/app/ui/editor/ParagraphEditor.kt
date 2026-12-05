@@ -9,7 +9,12 @@ import com.docufusion.app.ui.theme.highlightFor
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import com.docufusion.core.docx.DocxDocument
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -191,18 +196,38 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
                     },
             )
         }
-        // Imágenes del párrafo (vista previa)
-        val images = remember(version, p) { vm.imagesIn(p) }
-        for (part in images) {
-            val bmp by produceState<android.graphics.Bitmap?>(null, part) { value = vm.bitmap(part) }
-            bmp?.let {
-                Spacer(Modifier.padding(top = 4.dp))
-                Image(
-                    it.asImageBitmap(), contentDescription = "Imagen",
-                    modifier = Modifier.fillMaxWidth().heightIn(max = (320 * zoom).dp)
-                        .border(1.dp, colors.line),
-                    contentScale = ContentScale.Fit,
-                )
+        // Imágenes y WordArt del párrafo, a escala del ancho útil de la página. Al tocarlos: tamaño y posición.
+        val drawings = remember(version, p) { vm.drawingsIn(p) }
+        if (drawings.isNotEmpty()) androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val full = maxWidth
+            val emuToDp = full.value / vm.textWidthEmu.toFloat()
+            Column(Modifier.fillMaxWidth()) {
+                for (dr in drawings) {
+                    val l = dr.layout
+                    val w = (l.widthEmu * emuToDp).coerceIn(24f, full.value)
+                    val h = if (l.widthEmu > 0) w * l.heightEmu / l.widthEmu else w * 0.6f
+                    val x = when (l.hAlign) {
+                        DocxDocument.HAlign.LEFT -> 0f
+                        DocxDocument.HAlign.CENTER -> (full.value - w) / 2f
+                        DocxDocument.HAlign.RIGHT -> full.value - w
+                        DocxDocument.HAlign.CUSTOM -> (l.xEmu * emuToDp).coerceIn(0f, (full.value - w).coerceAtLeast(0f))
+                    }
+                    val y = if (l.wrap == DocxDocument.WrapMode.INLINE) 0f else (l.yEmu * emuToDp).coerceIn(0f, 400f)
+                    val selected = vm.selectedDrawing?.let { it.first === p && it.second == dr.index } == true
+                    Box(Modifier.padding(start = x.dp, top = (4f + y).dp).size(w.dp, h.dp)
+                        .then(if (selected) Modifier.border(2.dp, com.docufusion.app.io.DocType.DOCX.tone()) else Modifier)
+                        .clickable { vm.selectedDrawing = p to dr.index }) {
+                        val art = dr.wordArt
+                        if (art != null) {
+                            com.docufusion.app.ui.common.WordArtText(art.text, (art.sizePt * PT_TO_SP * zoom).sp, art.fillHex, art.fill2Hex,
+                                art.outlineHex, art.style?.outlineWidthPt ?: 0.75f, art.shadow, Modifier.fillMaxSize())
+                        } else if (dr.imagePart != null) {
+                            val bmp by produceState<android.graphics.Bitmap?>(null, dr.imagePart) { value = vm.bitmap(dr.imagePart) }
+                            bmp?.let { Image(it.asImageBitmap(), "Imagen", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+                                ?: Box(Modifier.fillMaxSize().border(1.dp, colors.line))
+                        } else Box(Modifier.fillMaxSize().border(1.dp, colors.line))
+                    }
+                }
             }
         }
     }

@@ -13,6 +13,9 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.FormatColorText
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -115,14 +118,17 @@ enum class SignTool(val label: String, val hint: String) {
     HIGHLIGHT("Resaltar", "Arrastra el dedo sobre lo que quieras resaltar"),
     NOTE("Nota", "Toca donde quieras dejar un comentario"),
     STAMP("Sello", "Toca donde quieras poner el sello"),
+    IMAGE("Imagen", "Toca donde quieras poner una imagen; tócala después para ajustar tamaño y posición"),
+    WORDART("WordArt", "Toca donde quieras poner el WordArt; tócalo después para moverlo"),
 }
 
 class FillSignViewModel(app: Application) : AndroidViewModel(app) {
     private val files = app.fileStore
     val tools = PdfTools(files.tempDir)
     var file: File? = null; private set
-    var name = ""; private set
+    var name by mutableStateOf(""); private set
     var uri: Uri? = null; private set
+    fun renamed(n: String, u: Uri?) { name = n; uri = u }
     var password: String? = null; private set
     var needsPassword by mutableStateOf(false)
     var thumbs by mutableStateOf<PdfThumbnailer?>(null); private set
@@ -159,6 +165,24 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
                 needsPassword = true
             } catch (e: Exception) { error = e.message }
         }
+    }
+
+    /** Inserta una imagen de la galería con su esquina superior izquierda en [pos]. */
+    fun addImage(page: Int, pos: Offset, image: Uri) {
+        viewModelScope.launch {
+            try {
+                val f = withContext(Dispatchers.IO) {
+                    val data = com.docufusion.app.io.ImageInput.read(getApplication(), image)
+                    files.newTempFile("." + data.ext).also { it.writeBytes(data.bytes) }
+                }
+                edits.add(PdfEdit.Image(page, pos.x.coerceIn(0f, 0.65f), pos.y.coerceIn(0f, 0.9f), 0.35f, f))
+            } catch (e: Exception) { error = "No se pudo insertar la imagen: ${e.message}" }
+        }
+    }
+
+    fun replaceEdit(old: PdfEdit, new: PdfEdit) {
+        val i = edits.indexOf(old)
+        if (i >= 0) edits[i] = new
     }
 
     fun loadLines(page: Int) {
@@ -245,6 +269,13 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
     val c = AppTheme.colors
     var pending by remember { mutableStateOf<Pair<Int, Offset>?>(null) }   // página y punto (fracciones) a la espera de texto
     var editing by remember { mutableStateOf<Pair<Int, PdfTextLine>?>(null) }   // línea del PDF que se está cambiando
+    var pendingImage by remember { mutableStateOf<Pair<Int, Offset>?>(null) }
+    var placing by remember { mutableStateOf<PdfEdit?>(null) }                  // imagen o WordArt tocado
+    val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { u ->
+        val p = pendingImage; pendingImage = null
+        if (u != null && p != null) vm.addImage(p.first, p.second, u)
+    }
     var askSignature by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
     BackHandler { if (vm.edits.isNotEmpty() && vm.result == null) confirmExit = true else app.back() }
@@ -258,10 +289,8 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                 navigationIcon = { IconButton(onClick = { if (vm.edits.isNotEmpty() && vm.result == null) confirmExit = true else app.back() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
                 title = {
-                    Column {
-                        Text("Editar PDF", style = MaterialTheme.typography.titleMedium)
-                        Text(vm.name, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    com.docufusion.app.ui.common.RenamableTitle(vm.name, "Editar PDF") { newBase ->
+                        app.rename(vm.file, vm.name, vm.uri, newBase) { n, u -> vm.renamed(n, u) }
                     }
                 },
                 actions = {
@@ -287,7 +316,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                     color = c.muted, style = MaterialTheme.typography.bodyMedium)
             }
             items((0 until vm.pageCount).toList()) { index ->
-                SignPage(vm, thumbs, index,
+                SignPage(vm, thumbs, index, onPlace = { placing = it },
                     onTap = { pos ->
                         when (vm.tool) {
                             SignTool.EDIT -> {
@@ -298,6 +327,11 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                                 vm.edits.add(PdfEdit.Image(index, (pos.x - 0.15f).coerceIn(0f, 0.7f), (pos.y - 0.03f).coerceIn(0f, 0.95f), 0.3f, vm.signature!!))
                             }
                             SignTool.HIGHLIGHT -> {}
+                            SignTool.IMAGE -> {
+                                pendingImage = index to pos
+                                pickImage.launch(androidx.activity.result.PickVisualMediaRequest(
+                                    androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
                             else -> pending = index to pos
                         }
                     })
@@ -310,6 +344,9 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
         when (vm.tool) {
             SignTool.STAMP -> StampDialog(onDismiss = { pending = null }) { label, rgb ->
                 vm.edits.add(PdfEdit.Stamp(page, pos.x, pos.y, label, rgb)); pending = null
+            }
+            SignTool.WORDART -> com.docufusion.app.ui.common.WordArtDialog(initialSize = 32f, onDismiss = { pending = null }) { t, st, sz ->
+                vm.edits.add(PdfEdit.WordArt(page, pos.x.coerceIn(0f, 0.9f), pos.y.coerceIn(0f, 0.95f), t, st, sz)); pending = null
             }
             else -> TextDialog(if (vm.tool == SignTool.NOTE) "Comentario" else "Texto", onDismiss = { pending = null }) { text, size ->
                 if (vm.tool == SignTool.NOTE) vm.edits.add(PdfEdit.Note(page, pos.x, pos.y, text))
@@ -332,6 +369,19 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(vm.saved) {
         vm.saved?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show(); vm.saved = null }
+    }
+    placing?.let { e ->
+        val size by produceState<Pair<Float, Float>?>(null, e.page) { value = vm.thumbs?.pageSizePt(e.page) }
+        val (pw, ph) = size ?: (595f to 842f)
+        var restyle by remember(e) { mutableStateOf(false) }
+        if (restyle && e is PdfEdit.WordArt) com.docufusion.app.ui.common.WordArtDialog(e.text, e.style, e.sizePt, editing = true,
+            onDismiss = { restyle = false }) { t, st, sz ->
+            val n = PdfEdit.WordArt(e.page, e.x, e.y, t, st, sz); vm.replaceEdit(e, n); placing = n; restyle = false
+        } else PdfPlaceDialog(e, pw, ph,
+            onDismiss = { placing = null },
+            onApply = { n -> vm.replaceEdit(e, n); placing = null },
+            onDelete = { vm.edits.remove(e); placing = null },
+            onRestyle = if (e is PdfEdit.WordArt) ({ restyle = true }) else null)
     }
     editing?.let { (page, line) ->
         val current = vm.replacementFor(page, line)?.text ?: line.text
@@ -358,6 +408,8 @@ private fun SignToolbar(vm: FillSignViewModel, onDrawSignature: () -> Unit) {
                     SignTool.TEXT -> Icons.Filled.TextFields; SignTool.SIGN -> Icons.Filled.Draw
                     SignTool.HIGHLIGHT -> Icons.Filled.BorderColor; SignTool.NOTE -> Icons.Filled.StickyNote2
                     SignTool.STAMP -> Icons.Filled.Approval
+                    SignTool.IMAGE -> Icons.Filled.Image
+                    SignTool.WORDART -> Icons.Filled.FormatColorText
                 }
                 Column(
                     Modifier.width(76.dp)
@@ -376,7 +428,7 @@ private fun SignToolbar(vm: FillSignViewModel, onDrawSignature: () -> Unit) {
 }
 
 @Composable
-private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int, onTap: (Offset) -> Unit) {
+private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int, onPlace: (PdfEdit) -> Unit, onTap: (Offset) -> Unit) {
     val bmp by produceState<Bitmap?>(null, thumbs, index) { value = thumbs?.renderLarge(index, 1200) }
     val sizePt by produceState<Pair<Float, Float>?>(null, thumbs, index) { value = thumbs?.pageSizePt(index) }
     val aspect = bmp?.let { it.width.toFloat() / it.height } ?: sizePt?.let { it.first / it.second } ?: 0.707f
@@ -444,10 +496,21 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                     is PdfEdit.Text -> Text(e.text, Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) },
                         color = Color(0xFF1A1A1A), fontSize = with(density) { (e.sizePt * ptToPx).toSp() },
                         lineHeight = with(density) { (e.sizePt * ptToPx * 1.25f).toSp() })
-                    is PdfEdit.Image -> signatureBmp?.let { s ->
-                        Image(s.asImageBitmap(), "Firma", Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }
-                            .width(with(density) { (e.w * wPx).toDp() }))
+                    is PdfEdit.Image -> {
+                        val img by produceState(if (e.file == vm.signature) signatureBmp else null, e.file, signatureBmp) {
+                            value = if (e.file == vm.signature) signatureBmp
+                            else withContext(Dispatchers.IO) { runCatching { decodePreview(e.file) }.getOrNull() }
+                        }
+                        img?.let { s ->
+                            val wDp = with(density) { (e.w * wPx).toDp() }
+                            val hDp = with(density) { (e.h?.let { it * hPx } ?: (e.w * wPx * s.height / s.width)).toDp() }
+                            Image(s.asImageBitmap(), if (e.file == vm.signature) "Firma" else "Imagen",
+                                Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }.size(wDp, hDp)
+                                    .clickable { onPlace(e) }, contentScale = androidx.compose.ui.layout.ContentScale.FillBounds)
+                        }
                     }
+                    is PdfEdit.WordArt -> com.docufusion.app.ui.common.WordArtText(e.text, with(density) { (e.sizePt * ptToPx).toSp() }, e.style,
+                        Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }.clickable { onPlace(e) })
                     is PdfEdit.Note -> Box(Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }
                         .size(with(density) { (24 * ptToPx).toDp() }).background(Color(0xFFFFD84D), RoundedCornerShape(4.dp)),
                         contentAlignment = Alignment.Center) { Icon(Icons.Filled.StickyNote2, e.text, tint = Color(0xFF6B4E00)) }
@@ -582,4 +645,75 @@ private fun SignaturePad(onDismiss: () -> Unit, onDone: (List<List<Offset>>, Int
             }
         }
     }
+}
+
+
+/** Miniatura de una imagen insertada (reducida para no gastar memoria). */
+private fun decodePreview(f: File): Bitmap? {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(f.absolutePath, o)
+    var s = 1
+    while (maxOf(o.outWidth, o.outHeight) / s > 1000) s *= 2
+    return BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
+}
+
+/** Posición y tamaño exactos (en cm) de una imagen o WordArt añadido al PDF. */
+@Composable
+private fun PdfPlaceDialog(e: PdfEdit, pageWPt: Float, pageHPt: Float, onDismiss: () -> Unit, onApply: (PdfEdit) -> Unit,
+                           onDelete: () -> Unit, onRestyle: (() -> Unit)?) {
+    val cmPerPt = 2.54 / 72.0
+    val wCm = pageWPt * cmPerPt; val hCm = pageHPt * cmPerPt
+    val img = e as? PdfEdit.Image
+    val art = e as? PdfEdit.WordArt
+    val ex = img?.x ?: art?.x ?: 0f; val ey = img?.y ?: art?.y ?: 0f
+    val ratio = img?.let { i -> i.h?.let { (it * hCm) / (i.w * wCm) } } ?: img?.file?.let { f ->
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(f.absolutePath, o)
+        if (o.outWidth > 0) o.outHeight.toDouble() / o.outWidth else 1.0
+    } ?: 1.0
+    var x by remember { mutableStateOf(com.docufusion.app.ui.common.formatCm(ex * wCm)) }
+    var y by remember { mutableStateOf(com.docufusion.app.ui.common.formatCm(ey * hCm)) }
+    var w by remember { mutableStateOf(img?.let { com.docufusion.app.ui.common.formatCm(it.w * wCm) } ?: "") }
+    var h by remember { mutableStateOf(img?.let { com.docufusion.app.ui.common.formatCm((it.h?.let { v -> v * hCm }) ?: (it.w * wCm * ratio)) } ?: "") }
+    var keep by remember { mutableStateOf(true) }
+    val parse: (String) -> Double? = { com.docufusion.app.ui.common.parseCm(it) }
+    fun result(): PdfEdit? {
+        val xv = parse(x) ?: return null; val yv = parse(y) ?: return null
+        val fx = (xv / wCm).toFloat().coerceIn(0f, 0.98f); val fy = (yv / hCm).toFloat().coerceIn(0f, 0.98f)
+        return when {
+            img != null -> {
+                val wv = parse(w)?.takeIf { it > 0.1 } ?: return null; val hv = parse(h)?.takeIf { it > 0.1 } ?: return null
+                PdfEdit.Image(img.page, fx, fy, (wv / wCm).toFloat(), img.file, (hv / hCm).toFloat())
+            }
+            art != null -> PdfEdit.WordArt(art.page, fx, fy, art.text, art.style, art.sizePt)
+            else -> null
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (art != null) "WordArt: posición" else "Imagen: tamaño y posición") },
+        text = {
+            Column {
+                Text("Página de ${com.docufusion.app.ui.common.formatCm(wCm)} × ${com.docufusion.app.ui.common.formatCm(hCm)} cm, medida desde la esquina superior izquierda.",
+                    style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
+                if (img != null) {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        com.docufusion.app.ui.common.CmField("Ancho", w, { v -> w = v; if (keep) parse(v)?.let { h = com.docufusion.app.ui.common.formatCm(it * ratio) } }, Modifier.weight(1f))
+                        com.docufusion.app.ui.common.CmField("Alto", h, { v -> h = v; if (keep && ratio > 0) parse(v)?.let { w = com.docufusion.app.ui.common.formatCm(it / ratio) } }, Modifier.weight(1f))
+                    }
+                    com.docufusion.app.ui.common.KeepRatio(keep) { keep = it }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.docufusion.app.ui.common.CmField("Horizontal", x, { x = it }, Modifier.weight(1f))
+                    com.docufusion.app.ui.common.CmField("Vertical", y, { y = it }, Modifier.weight(1f))
+                }
+                if (img != null) TextButton(onClick = { parse(w)?.let { x = com.docufusion.app.ui.common.formatCm((wCm - it) / 2) } }) { Text("Centrar en la página") }
+                Row {
+                    if (onRestyle != null) TextButton(onClick = onRestyle) { Text("Texto y estilo") }
+                    TextButton(onClick = onDelete) { Text("Eliminar", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { result()?.let(onApply) }, enabled = result() != null) { Text("Aplicar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+    )
 }

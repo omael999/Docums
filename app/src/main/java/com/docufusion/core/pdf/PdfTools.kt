@@ -56,7 +56,11 @@ enum class StampPosition { BOTTOM_CENTER, BOTTOM_RIGHT, TOP_RIGHT, TOP_CENTER, C
  */
 sealed class PdfEdit(val page: Int) {
     class Text(page: Int, val x: Float, val y: Float, val text: String, val sizePt: Float = 12f, val rgb: Int = 0x1A1A1A) : PdfEdit(page)
-    class Image(page: Int, val x: Float, val y: Float, val w: Float, val file: File) : PdfEdit(page)
+    /** Imagen: [w] y [h] en fracciones del ancho y alto de la página ([h] null = mantener la proporción). */
+    class Image(page: Int, val x: Float, val y: Float, val w: Float, val file: File, val h: Float? = null) : PdfEdit(page)
+    /** WordArt: texto decorado con el estilo de la galería, esquina superior izquierda en (x, y). */
+    class WordArt(page: Int, val x: Float, val y: Float, val text: String, val style: com.docufusion.core.office.WordArtStyle,
+                  val sizePt: Float) : PdfEdit(page)
     class Highlight(page: Int, val x: Float, val y: Float, val w: Float, val h: Float, val rgb: Int = 0xFFE34D) : PdfEdit(page)
     class Note(page: Int, val x: Float, val y: Float, val text: String) : PdfEdit(page)
     class Stamp(page: Int, val x: Float, val y: Float, val label: String, val rgb: Int = 0xC62828) : PdfEdit(page)
@@ -306,6 +310,71 @@ class PdfTools(private val tempDir: File) {
 
     // ------------------------------------------------------------------ rellenar, firmar y editar texto
 
+    /** WordArt en PDF: sombra, relleno (liso o degradado) y contorno, en letra gruesa. */
+    private fun drawWordArt(cs: PDPageContentStream, doc: PDDocument, e: PdfEdit.WordArt, w: Float, h: Float, fallback: () -> PDFont) {
+        val st = e.style
+        val bold: PDFont = PDType1Font.HELVETICA_BOLD
+        val lines = e.text.split('\n')
+        val f: PDFont = if (lines.all { l -> runCatching { bold.encode(l); true }.getOrDefault(false) }) bold else fallback()
+        val size = e.sizePt
+        val leading = size * 1.15f
+        val left = e.x * w
+        fun widthOf(l: String) = runCatching { f.getStringWidth(l) / 1000f * size }.getOrDefault(l.length * size * 0.6f)
+        val boxW = lines.maxOf { widthOf(it) }
+        fun color(hex: String) = hex.toInt(16).let { floatArrayOf((it shr 16 and 255) / 255f, (it shr 8 and 255) / 255f, (it and 255) / 255f) }
+        fun drawText(dx: Float, dy: Float, mode: com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode) {
+            cs.beginText(); cs.setFont(f, size); cs.setRenderingMode(mode)
+            var baseline = h - e.y * h - size * 0.9f
+            for (l in lines) {
+                val x = left + (boxW - widthOf(l)) / 2f
+                cs.setTextMatrix(Matrix.getTranslateInstance(x + dx, baseline + dy))
+                cs.showText(l)
+                baseline -= leading
+            }
+            cs.endText()
+        }
+        val fill = color(st.fill)
+        if (st.shadow) {
+            cs.saveGraphicsState()
+            cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 0.4f })
+            cs.setNonStrokingColor(0f, 0f, 0f)
+            drawText(size * 0.05f, -size * 0.05f, com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode.FILL)
+            cs.restoreGraphicsState()
+        }
+        cs.saveGraphicsState()
+        if (st.fill2 != null) {
+            // Degradado de arriba abajo: el texto recorta un sombreado lineal
+            drawText(0f, 0f, com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode.NEITHER_CLIP)
+            val top = h - e.y * h; val bottom = top - leading * lines.size
+            val fn = COSDictionary().apply {
+                setInt(COSName.FUNCTION_TYPE, 2)
+                setItem(COSName.DOMAIN, COSArray().apply { add(com.tom_roush.pdfbox.cos.COSFloat(0f)); add(com.tom_roush.pdfbox.cos.COSFloat(1f)) })
+                setItem(COSName.C0, COSArray().apply { fill.forEach { add(com.tom_roush.pdfbox.cos.COSFloat(it)) } })
+                setItem(COSName.C1, COSArray().apply { color(st.fill2).forEach { add(com.tom_roush.pdfbox.cos.COSFloat(it)) } })
+                setInt(COSName.N, 1)
+            }
+            val sh = com.tom_roush.pdfbox.pdmodel.graphics.shading.PDShadingType2(COSDictionary())
+            sh.setShadingType(com.tom_roush.pdfbox.pdmodel.graphics.shading.PDShading.SHADING_TYPE2)
+            sh.setColorSpace(PDDeviceRGB.INSTANCE)
+            sh.setCoords(COSArray().apply { listOf(left, top, left, bottom).forEach { add(com.tom_roush.pdfbox.cos.COSFloat(it)) } })
+            sh.setExtend(COSArray().apply { add(com.tom_roush.pdfbox.cos.COSBoolean.TRUE); add(com.tom_roush.pdfbox.cos.COSBoolean.TRUE) })
+            sh.setFunction(com.tom_roush.pdfbox.pdmodel.common.function.PDFunctionType2(fn))
+            cs.shadingFill(sh)
+        } else {
+            cs.setNonStrokingColor(fill[0], fill[1], fill[2])
+            drawText(0f, 0f, com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode.FILL)
+        }
+        cs.restoreGraphicsState()
+        st.outline?.let { o ->
+            cs.saveGraphicsState()
+            val oc = color(o)
+            cs.setStrokingColor(oc[0], oc[1], oc[2])
+            cs.setLineWidth(st.outlineWidthPt.coerceAtLeast(0.5f) * size / 40f)
+            drawText(0f, 0f, com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode.STROKE)
+            cs.restoreGraphicsState()
+        }
+    }
+
     /** Líneas de texto editables de una página. */
     fun textLines(input: File, password: String?, pageIndex: Int): List<PdfTextLine> =
         load(input, password).use { doc -> PdfTextEditor.lines(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1)) }
@@ -347,11 +416,14 @@ class PdfTools(private val tempDir: File) {
                         }
                         is PdfEdit.Image -> {
                             val bmp = decodeSampled(e.file, 1600) ?: continue
-                            val img = LosslessFactory.createFromImage(doc, bmp); bmp.recycle()
+                            val jpg = e.file.extension.lowercase().let { it == "jpg" || it == "jpeg" }
+                            val img = if (jpg) JPEGFactory.createFromImage(doc, bmp, 0.88f) else LosslessFactory.createFromImage(doc, bmp)
+                            bmp.recycle()
                             val iw = e.w * w
-                            val ih = iw * img.height / img.width
+                            val ih = e.h?.let { it * h } ?: (iw * img.height / img.width)
                             cs.drawImage(img, e.x * w, h - e.y * h - ih, iw, ih)
                         }
+                        is PdfEdit.WordArt -> drawWordArt(cs, doc, e, w, h) { font }
                         is PdfEdit.Stamp -> {
                             val size = 18f
                             val text = safeText(font, e.label)

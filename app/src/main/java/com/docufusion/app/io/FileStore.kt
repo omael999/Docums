@@ -93,6 +93,24 @@ class FileStore(private val context: Context) {
         f?.takeIf { it.isFile && it.canRead() }
     }.getOrNull()
 
+    /**
+     * Cambia el nombre del documento original en el teléfono. Devuelve su ubicación nueva.
+     * Lanza una excepción con un mensaje claro si no se puede.
+     */
+    fun renameSource(uri: Uri, newName: String): Uri {
+        if (uri.scheme == "file") {
+            val f = File(uri.path ?: throw java.io.IOException("Ruta no válida"))
+            val target = File(f.parentFile, newName)
+            if (target.absolutePath == f.absolutePath) return uri
+            if (target.exists()) throw java.io.IOException("Ya hay un archivo llamado \"$newName\" en esa carpeta.")
+            if (!f.renameTo(target)) throw java.io.IOException("Android no permitió cambiar el nombre del archivo.")
+            runCatching { android.media.MediaScannerConnection.scanFile(context, arrayOf(f.absolutePath, target.absolutePath), null, null) }
+            return Uri.fromFile(target)
+        }
+        return runCatching { android.provider.DocumentsContract.renameDocument(context.contentResolver, uri, newName) }.getOrNull()
+            ?: throw java.io.IOException("La app de la que viene este archivo no permite cambiarle el nombre.")
+    }
+
     /** Pide permiso persistente de lectura/escritura (para poder "Guardar" sobre el original). */
     fun tryPersistPermission(uri: Uri) {
         runCatching {

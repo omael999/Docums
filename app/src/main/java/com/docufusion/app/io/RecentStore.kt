@@ -41,6 +41,14 @@ class RecentStore(context: Context) {
 
     fun remove(id: String) = save(_items.value.filterNot { it.id == id })
 
+    /** Actualiza nombre y ubicación de un documento renombrado. */
+    fun rename(path: String?, oldUri: Uri?, newName: String, newUri: Uri?) {
+        val old = oldUri?.toString()
+        save(_items.value.map {
+            if ((old != null && it.uri == old) || (path != null && it.path == path)) it.copy(name = newName, uri = newUri?.toString() ?: it.uri) else it
+        })
+    }
+
     fun clear() = save(emptyList())
 
     private fun save(list: List<RecentDoc>) {

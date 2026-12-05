@@ -24,10 +24,10 @@ data class PPara(val runs: List<PRun>, val align: String, val bullet: String?, v
 
 sealed class SlideItem(val frame: Frac) {
     class Text(frame: Frac, val paragraphs: List<PPara>, val fillHex: String?, val lineHex: String?, val anchor: String,
-               val shapeId: String?, val hint: String? = null) : SlideItem(frame) {
+               val shapeId: String?, val hint: String? = null, val wordArt: WordArtInfo? = null) : SlideItem(frame) {
         val plainText: String get() = paragraphs.joinToString("\n") { p -> p.runs.joinToString("") { it.text } }
     }
-    class Picture(frame: Frac, val part: String) : SlideItem(frame)
+    class Picture(frame: Frac, val part: String, val shapeId: String? = null) : SlideItem(frame)
     class Table(frame: Frac, val rows: List<List<String>>) : SlideItem(frame)
     class Placeholder(frame: Frac, val label: String) : SlideItem(frame)
 }
@@ -211,7 +211,9 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                     val box = xfrmOf(c.childElements().firstOrNull { it.localName == "spPr" }) ?: continue
                     val rid = c.descendants(A, "blip").firstOrNull()?.getAttributeNS(Ns.R, "embed") ?: continue
                     val img = pkg.rels(part).byId(rid)?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) } ?: continue
-                    out.add(SlideItem.Picture(frac(t, box), img))
+                    val pid = c.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id")
+                    // Solo los objetos sueltos (no dentro de un grupo) se pueden mover desde la app
+                    out.add(SlideItem.Picture(frac(t, box), img, if (container.localName == "spTree") pid else null))
                 }
                 "graphicFrame" -> {
                     val x = c.childElements().firstOrNull { it.localName == "xfrm" } ?: continue
@@ -271,7 +273,26 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             val hint = when (ph) { "title", "ctrTitle" -> "Toca para agregar un título"; "subTitle" -> "Toca para agregar un subtítulo"; else -> "Toca para agregar texto" }
             return SlideItem.Text(frac(t, box), emptyList(), null, null, anchor, id, hint)
         }
-        return SlideItem.Text(frac(t, box), paragraphs, fill, line, anchor, id)
+        return SlideItem.Text(frac(t, box), paragraphs, fill, line, anchor, id, wordArt = txBody?.let { readWordArt(it, paragraphs) })
+    }
+
+    /** Un cuadro de texto es WordArt si sus letras tienen degradado, contorno o sombra. */
+    private fun readWordArt(txBody: Element, paragraphs: List<PPara>): WordArtInfo? {
+        val rPr = txBody.descendants(A, "rPr").firstOrNull() ?: return null
+        val kids = rPr.childElements()
+        val grad = kids.firstOrNull { it.localName == "gradFill" }
+        val ln = kids.firstOrNull { it.localName == "ln" }
+        val outline = ln?.takeIf { l -> l.childElements().none { it.localName == "noFill" } }?.descendants(A, "srgbClr")?.firstOrNull()?.getAttribute("val")
+        val shadow = kids.firstOrNull { it.localName == "effectLst" }?.childElements()?.any { it.localName == "outerShdw" } == true
+        if (grad == null && outline == null && !shadow) return null
+        val fills = (grad ?: kids.firstOrNull { it.localName == "solidFill" })?.descendants(A, "srgbClr")?.map { it.getAttribute("val") }.orEmpty()
+        val f1 = fills.firstOrNull(); val f2 = fills.getOrNull(1)
+        val style = WordArtStyle.entries.firstOrNull {
+            it.fill.equals(f1, true) && (it.fill2 ?: "").equals(f2 ?: "", true) && (it.outline ?: "").equals(outline ?: "", true)
+        }
+        val text = paragraphs.joinToString("\n") { p -> p.runs.joinToString("") { it.text } }
+        val size = paragraphs.firstOrNull()?.runs?.firstOrNull()?.sizePt ?: 54f
+        return WordArtInfo(text, size, style, f1, f2, outline, shadow)
     }
 
     private fun paragraph(p: Element, ph: String?, isTitle: Boolean, inherited: List<Element>, ctx: Ctx): PPara {
@@ -537,6 +558,128 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         tree.appendChild(sp)
         modified = true
         return id.toString()
+    }
+
+    // ------------------------------------------------------------------ imágenes, WordArt, posición y tamaño
+
+    private fun spTree(slideIndex: Int): Element =
+        pkg.xml(slideParts[slideIndex]).documentElement.descendants(PML, "spTree").first()
+
+    private fun nextShapeId(root: Element): Int =
+        (root.descendants(PML, "cNvPr").mapNotNull { it.getAttribute("id").toIntOrNull() }.maxOrNull() ?: 1) + 1
+
+    /** Forma o imagen de primer nivel con ese id. */
+    private fun shapeById(slideIndex: Int, shapeId: String): Element? =
+        spTree(slideIndex).childElements().firstOrNull { e ->
+            (e.localName == "sp" || e.localName == "pic" || e.localName == "graphicFrame" || e.localName == "cxnSp") &&
+                e.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id") == shapeId
+        }
+
+    /** Inserta una imagen centrada (como mucho el 60 % de la diapositiva) y devuelve su id. */
+    fun addPicture(slideIndex: Int, bytes: ByteArray, extension: String, widthPx: Int, heightPx: Int): String {
+        val ext = extension.lowercase().removePrefix(".").let { if (it == "jpeg") "jpg" else it }
+        val media = pkg.uniqueName("ppt/media/imagen_${System.currentTimeMillis()}.$ext")
+        pkg.putBytes(media, bytes)
+        pkg.ensureDefault(ext, com.docufusion.core.docx.ContentTypes.forImageExtension(ext))
+        val rid = pkg.rels(slideParts[slideIndex]).addToPart(com.docufusion.core.docx.RelType.IMAGE, media)
+        val maxW = widthEmu * 6 / 10; val maxH = heightEmu * 6 / 10
+        var cx = widthPx.coerceAtLeast(1).toLong() * 9525L; var cy = heightPx.coerceAtLeast(1).toLong() * 9525L
+        val k = minOf(maxW.toDouble() / cx, maxH.toDouble() / cy, 1.0)
+        cx = (cx * k).toLong(); cy = (cy * k).toLong()
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val id = nextShapeId(root)
+        val xml = """<p:pic xmlns:a="$A" xmlns:p="$PML" xmlns:r="${Ns.R}"><p:nvPicPr><p:cNvPr id="$id" name="Imagen $id"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>""" +
+            """<p:blipFill><a:blip r:embed="$rid"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>""" +
+            """<p:spPr><a:xfrm><a:off x="${(widthEmu - cx) / 2}" y="${(heightEmu - cy) / 2}"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"""
+        val pic = root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(xml.toByteArray()).documentElement, true) as Element
+        spTree(slideIndex).appendChild(pic)
+        modified = true
+        return id.toString()
+    }
+
+    /** Posición y tamaño de un objeto, en fracciones de la diapositiva. */
+    fun setFrame(slideIndex: Int, shapeId: String, f: Frac) {
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val xfrm: Element = if (sh.localName == "graphicFrame") {
+            sh.childElements().firstOrNull { it.localName == "xfrm" } ?: return
+        } else {
+            val spPr = sh.childElements().firstOrNull { it.localName == "spPr" } ?: return
+            spPr.childElements().firstOrNull { it.localName == "xfrm" } ?: run {
+                val x = sh.ownerDocument.createElementNS(A, "a:xfrm")
+                spPr.insertBefore(x, spPr.firstChild); x
+            }
+        }
+        fun child(local: String): Element = xfrm.childElements().firstOrNull { it.localName == local }
+            ?: sh.ownerDocument.createElementNS(A, "a:$local").also {
+                if (local == "off") xfrm.insertBefore(it, xfrm.firstChild) else xfrm.appendChild(it)
+            }
+        val off = child("off"); val ext = child("ext")
+        off.setAttribute("x", (f.x * widthEmu).toLong().toString()); off.setAttribute("y", (f.y * heightEmu).toLong().toString())
+        ext.setAttribute("cx", (f.w * widthEmu).toLong().coerceAtLeast(12700).toString())
+        ext.setAttribute("cy", (f.h * heightEmu).toLong().coerceAtLeast(12700).toString())
+        // Un cuadro que se ajusta solo al texto volvería a su alto: se respeta el tamaño elegido
+        sh.descendants(A, "spAutoFit").forEach { it.parentNode.removeChild(it) }
+        modified = true
+    }
+
+    fun deleteShape(slideIndex: Int, shapeId: String) {
+        shapeById(slideIndex, shapeId)?.let { it.parentNode.removeChild(it); modified = true }
+    }
+
+    private fun wordArtRun(line: String, style: WordArtStyle, sizePt: Float): String {
+        val fill = if (style.fill2 != null)
+            """<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="${style.fill}"/></a:gs><a:gs pos="100000"><a:srgbClr val="${style.fill2}"/></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill>"""
+        else """<a:solidFill><a:srgbClr val="${style.fill}"/></a:solidFill>"""
+        val ln = if (style.outline != null) """<a:ln w="${(style.outlineWidthPt * 12700).toInt()}"><a:solidFill><a:srgbClr val="${style.outline}"/></a:solidFill></a:ln>""" else ""
+        val fx = if (style.shadow) """<a:effectLst><a:outerShdw blurRad="38100" dist="38100" dir="2700000" algn="tl" rotWithShape="0"><a:srgbClr val="000000"><a:alpha val="45000"/></a:srgbClr></a:outerShdw></a:effectLst>""" else ""
+        val t = line.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        return """<a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="es-ES" sz="${(sizePt * 100).toInt()}" b="1" dirty="0">$ln$fill$fx<a:latin typeface="${WordArtStyle.FONT}"/><a:cs typeface="${WordArtStyle.FONT}"/></a:rPr><a:t>$t</a:t></a:r></a:p>"""
+    }
+
+    /** Añade un WordArt centrado y devuelve su id. */
+    fun addWordArt(slideIndex: Int, text: String, style: WordArtStyle, sizePt: Float = 54f): String {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val id = nextShapeId(root)
+        val lines = text.split('\n')
+        val cx = minOf(widthEmu * 9 / 10, ((lines.maxOf { it.length }.coerceAtLeast(1) * sizePt * 0.78f + 14f) * 12700f).toLong())
+        val cy = ((lines.size * sizePt * 1.3f + 10f) * 12700f).toLong()
+        val xml = """<p:sp xmlns:a="$A" xmlns:p="$PML"><p:nvSpPr><p:cNvPr id="$id" name="WordArt $id"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>""" +
+            """<p:spPr><a:xfrm><a:off x="${(widthEmu - cx) / 2}" y="${(heightEmu - cy) / 2}"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>""" +
+            """<p:txBody><a:bodyPr wrap="none" rtlCol="0"><a:spAutoFit/></a:bodyPr><a:lstStyle/>""" +
+            lines.joinToString("") { wordArtRun(it, style, sizePt) } + """</p:txBody></p:sp>"""
+        val sp = root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(xml.toByteArray()).documentElement, true) as Element
+        spTree(slideIndex).appendChild(sp)
+        modified = true
+        return id.toString()
+    }
+
+    /** Cambia texto, estilo y tamaño de un WordArt manteniendo su posición. */
+    fun setWordArt(slideIndex: Int, shapeId: String, text: String, style: WordArtStyle, sizePt: Float) {
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val txBody = sh.childElements().firstOrNull { it.localName == "txBody" } ?: return
+        txBody.childElements().filter { it.localName == "p" }.forEach { txBody.removeChild(it) }
+        val wrapper = com.docufusion.core.docx.Xml.parse(("""<p:txBody xmlns:a="$A" xmlns:p="$PML">""" +
+            text.split('\n').joinToString("") { wordArtRun(it, style, sizePt) } + "</p:txBody>").toByteArray()).documentElement
+        for (p in wrapper.childElements()) txBody.appendChild(sh.ownerDocument.importNode(p, true))
+        // El cuadro vuelve a ajustarse al texto nuevo
+        val bodyPr = txBody.childElements().firstOrNull { it.localName == "bodyPr" }
+        if (bodyPr != null && bodyPr.childElements().none { it.localName == "spAutoFit" }) {
+            bodyPr.childElements().filter { it.localName == "normAutofit" || it.localName == "noAutofit" }.forEach { bodyPr.removeChild(it) }
+            bodyPr.appendChild(sh.ownerDocument.createElementNS(A, "a:spAutoFit"))
+        }
+        val lines = text.split('\n')
+        val xfrm = sh.descendants(A, "xfrm").firstOrNull()
+        val off = xfrm?.childElements()?.firstOrNull { it.localName == "off" }
+        val ext = xfrm?.childElements()?.firstOrNull { it.localName == "ext" }
+        if (off != null && ext != null) {
+            val oldCx = ext.getAttribute("cx").toLongOrNull() ?: 0L
+            val cx = minOf(widthEmu, ((lines.maxOf { it.length }.coerceAtLeast(1) * sizePt * 0.78f + 14f) * 12700f).toLong())
+            val cy = ((lines.size * sizePt * 1.3f + 10f) * 12700f).toLong()
+            val x = (off.getAttribute("x").toLongOrNull() ?: 0L) + (oldCx - cx) / 2      // mantiene el centro
+            off.setAttribute("x", x.coerceAtLeast(0).toString())
+            ext.setAttribute("cx", cx.toString()); ext.setAttribute("cy", cy.toString())
+        }
+        modified = true
     }
 
     /** Color de fondo sólido de una diapositiva (null = el del diseño). */

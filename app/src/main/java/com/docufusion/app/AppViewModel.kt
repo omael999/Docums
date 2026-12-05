@@ -15,6 +15,8 @@ import com.docufusion.app.io.LocalFile
 import com.docufusion.app.io.Mime
 import com.docufusion.app.io.RecentDoc
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface Screen {
@@ -98,6 +100,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 error = e.message ?: "No se pudo abrir el archivo"
             } finally { busy = false }
+        }
+    }
+
+    /**
+     * Cambia el nombre de un documento abierto: el del archivo del teléfono (si se puede) y el de
+     * la lista de recientes. [onDone] recibe el nombre nuevo y la ubicación nueva del original.
+     */
+    fun rename(file: File?, oldName: String, uri: Uri?, newBase: String, onDone: (String, Uri?) -> Unit) {
+        val ext = oldName.substringAfterLast('.', "").takeIf { oldName.contains('.') && it.length in 2..5 }
+        val newName = newBase.trim().replace(Regex("[/\\\\:*?\"<>|]"), "") + (ext?.let { ".$it" } ?: "")
+        if (newName.isBlank() || newName == oldName) return
+        viewModelScope.launch {
+            var newUri = uri
+            if (uri != null) {
+                try { newUri = withContext(Dispatchers.IO) { files.renameSource(uri, newName) } }
+                catch (e: Exception) { info = "Cambió el nombre en Docums. ${e.message}" }
+            }
+            recents.rename(file?.absolutePath, uri, newName, newUri)
+            onDone(newName, newUri)
         }
     }
 
