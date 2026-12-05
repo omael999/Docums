@@ -28,11 +28,41 @@ sealed class SlideItem(val frame: Frac) {
         val plainText: String get() = paragraphs.joinToString("\n") { p -> p.runs.joinToString("") { it.text } }
     }
     class Picture(frame: Frac, val part: String, val shapeId: String? = null) : SlideItem(frame)
+    /** Vídeo o audio incrustado: [poster] es la imagen que se ve, [media] el archivo. */
+    class Media(frame: Frac, val poster: String?, val media: String, val video: Boolean, val shapeId: String?) : SlideItem(frame)
     class Table(frame: Frac, val rows: List<List<String>>) : SlideItem(frame)
     class Placeholder(frame: Frac, val label: String) : SlideItem(frame)
 }
 
-class Slide(val index: Int, val items: List<SlideItem>, val backgroundHex: String?, val notes: String, val transition: Transition? = null)
+class Slide(val index: Int, val items: List<SlideItem>, val backgroundHex: String?, val notes: String, val transition: Transition? = null,
+            val animations: List<Animation> = emptyList())
+
+/** Efectos de animación de PowerPoint (los más usados de cada grupo). */
+enum class AnimEffect(val label: String, val cls: String, val presetId: Int, val subtype: Int) {
+    APPEAR("Aparecer", "entr", 1, 0),
+    FADE("Desvanecer", "entr", 10, 0),
+    FLY_IN("Desplazar hacia dentro", "entr", 2, 4),
+    ZOOM("Zoom", "entr", 53, 16),
+    WIPE("Barrido", "entr", 22, 4),
+    SPLIT("Dividir", "entr", 16, 21),
+    PULSE("Pulso", "emph", 26, 0),
+    SPIN("Girar", "emph", 8, 0),
+    GROW("Aumentar y reducir", "emph", 6, 0),
+    FADE_OUT("Desvanecer (salida)", "exit", 10, 0),
+    FLY_OUT("Desplazar hacia fuera", "exit", 2, 4),
+    DISAPPEAR("Desaparecer", "exit", 1, 0),
+    ;
+    val group get() = when (cls) { "entr" -> "Entrada"; "emph" -> "Énfasis"; else -> "Salida" }
+    companion object {
+        fun of(cls: String, preset: Int): AnimEffect? = entries.firstOrNull { it.cls == cls && it.presetId == preset }
+    }
+}
+
+enum class AnimTrigger(val label: String) { ON_CLICK("Al hacer clic"), WITH_PREVIOUS("Con la anterior"), AFTER_PREVIOUS("Después de la anterior") }
+
+/** Una animación de la diapositiva. [effect] null = un efecto de PowerPoint que la app no conoce (se conserva). */
+data class Animation(val shapeId: String, val effect: AnimEffect?, val trigger: AnimTrigger, val durationMs: Int = 500,
+                     val delayMs: Int = 0, internal val raw: org.w3c.dom.Element? = null)
 
 /** Transiciones de PowerPoint (las clásicas, compatibles con todas las versiones). */
 enum class TransitionType(val xml: String, val label: String, val hasDirection: Boolean) {
@@ -153,7 +183,7 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                 sp.descendants(PML, "ph").firstOrNull()?.getAttribute("type") == "body"
             }.joinToString("\n") { sp -> sp.descendants(A, "p").joinToString("\n") { p -> p.descendants(A, "t").joinToString("") { it.textContent ?: "" } } }
         } ?: ""
-        return Slide(index, items, bg, notes.trim(), readTransition(root))
+        return Slide(index, items, bg, notes.trim(), readTransition(root), runCatching { readAnimations(root) }.getOrDefault(emptyList()))
     }
 
     /** Texto de la primera diapositiva (para vistas previas). */
@@ -209,6 +239,14 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                 "sp" -> shape(c, ctx, part, t)?.let { out.add(it) }
                 "pic" -> {
                     val box = xfrmOf(c.childElements().firstOrNull { it.localName == "spPr" }) ?: continue
+                    val mediaInfo = mediaOf(c, part)
+                    if (mediaInfo != null) {
+                        val pid = c.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id")
+                        val poster = c.descendants(A, "blip").firstOrNull()?.getAttributeNS(Ns.R, "embed")
+                            ?.let { pkg.rels(part).byId(it)?.takeIf { r -> !r.external }?.let { r -> pkg.resolve(r.targetPart) } }
+                        out.add(SlideItem.Media(frac(t, box), poster, mediaInfo.first, mediaInfo.second, if (container.localName == "spTree") pid else null))
+                        continue
+                    }
                     val rid = c.descendants(A, "blip").firstOrNull()?.getAttributeNS(Ns.R, "embed") ?: continue
                     val img = pkg.rels(part).byId(rid)?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) } ?: continue
                     val pid = c.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id")
@@ -560,6 +598,237 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         return id.toString()
     }
 
+
+    // ------------------------------------------------------------------ vídeo y audio
+
+    private val P14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+    private val REL_MEDIA = "http://schemas.microsoft.com/office/2007/relationships/media"
+    private val REL_VIDEO = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/video"
+    private val REL_AUDIO = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/audio"
+
+    /** Si la imagen es un vídeo o audio: (parte del archivo, es vídeo). */
+    private fun mediaOf(pic: Element, part: String): Pair<String, Boolean>? {
+        val nvPr = pic.descendants(PML, "nvPr").firstOrNull() ?: return null
+        val file = nvPr.childElements().firstOrNull { it.localName == "videoFile" || it.localName == "audioFile" || it.localName == "quickTimeFile" } ?: return null
+        val video = file.localName != "audioFile"
+        val rels = pkg.rels(part)
+        val rid = nvPr.descendants(P14, "media").firstOrNull()?.getAttributeNS(Ns.R, "embed")?.ifEmpty { null }
+            ?: file.getAttributeNS(Ns.R, "link").ifEmpty { null } ?: return null
+        val rel = rels.byId(rid)?.takeIf { !it.external } ?: return null
+        return (pkg.resolve(rel.targetPart) ?: return null) to video
+    }
+
+    fun mediaBytes(part: String): ByteArray = pkg.bytes(part)
+
+    private fun mediaContentType(ext: String, video: Boolean): String = when (ext) {
+        "mp4", "m4v" -> if (video) "video/mp4" else "audio/mp4"
+        "mov" -> "video/quicktime"; "3gp" -> "video/3gpp"; "webm" -> if (video) "video/webm" else "audio/webm"
+        "mp3" -> "audio/mpeg"; "m4a", "aac" -> "audio/mp4"; "wav" -> "audio/wav"; "ogg", "oga" -> "audio/ogg"
+        else -> if (video) "video/mp4" else "audio/mpeg"
+    }
+
+    /**
+     * Inserta un vídeo o un audio (incrustado en el archivo, como "Insertar > Vídeo > Este dispositivo").
+     * [poster] es la imagen PNG que se ve antes de reproducir. Devuelve el id de la forma.
+     */
+    fun addMedia(slideIndex: Int, bytes: ByteArray, extension: String, video: Boolean, poster: ByteArray, posterW: Int, posterH: Int,
+                 fileName: String): String {
+        val part = slideParts[slideIndex]
+        val ext = extension.lowercase().removePrefix(".")
+        val media = pkg.uniqueName("ppt/media/media_${System.currentTimeMillis()}.$ext")
+        pkg.putBytes(media, bytes)
+        pkg.ensureDefault(ext, mediaContentType(ext, video))
+        val posterPart = pkg.uniqueName("ppt/media/poster_${System.currentTimeMillis()}.png")
+        pkg.putBytes(posterPart, poster)
+        pkg.ensureDefault("png", "image/png")
+        val rels = pkg.rels(part)
+        val ridLink = rels.addToPart(if (video) REL_VIDEO else REL_AUDIO, media)
+        val ridMedia = rels.addToPart(REL_MEDIA, media)
+        val ridPoster = rels.addToPart(com.docufusion.core.docx.RelType.IMAGE, posterPart)
+        val root = pkg.xml(part).documentElement
+        val id = nextShapeId(root)
+        val (cx, cy) = if (video) {
+            val maxW = widthEmu * 7 / 10; val maxH = heightEmu * 7 / 10
+            var w = posterW.coerceAtLeast(1).toLong() * 9525L; var h = posterH.coerceAtLeast(1).toLong() * 9525L
+            val k = minOf(maxW.toDouble() / w, maxH.toDouble() / h)
+            w = (w * k).toLong(); h = (h * k).toLong(); w to h
+        } else 609600L to 609600L
+        val x = if (video) (widthEmu - cx) / 2 else widthEmu - cx - 457200L
+        val y = if (video) (heightEmu - cy) / 2 else heightEmu - cy - 457200L
+        val name = fileName.replace("&", "").replace("<", "").replace(">", "").replace("\"", "").take(60).ifBlank { if (video) "Vídeo" else "Audio" }
+        val xml = """<p:pic xmlns:a="$A" xmlns:p="$PML" xmlns:r="${Ns.R}"><p:nvPicPr><p:cNvPr id="$id" name="$name"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>""" +
+            """<p:nvPr><a:${if (video) "videoFile" else "audioFile"} r:link="$ridLink"/><p:extLst><p:ext uri="{DAA4B4D4-6D2D-4B10-9C6B-6CDC69B2C7E0}"><p14:media xmlns:p14="$P14" r:embed="$ridMedia"/></p:ext></p:extLst></p:nvPr></p:nvPicPr>""" +
+            """<p:blipFill><a:blip r:embed="$ridPoster"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>""" +
+            """<p:spPr><a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"""
+        spTree(slideIndex).appendChild(root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(xml.toByteArray()).documentElement, true))
+        writeTiming(slideIndex, readAnimations(root))
+        modified = true
+        return id.toString()
+    }
+
+    // ------------------------------------------------------------------ animaciones
+
+    fun animations(slideIndex: Int): List<Animation> = readAnimations(pkg.xml(slideParts[slideIndex]).documentElement)
+
+    /** Lee la secuencia principal de animaciones (en orden de reproducción). */
+    private fun readAnimations(root: Element): List<Animation> {
+        val main = root.descendants(PML, "cTn").firstOrNull { it.getAttribute("nodeType") == "mainSeq" } ?: return emptyList()
+        val out = ArrayList<Animation>()
+        val effects = main.descendants(PML, "cTn").filter { it.hasAttribute("presetClass") }
+        for (cTn in effects) {
+            if (cTn.getAttribute("presetClass") == "mediacall") continue
+            val spid = cTn.descendants(PML, "spTgt").firstOrNull()?.getAttribute("spid") ?: continue
+            val trigger = when (cTn.getAttribute("nodeType")) {
+                "withEffect" -> AnimTrigger.WITH_PREVIOUS; "afterEffect" -> AnimTrigger.AFTER_PREVIOUS; else -> AnimTrigger.ON_CLICK
+            }
+            val effect = AnimEffect.of(cTn.getAttribute("presetClass"), cTn.getAttribute("presetID").toIntOrNull() ?: -1)
+            val dur = cTn.descendants(PML, "cTn").mapNotNull { c ->
+                c.getAttribute("dur").toIntOrNull()?.let { if (c.getAttribute("autoRev") == "1" || c.getAttribute("autoRev") == "true") it * 2 else it }
+            }.filter { it > 1 }.maxOrNull() ?: 500
+            val delay = cTn.childElements().firstOrNull { it.localName == "stCondLst" }?.childElements()?.firstOrNull()
+                ?.getAttribute("delay")?.toIntOrNull() ?: 0
+            out += Animation(spid, effect, trigger, dur, delay, raw = if (effect == null) cTn.parentNode as Element else null)
+        }
+        return out
+    }
+
+    /** Sustituye las animaciones de la diapositiva por [list] (en orden). */
+    fun setAnimations(slideIndex: Int, list: List<Animation>) {
+        writeTiming(slideIndex, list)
+        modified = true
+    }
+
+    private fun tgt(spid: String) = """<p:tgtEl><p:spTgt spid="$spid"/></p:tgtEl>"""
+
+    private fun setVis(spid: String, visible: Boolean, delay: Int = 0) =
+        """<p:set><p:cBhvr><p:cTn id="0" dur="1" fill="hold"><p:stCondLst><p:cond delay="$delay"/></p:stCondLst></p:cTn>${tgt(spid)}<p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="${if (visible) "visible" else "hidden"}"/></p:to></p:set>"""
+
+    private fun animProp(spid: String, attr: String, from: String, to: String, dur: Int) =
+        """<p:anim calcmode="lin" valueType="num"><p:cBhvr additive="base"><p:cTn id="0" dur="$dur" fill="hold"/>${tgt(spid)}<p:attrNameLst><p:attrName>$attr</p:attrName></p:attrNameLst></p:cBhvr><p:tavLst><p:tav tm="0"><p:val><p:strVal val="$from"/></p:val></p:tav><p:tav tm="100000"><p:val><p:strVal val="$to"/></p:val></p:tav></p:tavLst></p:anim>"""
+
+    private fun animEffect(spid: String, inOut: String, filter: String, dur: Int) =
+        """<p:animEffect transition="$inOut" filter="$filter"><p:cBhvr><p:cTn id="0" dur="$dur"/>${tgt(spid)}</p:cBhvr></p:animEffect>"""
+
+    private fun behaviors(a: Animation): String {
+        val s = a.shapeId; val d = a.durationMs.coerceIn(100, 20000)
+        return when (a.effect!!) {
+            AnimEffect.APPEAR -> setVis(s, true)
+            AnimEffect.FADE -> setVis(s, true) + animEffect(s, "in", "fade", d)
+            AnimEffect.FLY_IN -> setVis(s, true) + animProp(s, "ppt_x", "#ppt_x", "#ppt_x", d) + animProp(s, "ppt_y", "1+#ppt_h/2", "#ppt_y", d)
+            AnimEffect.ZOOM -> setVis(s, true) + animProp(s, "ppt_w", "0", "#ppt_w", d) + animProp(s, "ppt_h", "0", "#ppt_h", d) + animEffect(s, "in", "fade", d)
+            AnimEffect.WIPE -> setVis(s, true) + animEffect(s, "in", "wipe(up)", d)
+            AnimEffect.SPLIT -> setVis(s, true) + animEffect(s, "in", "barn(inVertical)", d)
+            AnimEffect.PULSE -> """<p:animScale><p:cBhvr><p:cTn id="0" dur="${d / 2}" autoRev="1" fill="hold"/>${tgt(s)}</p:cBhvr><p:by x="110000" y="110000"/></p:animScale>"""
+            AnimEffect.GROW -> """<p:animScale><p:cBhvr><p:cTn id="0" dur="${d / 2}" autoRev="1" fill="hold"/>${tgt(s)}</p:cBhvr><p:by x="150000" y="150000"/></p:animScale>"""
+            AnimEffect.SPIN -> """<p:animRot by="21600000"><p:cBhvr><p:cTn id="0" dur="$d" fill="hold"/>${tgt(s)}<p:attrNameLst><p:attrName>r</p:attrName></p:attrNameLst></p:cBhvr></p:animRot>"""
+            AnimEffect.FADE_OUT -> animEffect(s, "out", "fade", d) + setVis(s, false, d - 1)
+            AnimEffect.FLY_OUT -> animProp(s, "ppt_x", "#ppt_x", "#ppt_x", d) + animProp(s, "ppt_y", "#ppt_y", "1+#ppt_h/2", d) + setVis(s, false, d - 1)
+            AnimEffect.DISAPPEAR -> setVis(s, false)
+        }
+    }
+
+    private fun mediaNodes(root: Element, part: String): String {
+        val sb = StringBuilder()
+        for (pic in root.descendants(PML, "spTree").firstOrNull()?.childElements()?.filter { it.localName == "pic" }.orEmpty()) {
+            val (_, video) = mediaOf(pic, part) ?: continue
+            val id = pic.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id") ?: continue
+            // Tocar el vídeo/audio en la presentación lo reproduce o lo pausa
+            sb.append("""<p:seq concurrent="1" nextAc="seek"><p:cTn id="0" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0">${tgt(id)}</p:cond></p:stCondLst><p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst><p:par><p:cTn id="0" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="0" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="0" presetID="2" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="togglePause"><p:cBhvr><p:cTn id="0" dur="1" fill="hold"/>${tgt(id)}</p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn><p:nextCondLst><p:cond evt="onNext" delay="0">${tgt(id)}</p:cond></p:nextCondLst></p:seq>""")
+            val tag = if (video) "video" else "audio"
+            sb.append("""<p:$tag><p:cMediaNode vol="80000"><p:cTn id="0" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn>${tgt(id)}</p:cMediaNode></p:$tag>""")
+        }
+        return sb.toString()
+    }
+
+    /** Escribe <p:timing> completo: secuencia principal de animaciones y vídeos/audios. */
+    private fun writeTiming(slideIndex: Int, anims: List<Animation>) {
+        val part = slideParts[slideIndex]
+        val root = pkg.xml(part).documentElement
+        val doc = root.ownerDocument
+        // Solo animaciones de formas que existen
+        val ids = root.descendants(PML, "cNvPr").map { it.getAttribute("id") }.toSet()
+        val list = anims.filter { it.shapeId in ids }
+        val textShapes = root.descendants(PML, "sp").filter { sp -> sp.childElements().any { it.localName == "txBody" } }
+            .mapNotNull { it.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id") }.toSet()
+
+        // Agrupa: cada "Al hacer clic" abre un grupo; dentro, "Después de la anterior" abre un tramo nuevo.
+        class Step(val delay: Int, val items: MutableList<Pair<Animation, String>>)
+        val raws = ArrayList<Element>()
+        val groups = ArrayList<MutableList<Step>>()
+        val grp = HashMap<String, Int>()
+        val bld = ArrayList<Pair<String, Int>>()
+        for (a in list) {
+            val nodeType = when (a.trigger) { AnimTrigger.ON_CLICK -> "clickEffect"; AnimTrigger.WITH_PREVIOUS -> "withEffect"; AnimTrigger.AFTER_PREVIOUS -> "afterEffect" }
+            val g = grp.getOrDefault(a.shapeId, 0).also { grp[a.shapeId] = it + 1 }
+            if (a.shapeId in textShapes && a.effect != null) bld += a.shapeId to g
+            val effectXml = if (a.effect != null) {
+                val e = a.effect
+                """<p:par><p:cTn id="0" presetID="${e.presetId}" presetClass="${e.cls}" presetSubtype="${e.subtype}" fill="hold" grpId="$g" nodeType="$nodeType"><p:stCondLst><p:cond delay="${a.delayMs}"/></p:stCondLst><p:childTnLst>${behaviors(a)}</p:childTnLst></p:cTn></p:par>"""
+            } else {
+                // Efecto que la app no conoce: se deja un hueco y luego se pone el original tal cual
+                val r = (a.raw?.cloneNode(true) as? Element) ?: continue
+                r.descendants(PML, "cTn").firstOrNull()?.let { it.setAttribute("nodeType", nodeType); it.removeAttribute("grpId") }
+                raws += r
+                """<p:par><p:cTn id="0" nodeType="clickEffect" presetClass="__raw${raws.size - 1}"/></p:par>"""
+            }
+            when {
+                a.trigger == AnimTrigger.ON_CLICK || groups.isEmpty() -> groups += mutableListOf(Step(0, mutableListOf(a to effectXml)))
+                a.trigger == AnimTrigger.WITH_PREVIOUS -> groups.last().last().items += a to effectXml
+                else -> {
+                    val last = groups.last().last()
+                    val end = last.delay + last.items.maxOf { it.first.delayMs + it.first.durationMs }
+                    groups.last() += Step(end, mutableListOf(a to effectXml))
+                }
+            }
+        }
+        val sb = StringBuilder()
+        sb.append("""<p:timing xmlns:p="$PML" xmlns:a="$A" xmlns:r="${Ns.R}"><p:tnLst><p:par><p:cTn id="0" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>""")
+        if (groups.isNotEmpty()) {
+            sb.append("""<p:seq concurrent="1" nextAc="seek"><p:cTn id="0" dur="indefinite" nodeType="mainSeq"><p:childTnLst>""")
+            groups.forEachIndexed { gi, steps ->
+                val auto = gi == 0 && list.first().trigger != AnimTrigger.ON_CLICK
+                sb.append("""<p:par><p:cTn id="0" fill="hold"><p:stCondLst><p:cond delay="indefinite"/>""")
+                if (auto) sb.append("""<p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond>""")
+                sb.append("</p:stCondLst><p:childTnLst>")
+                for (st in steps) {
+                    sb.append("""<p:par><p:cTn id="0" fill="hold"><p:stCondLst><p:cond delay="${st.delay}"/></p:stCondLst><p:childTnLst>""")
+                    st.items.forEach { sb.append(it.second) }
+                    sb.append("</p:childTnLst></p:cTn></p:par>")
+                }
+                sb.append("</p:childTnLst></p:cTn></p:par>")
+            }
+            sb.append("""</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst><p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>""")
+        }
+        val media = mediaNodes(root, part)
+        sb.append(media)
+        sb.append("</p:childTnLst></p:cTn></p:par></p:tnLst>")
+        if (bld.isNotEmpty()) {
+            sb.append("<p:bldLst>")
+            bld.distinct().forEach { (id, g) -> sb.append("""<p:bldP spid="$id" grpId="$g" animBg="1"/>""") }
+            sb.append("</p:bldLst>")
+        }
+        sb.append("</p:timing>")
+
+        root.childElements().filter { it.localName == "timing" }.forEach { root.removeChild(it) }
+        if (groups.isEmpty() && media.isEmpty()) return
+        val timing = doc.importNode(com.docufusion.core.docx.Xml.parse(sb.toString().toByteArray()).documentElement, true) as Element
+        for (ph in timing.descendants(PML, "cTn").filter { it.getAttribute("presetClass").startsWith("__raw") }) {
+            val r = raws[ph.getAttribute("presetClass").removePrefix("__raw").toInt()]
+            val par = ph.parentNode as Element
+            par.parentNode.replaceChild(r, par)
+        }
+        // Numera los nodos de tiempo (tmRoot = 1, mainSeq = 2, …)
+        var n = 1
+        for (c in listOf(timing) + timing.descendants(PML, "cTn")) if (c.localName == "cTn") c.setAttribute("id", (n++).toString())
+        // El <p:tn val="2"/> del arranque automático apunta a la secuencia principal
+        timing.descendants(PML, "tn").forEach { tn ->
+            timing.descendants(PML, "cTn").firstOrNull { it.getAttribute("nodeType") == "mainSeq" }?.getAttribute("id")?.let { tn.setAttribute("val", it) }
+        }
+        // Orden del esquema: cSld, clrMapOvr, transition, timing, extLst
+        val anchor = root.childElements().firstOrNull { it.localName == "extLst" }
+        if (anchor != null) root.insertBefore(timing, anchor) else root.appendChild(timing)
+    }
+
     // ------------------------------------------------------------------ imágenes, WordArt, posición y tamaño
 
     private fun spTree(slideIndex: Int): Element =
@@ -623,7 +892,11 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
     }
 
     fun deleteShape(slideIndex: Int, shapeId: String) {
-        shapeById(slideIndex, shapeId)?.let { it.parentNode.removeChild(it); modified = true }
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val anims = animations(slideIndex).filter { it.shapeId != shapeId }
+        sh.parentNode.removeChild(sh)
+        writeTiming(slideIndex, anims)
+        modified = true
     }
 
     private fun wordArtRun(line: String, style: WordArtStyle, sizePt: Float): String {

@@ -105,6 +105,31 @@ class OfficeOutputsTest {
             File(out, "excel_editado2.xlsx").outputStream().use { bk.save(it) }
         }
         record("excel_editado2.xlsx", x)
+        // Gráficos, formato condicional, filtro, lista desplegable, inmovilizar, combinar, columnas y anchos
+        for ((src, file) in listOf(x to "excel_funciones_X.xlsx", f to "excel_funciones_F.xlsx")) {
+            XlsxBook.open(File(out, src)).use { bk ->
+                val reg = bk.currentRegion(0, 0, 0)
+                for (k in com.docufusion.core.office.ChartKind.entries) bk.addChart(0, reg, k, "Gráfico ${k.label}")
+                for (kind in com.docufusion.core.office.CfKind.entries)
+                    bk.addConditionalFormat(0, reg, kind, "10", "50", com.docufusion.core.office.CfStyle.entries[kind.ordinal % 3])
+                bk.addConditionalFormat(0, reg, com.docufusion.core.office.CfKind.CONTAINS, "a\"b", null, com.docufusion.core.office.CfStyle.GREEN)
+                bk.setListValidation(0, com.docufusion.core.office.CellRange(0, 30, 0, 40), listOf("Sí", "No", "Quizá"))
+                bk.setFreeze(0, 1, 1)
+                val vals = bk.distinctValues(0, reg, reg.c1)
+                bk.applyFilter(0, reg, reg.c1, vals.take(1).toSet())
+                bk.mergeAndCenter(0, com.docufusion.core.office.CellRange(0, 45, 3, 46))
+                bk.setColumnWidth(0, 1, 18f)
+                bk.insertColumn(0, 1)
+                bk.deleteColumn(0, 3)
+                bk.insertRow(0, 1)
+                bk.replaceAll(0, "a", "A")
+                val chart = bk.readSheet(0).charts.first()
+                bk.updateChart(0, chart.part, com.docufusion.core.office.ChartKind.LINE, "Cambiado")
+                bk.deleteChart(0, bk.readSheet(0).charts.last().part)
+                File(out, file).outputStream().use { bk.save(it) }
+            }
+            record(file, src)
+        }
 
         // PowerPoint
         PptxDeck.open(res("P.pptx")).use { d ->
@@ -131,6 +156,24 @@ class OfficeOutputsTest {
             File(out, "powerpoint_imagenes_wordart.pptx").outputStream().use { d.save(it) }
         }
         record("powerpoint_imagenes_wordart.pptx", p)
+        // Animaciones, vídeo y audio
+        PptxDeck.open(res("P.pptx")).use { d ->
+            val shapes = d.readSlide(0).items.filterIsInstance<SlideItem.Text>().mapNotNull { it.shapeId }
+            val wa = d.addWordArt(0, "Animado", com.docufusion.core.office.WordArtStyle.AZUL)
+            val vid = d.addMedia(0, ByteArray(4096) { (it % 251).toByte() }, "mp4", true, png(), 640, 360, "video.mp4")
+            d.addMedia(1, ByteArray(1024), "mp3", false, png(), 64, 64, "musica.mp3")
+            val effects = com.docufusion.core.office.AnimEffect.entries
+            val triggers = com.docufusion.core.office.AnimTrigger.entries
+            val targets = shapes + wa + vid
+            d.setAnimations(0, effects.mapIndexed { i, e ->
+                com.docufusion.core.office.Animation(targets[i % targets.size], e, triggers[i % triggers.size], 400 + 100 * i)
+            })
+            val t1 = d.readSlide(1).items.filterIsInstance<SlideItem.Text>().first().shapeId!!
+            d.setAnimations(1, listOf(com.docufusion.core.office.Animation(t1, com.docufusion.core.office.AnimEffect.FADE,
+                com.docufusion.core.office.AnimTrigger.AFTER_PREVIOUS, 800)))
+            File(out, "powerpoint_animaciones_video.pptx").outputStream().use { d.save(it) }
+        }
+        record("powerpoint_animaciones_video.pptx", p)
 
         File(out, "pares.txt").writeText(pairs.toString())
     }
