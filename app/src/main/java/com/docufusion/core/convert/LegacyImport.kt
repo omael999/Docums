@@ -13,8 +13,8 @@ import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.hwpf.HWPFDocument
 import org.apache.poi.hwpf.usermodel.CharacterRun
 import org.apache.poi.hwpf.usermodel.Paragraph
+import org.apache.poi.hssf.util.HSSFColor
 import org.apache.poi.ss.usermodel.CellType
-import org.apache.poi.ss.usermodel.FillPatternType
 import java.io.File
 
 /** Formatos binarios antiguos (.doc, .xls, .ppt) leídos con Apache POI y pasados al modelo común. */
@@ -34,18 +34,19 @@ object LegacyImport {
                     maxCol = maxOf(maxCol, cell.columnIndex)
                     val style = cell.cellStyle
                     val font = wb.getFontAt(style.fontIndex)
-                    val fill = if (style.fillPattern == FillPatternType.SOLID_FOREGROUND)
-                        hex(style.fillForegroundColorColor?.triplet)?.takeIf { it != "000000" || style.fillForegroundColor.toInt() == 8 } else null
+                    val solid = style.fillPattern.toString().let { it == "SOLID_FOREGROUND" || it == "1" }
+                    val fill = if (solid) hex((style.fillForegroundColorColor as? HSSFColor)?.triplet)
+                        ?.takeIf { it != "000000" || style.fillForegroundColor.toInt() == 8 } else null
                     val color = font.color.toInt().takeIf { it != 0x7FFF && it != 8 }?.let { hex(palette.getColor(it.toShort())?.triplet) }
                     val fmt = style.dataFormatString?.takeIf { it != "General" && it.isNotBlank() }
                     var formula: String? = null
-                    val value: Any? = when (cell.cellType) {
+                    val value: Any? = when (cell.cellTypeEnum) {
                         CellType.NUMERIC -> cell.numericCellValue
                         CellType.STRING -> cell.stringCellValue
                         CellType.BOOLEAN -> cell.booleanCellValue
                         CellType.FORMULA -> {
                             formula = runCatching { cell.cellFormula }.getOrNull()
-                            when (cell.cachedFormulaResultType) {
+                            when (cell.cachedFormulaResultTypeEnum) {
                                 CellType.NUMERIC -> cell.numericCellValue
                                 CellType.STRING -> cell.stringCellValue
                                 CellType.BOOLEAN -> cell.booleanCellValue

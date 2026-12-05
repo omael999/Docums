@@ -71,9 +71,10 @@ dependencies {
     // PDF: unir, organizar, marcas de agua, contraseñas… (Apache 2.0)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 
-    // Formatos antiguos .doc, .xls y .ppt: se convierten al abrirlos (Apache 2.0)
-    implementation("org.apache.poi:poi:5.3.0")
-    implementation("org.apache.poi:poi-scratchpad:5.3.0")
+    // Formatos antiguos .doc, .xls y .ppt: se convierten al abrirlos (Apache 2.0).
+    // 3.17 es la última versión que funciona desde Android 7 (las nuevas usan MethodHandle, de Android 8).
+    implementation("org.apache.poi:poi:3.17")
+    implementation("org.apache.poi:poi-scratchpad:3.17")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.3")
