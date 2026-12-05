@@ -13,7 +13,6 @@ import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.hwpf.HWPFDocument
 import org.apache.poi.hwpf.usermodel.CharacterRun
 import org.apache.poi.hwpf.usermodel.Paragraph
-import org.apache.poi.hssf.util.HSSFColor
 import org.apache.poi.ss.usermodel.CellType
 import java.io.File
 
@@ -24,8 +23,13 @@ object LegacyImport {
 
     fun xls(file: File): List<XSheet> = file.inputStream().use { input ->
         HSSFWorkbook(input).use { wb ->
-            val palette = wb.customPalette
-            fun hex(t: ShortArray?) = t?.takeIf { it.size == 3 }?.let { "%02X%02X%02X".format(it[0].toInt(), it[1].toInt(), it[2].toInt()) }
+            // Colores leídos directamente de la paleta del archivo: HSSFColor usa java.awt, que no existe en Android
+            val palette = runCatching { wb.internalWorkbook.customPalette }.getOrNull()
+            fun color(index: Int): String? = when (index) {
+                0 -> "000000"; 1 -> "FFFFFF"; 2 -> "FF0000"; 3 -> "00FF00"; 4 -> "0000FF"; 5 -> "FFFF00"; 6 -> "FF00FF"; 7 -> "00FFFF"
+                in 8..63 -> palette?.getColor(index)?.takeIf { it.size >= 3 }?.let { "%02X%02X%02X".format(it[0].toInt() and 0xFF, it[1].toInt() and 0xFF, it[2].toInt() and 0xFF) }
+                else -> null   // automático
+            }
             (0 until wb.numberOfSheets).map { si ->
                 val sh = wb.getSheetAt(si)
                 val xs = XSheet(sh.sheetName)
@@ -35,9 +39,8 @@ object LegacyImport {
                     val style = cell.cellStyle
                     val font = wb.getFontAt(style.fontIndex)
                     val solid = style.fillPattern.toString().let { it == "SOLID_FOREGROUND" || it == "1" }
-                    val fill = if (solid) hex((style.fillForegroundColorColor as? HSSFColor)?.triplet)
-                        ?.takeIf { it != "000000" || style.fillForegroundColor.toInt() == 8 } else null
-                    val color = font.color.toInt().takeIf { it != 0x7FFF && it != 8 }?.let { hex(palette.getColor(it.toShort())?.triplet) }
+                    val fill = if (solid) color(style.fillForegroundColor.toInt()) else null
+                    val color = font.color.toInt().takeIf { it != 0x7FFF && it != 8 }?.let { color(it) }?.takeIf { it != "000000" }
                     val fmt = style.dataFormatString?.takeIf { it != "General" && it.isNotBlank() }
                     var formula: String? = null
                     val value: Any? = when (cell.cellTypeEnum) {
@@ -196,7 +199,17 @@ object LegacyImport {
                         }
                     }
                 }
-                slide.shapes.forEach { visit(it) }
+                val all = try { slide.shapes } catch (e: LinkageError) { null }   // p. ej. tablas: POI usa java.awt
+                if (all != null) all.forEach { visit(it) }
+                else runCatching {
+                    // Sin posiciones: el primer bloque de texto como título y el resto debajo
+                    val blocks = slide.textParagraphs.map { ps -> ps.map { p ->
+                        RPara(p.textRuns.map { r -> RRun(r.rawText.replace('\u000B', '\n').replace("\r", ""), r.isBold, r.isItalic) },
+                            null, 0, if (runCatching { p.isBullet }.getOrDefault(false)) '•' else null)
+                    } }.filter { b -> b.any { it.text.isNotBlank() } }
+                    blocks.firstOrNull()?.let { shapes += ImportedShape.Text(Frac(0.06f, 0.05f, 0.88f, 0.16f), it.map { p -> p.copy(runs = p.runs.map { r -> r.copy(sizePt = 36f) }) }) }
+                    blocks.drop(1).flatten().takeIf { it.isNotEmpty() }?.let { shapes += ImportedShape.Text(Frac(0.06f, 0.25f, 0.88f, 0.68f), it) }
+                }
                 ImportedSlide(shapes)
             }
             ImportedDeck(w, h, slides)
