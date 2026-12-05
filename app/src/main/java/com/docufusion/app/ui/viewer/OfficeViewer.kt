@@ -957,6 +957,7 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
     var fillMenu by remember { mutableStateOf(false) }
     var formatMenu by remember { mutableStateOf(false) }
     var catalog by remember { mutableStateOf(false) }
+    var tools by remember { mutableStateOf(false) }
     Surface(color = AppTheme.colors.card, shadowElevation = 8.dp, modifier = Modifier.imePadding()) {
         Column {
             HorizontalDivider(color = AppTheme.colors.line)
