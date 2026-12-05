@@ -30,7 +30,11 @@ run_pass() {  # $1 = prefijo
   shot "${1}0_inicio"
   open_doc "${1}1_word" A.docx application/vnd.openxmlformats-officedocument.wordprocessingml.document
   open_doc "${1}2_word_b" Anexo.docx application/vnd.openxmlformats-officedocument.wordprocessingml.document
-  open_doc "${1}3_pdf" Informe.pdf application/pdf
+  # PDF: se abre en el editor; tocar el título abre el cuadro para cambiar su texto
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Informe.pdf" -t application/pdf
+  sleep 9; shot "${1}3_pdf"
+  adb shell input tap $(( W * 30 / 100 )) $(( H * 39 / 100 )); sleep 3; shot "${1}3b_pdf_editar_linea"
+  adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 2
   open_doc "${1}4_pptx" P.pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
   open_doc "${1}5_xlsx" F.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
   adb shell am start -W -n $PKG/.app.MainActivity; sleep 5; shot "${1}6_lista"

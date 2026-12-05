@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -210,8 +212,9 @@ private fun PhoneRow(d: PhoneDoc, preview: Preview?, onClick: () -> Unit) {
 @Composable
 private fun AccessRequest(onAllow: () -> Unit) {
     val c = AppTheme.colors
-    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxWidth().heightIn(min = maxHeight).verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Box(Modifier.size(170.dp, 120.dp)) {
             DocSheet("Hoja", DocType.XLSX, null, Modifier.align(Alignment.CenterStart).rotate(-14f), size = 66)
             DocSheet("Informe", DocType.PDF, null, Modifier.align(Alignment.CenterEnd).rotate(12f), size = 66)
@@ -233,5 +236,6 @@ private fun AccessRequest(onAllow: () -> Unit) {
             Modifier.padding(top = 10.dp).clickable(onClick = onAllow), color = c.muted,
             style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
         )
+    }
     }
 }

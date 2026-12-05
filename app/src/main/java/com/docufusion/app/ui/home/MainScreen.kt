@@ -118,6 +118,8 @@ import com.docufusion.app.ui.theme.AppTheme
 import com.docufusion.app.ui.theme.tone
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import com.docufusion.app.ui.common.formatSize
 import java.util.Locale
 import com.docufusion.app.ui.theme.color
@@ -185,11 +187,11 @@ fun MainScreen(app: AppViewModel) {
                 )
                 NavigationBarItem(
                     selected = app.tab == MainTab.DOCS, onClick = { app.tab = MainTab.DOCS }, colors = itemColors,
-                    icon = { Icon(Icons.Filled.Forum, null) }, label = { Text("Documentos") },
+                    icon = { Icon(Icons.Filled.Forum, null) }, label = { NavLabel("Recientes") },
                 )
                 NavigationBarItem(
                     selected = app.tab == MainTab.PHONE, onClick = { app.tab = MainTab.PHONE }, colors = itemColors,
-                    icon = { Icon(Icons.Filled.PhoneAndroid, null) }, label = { Text("Teléfono") },
+                    icon = { Icon(Icons.Filled.PhoneAndroid, null) }, label = { NavLabel("Teléfono") },
                 )
                 NavigationBarItem(
                     selected = app.tab == MainTab.MERGE, onClick = { app.tab = MainTab.MERGE }, colors = itemColors,
@@ -198,11 +200,11 @@ fun MainScreen(app: AppViewModel) {
                             Icon(Icons.Filled.MergeType, null)
                         }
                     },
-                    label = { Text("Unir") },
+                    label = { NavLabel("Unir") },
                 )
                 NavigationBarItem(
                     selected = app.tab == MainTab.TOOLS, onClick = { app.tab = MainTab.TOOLS }, colors = itemColors,
-                    icon = { Icon(Icons.Filled.Build, null) }, label = { Text("Herramientas") },
+                    icon = { Icon(Icons.Filled.Build, null) }, label = { NavLabel("Funciones") },
                 )
             }
         },
@@ -236,6 +238,10 @@ fun MainScreen(app: AppViewModel) {
         }
     }
 }
+
+@Composable
+private fun NavLabel(text: String) = Text(text, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+    style = MaterialTheme.typography.labelMedium)
 
 /** Buscador siempre visible, en forma de píldora. */
 @Composable
@@ -347,8 +353,10 @@ private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit
 @Composable
 private fun EmptyState(hasAny: Boolean, onOpen: () -> Unit, onCreate: () -> Unit) {
     val c = AppTheme.colors
-    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center) {
+    // Desplazable: en pantallas bajas (o con letra grande) los botones nunca quedan aplastados.
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxWidth().heightIn(min = maxHeight).verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         if (!hasAny) {
             Box(Modifier.size(150.dp, 120.dp)) {
                 DocSheet("Informe", DocType.PPTX, null, Modifier.align(Alignment.CenterStart).rotate(-12f), size = 72)
@@ -371,7 +379,9 @@ private fun EmptyState(hasAny: Boolean, onOpen: () -> Unit, onCreate: () -> Unit
                 Text("Abrir documento")
             }
             OutlinedButton(onClick = onCreate, modifier = Modifier.fillMaxWidth()) { Text("Crear un Word", color = c.ink) }
+            Spacer(Modifier.height(72.dp))   // que el botón + no tape "Crear un Word"
         }
+    }
     }
 }
 
