@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.viewer
 
+import com.docufusion.app.ui.common.pinchZoom
+
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
 import com.docufusion.app.ui.theme.AppTheme
@@ -32,7 +34,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -520,7 +524,14 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
 
 @Composable
 private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().background(AppTheme.colors.workspace).wrapContentWidth().widthIn(max = 900.dp), contentPadding = PaddingValues(12.dp),
+    // Zoom con dos dedos: las diapositivas se agrandan y se desplazan también de lado
+    var z by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(AppTheme.colors.workspace).pinchZoom({ z }, 1f, 4f) { z = it }) {
+    val baseW = minOf(maxWidth, 900.dp)
+    val viewW = maxWidth
+    Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+    Box(Modifier.width(maxOf(viewW, baseW * z)).fillMaxHeight()) {
+    LazyColumn(Modifier.align(Alignment.TopCenter).width(baseW * z).fillMaxHeight(), contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         items((0 until deck.slideCount).toList(), key = { "$it-${vm.version}" }) { i ->
             val slide by produceState<Slide?>(null, i, vm.version) { value = vm.slide(i) }
@@ -577,6 +588,9 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                 }
             }
         }
+    }
+    }
+    }
     }
 }
 
@@ -818,7 +832,9 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
     val headerSel = DocType.XLSX.tone().copy(alpha = 0.22f)
     val line = if (ac.isDark) Color(0xFF2E3B46) else Color(0xFFD0D4D9)
     val cellBg = if (ac.isDark) ac.docPaper else Color.White
-    val widths = (0 until colCount).map { c -> ((sheet.columnWidths[c] ?: 11f) * 7.5f).coerceIn(48f, 320f).dp }
+    // Zoom con dos dedos: celdas y letra más grandes o más pequeñas
+    var z by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    val widths = (0 until colCount).map { c -> (((sheet.columnWidths[c] ?: 11f) * 7.5f).coerceIn(48f, 320f) * z).dp }
     val frozenCols = sheet.freezeCols.coerceIn(0, colCount - 1)
     val frozenRows = sheet.freezeRows
     val hScroll = rememberScrollState()
@@ -835,25 +851,25 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
         if ((c to rowIndex) in mergedInner) {
             // Parte de una combinación: si es la fila de inicio ya la dibujó la primera celda
             val m = sheet.merges.first { (c to rowIndex) in it }
-            if (rowIndex != m.r1) Box(Modifier.width(w).height(30.dp).background(cellBg))
+            if (rowIndex != m.r1) Box(Modifier.width(w).height(30.dp * z).background(cellBg))
             return
         }
         val cell = byIndex[rowIndex]?.cells?.get(c)
         val merge = mergeStart[c to rowIndex]
-        val width = if (merge != null) (merge.c1..merge.c2).fold(0.dp) { acc, k -> acc + (widths.getOrNull(k) ?: 82.dp) } else w
+        val width = if (merge != null) (merge.c1..merge.c2).fold(0.dp) { acc, k -> acc + (widths.getOrNull(k) ?: (82 * z).dp) } else w
         val selected = c == vm.selCol && rowIndex == vm.selRow
         val isFilterHeader = sheet.filter?.let { rowIndex == it.r1 && c in it.c1..it.c2 } == true
-        Box(Modifier.width(width).height(30.dp)
+        Box(Modifier.width(width).height(30.dp * z)
             .background(hex(cell?.fillHex)?.let { if (ac.isDark) it.copy(alpha = 0.5f).compositeOver(ac.docPaper) else it } ?: cellBg)
             .border(if (selected) 2.dp else 0.5.dp, if (selected) DocType.XLSX.tone() else line)
             .clickable { vm.selectCell(sheetIdx, c, rowIndex) },
             contentAlignment = when { cell?.centered == true || merge != null -> Alignment.Center; cell?.numeric == true -> Alignment.CenterEnd; else -> Alignment.CenterStart }) {
             cell?.bar?.let { f ->
-                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(f).height(22.dp).padding(start = 2.dp)
+                Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(f).height(22.dp * z).padding(start = 2.dp)
                     .background(hex(cell.barHex)?.copy(alpha = 0.55f) ?: Color(0x88638EC6), RoundedCornerShape(2.dp)))
             }
             if (cell != null) Text(cell.text, Modifier.padding(horizontal = 4.dp).padding(end = if (isFilterHeader) 18.dp else 0.dp),
-                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = (13 * z).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 fontWeight = if (cell.bold) FontWeight.Bold else FontWeight.Normal,
                 color = when { cell.isError -> Color(0xFFD32F2F); cell.fontHex != null -> hex(cell.fontHex) ?: ac.docInk; else -> ac.docInk })
             if (isFilterHeader) {
@@ -869,21 +885,21 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
     @Composable
     fun GridRow(rowIndex: Int) {
         Row {
-            Box(Modifier.width(44.dp).height(30.dp).background(if (rowIndex == vm.selRow) headerSel else header).border(0.5.dp, line),
+            Box(Modifier.width(44.dp).height(30.dp * z).background(if (rowIndex == vm.selRow) headerSel else header).border(0.5.dp, line),
                 contentAlignment = Alignment.Center) {
-                Text("${rowIndex + 1}", fontSize = 12.sp, color = if (rowIndex == vm.selRow) DocType.XLSX.tone() else ac.muted)
+                Text("${rowIndex + 1}", fontSize = (12 * z).sp, color = if (rowIndex == vm.selRow) DocType.XLSX.tone() else ac.muted)
             }
             for (c in 0 until frozenCols) CellBox(c, rowIndex, widths[c])
             Row(Modifier.horizontalScroll(hScroll)) { for (c in frozenCols until colCount) CellBox(c, rowIndex, widths[c]) }
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().pinchZoom({ z }, 0.5f, 2.5f) { z = it }) {
         Row {
-            Box(Modifier.width(44.dp).height(26.dp).background(header).border(0.5.dp, line))
-            @Composable fun Head(c: Int) = Box(Modifier.width(widths[c]).height(26.dp).background(if (c == vm.selCol) headerSel else header)
+            Box(Modifier.width(44.dp).height(26.dp * z).background(header).border(0.5.dp, line))
+            @Composable fun Head(c: Int) = Box(Modifier.width(widths[c]).height(26.dp * z).background(if (c == vm.selCol) headerSel else header)
                 .border(if (c == frozenCols - 1) 1.5.dp else 0.5.dp, line), contentAlignment = Alignment.Center) {
-                Text(XlsxBook.columnName(c), fontSize = 12.sp, color = if (c == vm.selCol) DocType.XLSX.tone() else ac.muted)
+                Text(XlsxBook.columnName(c), fontSize = (12 * z).sp, color = if (c == vm.selCol) DocType.XLSX.tone() else ac.muted)
             }
             for (c in 0 until frozenCols) Head(c)
             Row(Modifier.horizontalScroll(hScroll)) { for (c in frozenCols until colCount) Head(c) }
@@ -961,8 +977,10 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
     var catalog by remember { mutableStateOf(false) }
     var tools by remember { mutableStateOf(false) }
     Surface(color = AppTheme.colors.card, shadowElevation = 8.dp, modifier = Modifier.imePadding()) {
-        Column {
+        // Pestañas arriba y botones debajo, por encima de los botones del teléfono
+        Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = AppTheme.colors.line)
+            RibbonTabs(listOf("Inicio", "Fórmulas", "Insertar"), tab, tone, onTools = { tools = true }) { tab = it }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
                 when (tab) {
                     0 -> {
@@ -1000,7 +1018,6 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
                     }
                 }
             }
-            RibbonTabs(listOf("Inicio", "Fórmulas", "Insertar"), tab, tone, onTools = { tools = true }) { tab = it }
         }
     }
     if (catalog) FunctionCatalogDialog(onDismiss = { catalog = false }) { catalog = false; vm.insertFunction(it) }
@@ -1128,7 +1145,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     val pickAudio = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()) { u -> if (u != null) vm.addMedia(cur, u, video = false) }
     Surface(color = AppTheme.colors.card, shadowElevation = 8.dp) {
-        Column {
+        Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = AppTheme.colors.line)
             Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Diapositiva ${cur + 1} seleccionada", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = AppTheme.colors.muted)

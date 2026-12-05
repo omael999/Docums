@@ -18,9 +18,10 @@ private fun imageType(ext: String) = when (ext.lowercase()) {
 
 /** Crea un .docx a partir de bloques con formato (párrafos, títulos, listas, tablas e imágenes). */
 object DocxWriter {
-    private const val TEXT_WIDTH_TW = 9072   // A4 con márgenes de 2,5 cm
-
-    fun write(blocks: List<RBlock>, out: OutputStream) {
+    fun write(blocks: List<RBlock>, out: OutputStream, page: PageSpec? = null) {
+        // Ancho útil: A4 con márgenes de 2,5 cm si no se indica otra página
+        val TEXT_WIDTH_TW = page?.let { (it.widthTw - it.left - it.right).coerceAtLeast(1440) } ?: 9072
+        var breakNext = false
         val parts = BlankDocx.parts().toMutableMap()
         val media = LinkedHashMap<String, ByteArray>()
         val rels = StringBuilder()
@@ -57,24 +58,43 @@ object DocxWriter {
                 p.heading > 3 -> pr.append("""<w:pStyle w:val="Heading3"/>""")
                 p.list != null -> pr.append("""<w:pStyle w:val="ListParagraph"/>""")
             }
+            if (breakNext) { pr.append("<w:pageBreakBefore/>"); breakNext = false }
             if (p.list != null) pr.append("""<w:numPr><w:ilvl w:val="${p.level.coerceIn(0, 8)}"/><w:numId w:val="${if (p.list == '1') 2 else 1}"/></w:numPr>""")
+            if (p.spaceBeforePt != null || p.spaceAfterPt != null || p.lineSpacing != null) {
+                pr.append("<w:spacing")
+                p.spaceBeforePt?.let { pr.append(""" w:before="${(it * 20).toInt().coerceIn(0, 31680)}"""") }
+                p.spaceAfterPt?.let { pr.append(""" w:after="${(it * 20).toInt().coerceIn(0, 31680)}"""") }
+                p.lineSpacing?.let { pr.append(""" w:line="${(it * 240).toInt().coerceIn(120, 2400)}" w:lineRule="auto"""") }
+                pr.append("/>")
+            }
+            if (p.indentLeftPt != 0f || p.firstLinePt != 0f) {
+                pr.append("<w:ind")
+                if (p.indentLeftPt != 0f) pr.append(""" w:left="${(p.indentLeftPt * 20).toInt().coerceIn(-31680, 31680)}"""")
+                if (p.firstLinePt > 0f) pr.append(""" w:firstLine="${(p.firstLinePt * 20).toInt().coerceAtMost(31680)}"""")
+                else if (p.firstLinePt < 0f) pr.append(""" w:hanging="${(-p.firstLinePt * 20).toInt().coerceAtMost(31680)}"""")
+                pr.append("/>")
+            }
             p.align?.let { a -> if (a != "left") pr.append("""<w:jc w:val="${if (a == "both") "both" else a}"/>""") }
             return "<w:p>" + (if (pr.isNotEmpty()) "<w:pPr>$pr</w:pPr>" else "") + p.runs.joinToString("") { run(it) } + "</w:p>"
         }
 
+        fun pendingBreak() { if (breakNext) { body.append("""<w:p><w:r><w:br w:type="page"/></w:r></w:p>"""); breakNext = false } }
         for (b in blocks) when (b) {
+            is RBlock.PageBreak -> { if (breakNext) pendingBreak(); breakNext = body.isNotEmpty() }
             is RBlock.P -> body.append(para(b.para))
             is RBlock.Table -> {
+                pendingBreak()
                 val cols = b.rows.maxOfOrNull { it.size } ?: 0
                 if (cols == 0) continue
                 val w = TEXT_WIDTH_TW / cols
+                val widths = b.colsTw?.takeIf { it.size == cols && it.all { x -> x > 0 } } ?: List(cols) { w }
                 body.append("""<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>""")
-                repeat(cols) { body.append("""<w:gridCol w:w="$w"/>""") }
+                widths.forEach { body.append("""<w:gridCol w:w="$it"/>""") }
                 body.append("</w:tblGrid>")
                 for (row in b.rows) {
                     body.append("<w:tr>")
                     for (c in 0 until cols) {
-                        body.append("""<w:tc><w:tcPr><w:tcW w:w="$w" w:type="dxa"/></w:tcPr>""")
+                        body.append("""<w:tc><w:tcPr><w:tcW w:w="${widths[c]}" w:type="dxa"/></w:tcPr>""")
                         val ps = row.getOrNull(c).orEmpty()
                         if (ps.isEmpty()) body.append("<w:p/>") else ps.forEach { body.append(para(it)) }
                         body.append("</w:tc>")
@@ -84,6 +104,7 @@ object DocxWriter {
                 body.append("</w:tbl>")
             }
             is RBlock.Image -> {
+                pendingBreak()
                 val ext = b.ext.lowercase().let { if (it == "jpeg") "jpg" else it }
                 val name = "media/imagen${media.size + 1}.$ext"
                 media["word/$name"] = b.bytes
@@ -104,7 +125,11 @@ object DocxWriter {
         if (body.isEmpty()) body.append("<w:p/>")
 
         val blankDoc = parts.getValue("word/document.xml")
-        val sect = blankDoc.substring(blankDoc.indexOf("<w:sectPr"), blankDoc.indexOf("</w:body>"))
+        val sect = page?.let { pg ->
+            """<w:sectPr><w:pgSz w:w="${pg.widthTw}" w:h="${pg.heightTw}"${if (pg.widthTw > pg.heightTw) " w:orient=\"landscape\"" else ""}/>""" +
+                """<w:pgMar w:top="${pg.top}" w:right="${pg.right}" w:bottom="${pg.bottom}" w:left="${pg.left}" w:header="${(pg.top / 2).coerceAtLeast(200)}" w:footer="${(pg.bottom / 2).coerceAtLeast(200)}" w:gutter="0"/>""" +
+                """<w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr>"""
+        } ?: blankDoc.substring(blankDoc.indexOf("<w:sectPr"), blankDoc.indexOf("</w:body>"))
         parts["word/document.xml"] = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>$body$sect</w:body></w:document>"""
         // Listas: 1 = viñetas, 2 = numerada

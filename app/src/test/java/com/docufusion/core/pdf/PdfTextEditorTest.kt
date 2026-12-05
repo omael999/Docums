@@ -141,4 +141,22 @@ class PdfTextEditorTest {
         assertTrue(t, t.contains("WordArt Contorno negro"))
         assertTrue(t, t.contains("Hola mundo"))
     }
+
+    /** PDF -> Escribe: el texto, el tamaño de la página y un .docx válido para el validador. */
+    @Test fun convertsToEscribe() {
+        val src = sample()
+        val check = File("build/ooxml-check").apply { mkdirs() }
+        val outDocx = File(check, "pdf_como_escribe.docx")
+        val r = PdfToDocx.convert(tools, src, null, outDocx)
+        assertEquals(1, r.pages)
+        assertTrue(r.hasText)
+        com.docufusion.core.docx.DocxDocument.open(outDocx).use { d ->
+            val all = d.blocks().filterIsInstance<com.docufusion.core.docx.Block.Para>().joinToString("\n") { d.text(it.el) }
+            assertTrue(all, all.contains("Titulo rojo"))
+            assertTrue(all, all.contains("Hola mundo"))
+            val ps = d.pageSetup()
+            assertTrue("ancho ${ps.widthTwips}", abs(ps.widthTwips - 11906) < 60)
+        }
+        File(check, "pares_pdf.txt").writeText("pdf_como_escribe.docx|\n")
+    }
 }

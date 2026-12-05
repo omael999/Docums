@@ -1,5 +1,13 @@
 package com.docufusion.app.ui.pdf
 
+import androidx.compose.material.icons.filled.Description
+
+import androidx.compose.runtime.mutableFloatStateOf
+
+import com.docufusion.app.ui.common.pinchZoom
+
+import androidx.compose.foundation.layout.navigationBarsPadding
+
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.docufusion.app.ui.common.readable
 import android.app.Application
@@ -114,7 +122,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class SignTool(val label: String, val hint: String) {
-    EDIT("Editar texto", "Toca una línea para cambiar su texto, o un espacio vacío para escribir"),
+    EDIT("Editar texto", "Toca una línea para cambiar su texto. Para editarlo todo como un documento (párrafos que fluyen, páginas, encabezado y pie), usa «Como Escribe»."),
     TEXT("Texto", "Toca la página donde quieras escribir"),
     SIGN("Firma", "Toca donde quieras poner tu firma"),
     HIGHLIGHT("Resaltar", "Arrastra el dedo sobre lo que quieras resaltar"),
@@ -125,6 +133,8 @@ enum class SignTool(val label: String, val hint: String) {
 }
 
 class FillSignViewModel(app: Application) : AndroidViewModel(app) {
+    /** Zoom de las páginas (1 = ancho de la pantalla). */
+    var zoom by mutableFloatStateOf(1f)
     private val files = app.fileStore
     val tools = PdfTools(files.tempDir)
     var file: File? = null; private set
@@ -309,10 +319,20 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                 },
             )
         },
-        bottomBar = { SignToolbar(vm) { askSignature = true } },
+        bottomBar = { SignToolbar(vm, onAsText = {
+            val f = vm.file
+            if (f != null) app.editPdfAsText(f, vm.name, vm.uri, vm.password)
+        }) { askSignature = true } },
     ) { padding ->
         val thumbs = vm.thumbs
-        LazyColumn(Modifier.padding(padding).fillMaxHeight().readable(900.dp), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Zoom con dos dedos: las páginas se agrandan y se pueden recorrer también de lado
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize()
+            .pinchZoom({ vm.zoom }, 1f, 4f) { vm.zoom = it }) {
+        val baseW = minOf(maxWidth, 900.dp)
+        val viewW = maxWidth
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+        androidx.compose.foundation.layout.Box(Modifier.width(maxOf(viewW, baseW * vm.zoom)).fillMaxHeight()) {
+        LazyColumn(Modifier.align(Alignment.TopCenter).width(baseW * vm.zoom).fillMaxHeight(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Text(vm.tool.hint, Modifier.fillMaxWidth().background(c.card, RoundedCornerShape(12.dp)).padding(12.dp),
                     color = c.muted, style = MaterialTheme.typography.bodyMedium)
@@ -338,6 +358,9 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                         }
                     })
             }
+        }
+        }
+        }
         }
         BusyOverlay(vm.busy, "Guardando el PDF…")
     }
@@ -398,11 +421,20 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
 }
 
 @Composable
-private fun SignToolbar(vm: FillSignViewModel, onDrawSignature: () -> Unit) {
+private fun SignToolbar(vm: FillSignViewModel, onAsText: () -> Unit, onDrawSignature: () -> Unit) {
     val c = AppTheme.colors
     Surface(color = c.card, shadowElevation = 6.dp) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
+        Row(Modifier.navigationBarsPadding().fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Editar el PDF como un documento de Escribe (texto que fluye, páginas, encabezado…)
+            Column(
+                Modifier.width(92.dp).background(DocType.DOCX.tone().copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    .pointerInput(Unit) { detectTapGestures { onAsText() } }.padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Filled.Description, null, tint = DocType.DOCX.tone())
+                Text("Como Escribe", style = MaterialTheme.typography.labelMedium, color = DocType.DOCX.tone(), maxLines = 1)
+            }
             for (t in SignTool.entries) {
                 val selected = vm.tool == t
                 val icon = when (t) {
@@ -431,7 +463,8 @@ private fun SignToolbar(vm: FillSignViewModel, onDrawSignature: () -> Unit) {
 
 @Composable
 private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int, onPlace: (PdfEdit) -> Unit, onTap: (Offset) -> Unit) {
-    val bmp by produceState<Bitmap?>(null, thumbs, index) { value = thumbs?.renderLarge(index, 1200) }
+    val res = if (vm.zoom > 1.6f) 2200 else 1200
+    val bmp by produceState<Bitmap?>(null, thumbs, index, res) { value = thumbs?.renderLarge(index, res) }
     val sizePt by produceState<Pair<Float, Float>?>(null, thumbs, index) { value = thumbs?.pageSizePt(index) }
     val aspect = bmp?.let { it.width.toFloat() / it.height } ?: sizePt?.let { it.first / it.second } ?: 0.707f
     var dragStart by remember { mutableStateOf<Offset?>(null) }

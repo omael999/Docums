@@ -58,6 +58,9 @@ class DocxDocument private constructor(private val pkg: OoxmlPackage) : Closeabl
         fun open(file: File): DocxDocument = DocxDocument(OoxmlPackage.open(file))
         fun createBlank(): DocxDocument = DocxDocument(OoxmlPackage.fromParts(BlankDocx.parts()))
         private const val MAX_UNDO = 40
+        /** Marcas del número de página y del total en el texto de encabezados y pies. */
+        const val PAGE = ""
+        const val PAGES = ""
     }
 
     fun keyOf(e: Element): Long = keys.getOrPut(e) { nextKey++ }
@@ -974,6 +977,216 @@ class DocxDocument private constructor(private val pkg: OoxmlPackage) : Closeabl
     }
 
     // ------------------------------------------------------------------ guardar
+
+
+    // ------------------------------------------------------------------ encabezado y pie de página
+
+    /** Dónde va el número de página y con qué texto. */
+    enum class PageNumberStyle(val label: String) { NONE("Sin número"), NUMBER("1, 2, 3…"), PAGE_OF("Página 1 de 3") }
+
+    /** Una línea de encabezado o pie: [PAGE] y [PAGES] marcan el número de página y el total. */
+    data class HfLine(val text: String, val align: Alignment, val sizePt: Float, val bold: Boolean)
+
+    data class HeaderFooterInfo(
+        val header: List<HfLine>, val footer: List<HfLine>,
+        /** Hay imágenes u otros objetos que no se ven en el texto. */
+        val headerHasObjects: Boolean, val footerHasObjects: Boolean,
+        val differentFirst: Boolean,
+        val headerDistTwips: Int, val footerDistTwips: Int,
+        val pageNumbers: PageNumberStyle, val pageNumberAlign: Alignment,
+        /** Encabezado/pie de la primera página cuando es diferente. */
+        val firstHeader: List<HfLine> = emptyList(), val firstFooter: List<HfLine> = emptyList(),
+    ) {
+        /** Texto editable (sin la línea del número de página). */
+        val headerText: String get() = header.joinToString("\n") { it.text.replace(PAGE, "").replace(PAGES, "") }.trim()
+        val footerText: String get() = footer.filter { PAGE !in it.text }.joinToString("\n") { it.text }.trim()
+        val headerAlign: Alignment get() = header.firstOrNull()?.align ?: Alignment.LEFT
+        val footerAlign: Alignment get() = footer.firstOrNull { PAGE !in it.text }?.align ?: Alignment.LEFT
+    }
+
+    private val sectionProps: Element get() = body.childW("sectPr") ?: doc.w("sectPr").also { body.appendChild(it) }
+
+    private fun hfPart(sect: Element, kind: String, type: String): String? {
+        val ref = sect.childrenW("${kind}Reference").firstOrNull { (it.wAttr("type") ?: "default") == type } ?: return null
+        val id = ref.getAttributeNS(Ns.R, "id").ifEmpty { return null }
+        val rel = pkg.rels(mainPart).byId(id) ?: return null
+        return pkg.resolve(rel.targetPart)
+    }
+
+    private fun hfLines(part: String?): Pair<List<HfLine>, Boolean> {
+        if (part == null) return emptyList<HfLine>() to false
+        val root = runCatching { pkg.xml(part).documentElement }.getOrNull() ?: return emptyList<HfLine>() to false
+        val lines = ArrayList<HfLine>()
+        var objects = false
+        for (p in root.descendantsW("p")) {
+            if (generateSequence(p.parentNode) { it.parentNode }.any { (it as? Element)?.localName == "txbxContent" }) continue
+            val sb = StringBuilder()
+            var field: StringBuilder? = null   // código del campo que se está leyendo
+            var inResult = false
+            var fieldDepth = 0
+            fun visit(e: Element) {
+                for (c in e.childElements()) {
+                    if (c.namespaceURI != Ns.W) {
+                        if (c.localName == "AlternateContent") objects = true
+                        continue
+                    }
+                    when (c.localName) {
+                        "fldSimple" -> {
+                            val instr = c.wAttr("instr").orEmpty().trim().uppercase()
+                            when {
+                                instr.startsWith("PAGE") -> sb.append(PAGE)
+                                instr.startsWith("NUMPAGES") || instr.startsWith("SECTIONPAGES") -> sb.append(PAGES)
+                                else -> visit(c)
+                            }
+                        }
+                        "fldChar" -> when (c.wAttr("fldCharType")) {
+                            "begin" -> { fieldDepth++; if (fieldDepth == 1) { field = StringBuilder(); inResult = false } }
+                            "separate" -> if (fieldDepth == 1) {
+                                inResult = true
+                                val code = field.toString().trim().uppercase()
+                                when {
+                                    code.startsWith("PAGE") -> sb.append(PAGE)
+                                    code.startsWith("NUMPAGES") || code.startsWith("SECTIONPAGES") -> sb.append(PAGES)
+                                    else -> inResult = false.also { field = StringBuilder("·") }   // se muestra su resultado
+                                }
+                            }
+                            "end" -> { fieldDepth = (fieldDepth - 1).coerceAtLeast(0); if (fieldDepth == 0) { field = null; inResult = false } }
+                        }
+                        "instrText" -> if (fieldDepth == 1 && !inResult) field?.append(c.textContentOrEmpty())
+                        "t" -> {
+                            // Dentro de un campo de página, su resultado ya se cambió por la marca
+                            val pageField = fieldDepth > 0 && inResult
+                            if (!pageField) sb.append(c.textContentOrEmpty())
+                        }
+                        "tab", "ptab" -> sb.append('\t')
+                        "br", "cr" -> sb.append(' ')
+                        "drawing", "pict", "object" -> objects = true
+                        "r", "hyperlink", "smartTag", "ins", "customXml", "sdtContent" -> visit(c)
+                        "sdt" -> c.childW("sdtContent")?.let { visit(it) }
+                    }
+                }
+            }
+            visit(p)
+            val look = styles.paragraphLook(p)
+            val firstRun = p.descendantsW("r").firstOrNull { r -> r.childW("t") != null }
+            val rl = styles.runLook(p, firstRun)
+            val text = sb.toString().replace(Regex("\t+"), "   ").trim()
+            lines += HfLine(text, look.alignment, rl.sizePt, rl.bold)
+        }
+        while (lines.isNotEmpty() && lines.last().text.isBlank()) lines.removeAt(lines.size - 1)
+        while (lines.isNotEmpty() && lines.first().text.isBlank()) lines.removeAt(0)
+        return lines to objects
+    }
+
+    fun headerFooter(): HeaderFooterInfo {
+        val sect = body.childW("sectPr")
+        val (h, hObj) = hfLines(sect?.let { hfPart(it, "header", "default") })
+        val (f, fObj) = hfLines(sect?.let { hfPart(it, "footer", "default") })
+        val first = sect?.childW("titlePg")?.let { it.wAttr("val") != "0" && it.wAttr("val") != "false" } == true
+        val m = sect?.childW("pgMar")
+        val numLine = f.firstOrNull { PAGE in it.text }
+        val numStyle = when {
+            numLine == null -> PageNumberStyle.NONE
+            PAGES in numLine.text -> PageNumberStyle.PAGE_OF
+            else -> PageNumberStyle.NUMBER
+        }
+        return HeaderFooterInfo(h, f, hObj, fObj, first,
+            m?.wAttr("header")?.toIntOrNull() ?: 708, m?.wAttr("footer")?.toIntOrNull() ?: 708,
+            numStyle, numLine?.align ?: Alignment.CENTER,
+            if (first && sect != null) hfLines(hfPart(sect, "header", "first")).first else emptyList(),
+            if (first && sect != null) hfLines(hfPart(sect, "footer", "first")).first else emptyList())
+    }
+
+    private fun jcOf(a: Alignment) = when (a) { Alignment.CENTER -> "center"; Alignment.RIGHT -> "right"; Alignment.JUSTIFY -> "both"; else -> "left" }
+
+    /** Crea el XML de un encabezado ("hdr") o pie ("ftr") con [text] y, si se pide, el número de página. */
+    private fun hfXml(root: String, text: String, align: Alignment, number: PageNumberStyle, numberAlign: Alignment): org.w3c.dom.Document {
+        val d = Xml.parse(("<w:$root xmlns:w=\"${Ns.W}\" xmlns:r=\"${Ns.R}\"/>").toByteArray())
+        val top = d.documentElement
+        fun para(a: Alignment): Element {
+            val p = d.w("p"); val pPr = d.w("pPr")
+            val jc = d.w("jc"); jc.setW("val", jcOf(a)); pPr.appendChild(jc)
+            val sp = d.w("spacing"); sp.setW("after", "0"); sp.setW("line", "240"); sp.setW("lineRule", "auto")
+            pPr.insertBefore(sp, jc)
+            p.appendChild(pPr); top.appendChild(p); return p
+        }
+        fun run(p: Element, t: String) {
+            val r = d.w("r"); val te = d.w("t"); te.setAttributeNS(Ns.XML, "xml:space", "preserve"); te.textContent = Xml.sanitize(t)
+            r.appendChild(te); p.appendChild(r)
+        }
+        fun field(p: Element, code: String, shown: String) {
+            fun fc(type: String) { val r = d.w("r"); val f = d.w("fldChar"); f.setW("fldCharType", type); r.appendChild(f); p.appendChild(r) }
+            fc("begin")
+            val r = d.w("r"); val it = d.w("instrText"); it.setAttributeNS(Ns.XML, "xml:space", "preserve"); it.textContent = " $code "
+            r.appendChild(it); p.appendChild(r)
+            fc("separate"); run(p, shown); fc("end")
+        }
+        if (text.isNotBlank()) for (line in text.trimEnd().split('\n')) run(para(align), line)
+        when (number) {
+            PageNumberStyle.NONE -> {}
+            PageNumberStyle.NUMBER -> field(para(numberAlign), "PAGE", "1")
+            PageNumberStyle.PAGE_OF -> {
+                val p = para(numberAlign)
+                run(p, "Página "); field(p, "PAGE", "1"); run(p, " de "); field(p, "NUMPAGES", "1")
+            }
+        }
+        if (top.childElements().isEmpty()) para(align)
+        return d
+    }
+
+    /** Pone (o quita, si queda vacío) el encabezado o pie [kind] de tipo [type] en todas las secciones. */
+    private fun setHf(kind: String, type: String, xml: org.w3c.dom.Document?) {
+        val sections = allSections().ifEmpty { listOf(sectionProps) }
+        val rels = pkg.rels(mainPart)
+        // Las partes anteriores se conservan (sin referencias): así "Deshacer" nunca deja un enlace roto
+        sections.forEach { s -> s.childrenW("${kind}Reference").filter { (it.wAttr("type") ?: "default") == type }.forEach { it.remove() } }
+        if (xml == null) return
+        val name = pkg.uniqueName("word/${kind}_docums${if (type == "default") "" else "_$type"}.xml")
+        pkg.putXml(name, xml)
+        pkg.registerContentType(name, "application/vnd.openxmlformats-officedocument.wordprocessingml.$kind+xml")
+        val id = rels.addToPart(if (kind == "header") RelType.HEADER else RelType.FOOTER, name)
+        for (s in sections) {
+            val ref = doc.w("${kind}Reference"); ref.setW("type", type)
+            ref.setAttributeNS(Ns.R, "r:id", id)
+            // Las referencias van al principio de sectPr
+            val firstOther = s.childElements().firstOrNull { !it.isW("headerReference") && !it.isW("footerReference") }
+            if (firstOther != null) s.insertBefore(ref, firstOther) else s.appendChild(ref)
+        }
+    }
+
+    /** Cambia el encabezado (texto vacío lo quita). */
+    fun setHeader(text: String, align: Alignment) {
+        setHf("header", "default", if (text.isBlank()) null else hfXml("hdr", text, align, PageNumberStyle.NONE, align))
+    }
+
+    /** Cambia el pie de página: texto y número de página. */
+    fun setFooter(text: String, align: Alignment, number: PageNumberStyle, numberAlign: Alignment) {
+        setHf("footer", "default",
+            if (text.isBlank() && number == PageNumberStyle.NONE) null else hfXml("ftr", text, align, number, numberAlign))
+    }
+
+    /** Primera página sin encabezado ni pie (portada). */
+    fun setDifferentFirst(on: Boolean) {
+        for (s in allSections().ifEmpty { listOf(sectionProps) }) {
+            s.childW("titlePg")?.remove()
+            if (on) setOrdered(s, doc.w("titlePg"), SchemaOrder.SECTPR)
+        }
+        if (on) {
+            setHf("header", "first", hfXml("hdr", "", Alignment.LEFT, PageNumberStyle.NONE, Alignment.LEFT))
+            setHf("footer", "first", hfXml("ftr", "", Alignment.LEFT, PageNumberStyle.NONE, Alignment.LEFT))
+        } else { setHf("header", "first", null); setHf("footer", "first", null) }
+    }
+
+    /** Distancia del encabezado al borde superior y del pie al inferior (twips). */
+    fun setHeaderFooterDistance(headerTwips: Int, footerTwips: Int) {
+        for (s in allSections().ifEmpty { listOf(sectionProps) }) {
+            val m = ensureOrdered(s, "pgMar", SchemaOrder.SECTPR)
+            m.setW("header", headerTwips.coerceIn(0, 7200).toString()); m.setW("footer", footerTwips.coerceIn(0, 7200).toString())
+            if (m.wAttr("top") == null) m.setW("top", "1440"); if (m.wAttr("bottom") == null) m.setW("bottom", "1440")
+            if (m.wAttr("left") == null) m.setW("left", "1440"); if (m.wAttr("right") == null) m.setW("right", "1440")
+            if (m.wAttr("gutter") == null) m.setW("gutter", "0")
+        }
+    }
 
     fun save(out: OutputStream) = pkg.save(out)
 

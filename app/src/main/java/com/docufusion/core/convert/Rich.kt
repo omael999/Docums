@@ -20,6 +20,12 @@ data class RPara(
     /** null = sin lista; '•' viñetas; '1' numerada. */
     val list: Char? = null,
     val level: Int = 0,
+    /** Sangría izquierda y de primera línea, espacio antes/después (puntos) e interlineado (1 = sencillo). */
+    val indentLeftPt: Float = 0f,
+    val firstLinePt: Float = 0f,
+    val spaceBeforePt: Float? = null,
+    val spaceAfterPt: Float? = null,
+    val lineSpacing: Float? = null,
 ) {
     val text: String get() = runs.joinToString("") { it.text }
 }
@@ -27,7 +33,9 @@ data class RPara(
 sealed class RBlock {
     data class P(val para: RPara) : RBlock()
     /** Tabla: filas de celdas, cada celda con sus párrafos. */
-    data class Table(val rows: List<List<List<RPara>>>) : RBlock()
+    data class Table(val rows: List<List<List<RPara>>>, val colsTw: List<Int>? = null) : RBlock()
+    /** Salto de página: el siguiente bloque empieza en una página nueva. */
+    object PageBreak : RBlock()
     data class Image(val bytes: ByteArray, val ext: String, val widthEmu: Long, val heightEmu: Long) : RBlock()
 }
 
@@ -47,3 +55,6 @@ object Units {
 
 internal fun esc(t: String) = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
     .filter { it == '\t' || it == '\n' || it == '\r' || it >= ' ' }
+
+/** Tamaño de la página y márgenes, en twips (567 = 1 cm). */
+data class PageSpec(val widthTw: Int, val heightTw: Int, val top: Int, val bottom: Int, val left: Int, val right: Int)

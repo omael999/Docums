@@ -1,5 +1,10 @@
 package com.docufusion.app.ui.common
 
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.pointerInput
 import android.app.Application
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -272,3 +277,22 @@ fun WhiteStatusBarIcons() {
 fun Modifier.readable(max: androidx.compose.ui.unit.Dp = 840.dp): Modifier =
     this.fillMaxWidth().wrapContentWidth(androidx.compose.ui.Alignment.CenterHorizontally)
         .widthIn(max = max).fillMaxWidth()
+
+/**
+ * Zoom con dos dedos. Solo actúa cuando hay dos o más dedos en la pantalla: con uno se sigue
+ * desplazando, tocando y escribiendo como siempre.
+ */
+fun Modifier.pinchZoom(zoom: () -> Float, min: Float = 0.5f, max: Float = 3f, onZoom: (Float) -> Unit): Modifier =
+    this.pointerInput(min, max) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            do {
+                val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } >= 2) {
+                    val z = event.calculateZoom()
+                    if (z != 1f && !z.isNaN()) onZoom((zoom() * z).coerceIn(min, max))
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }

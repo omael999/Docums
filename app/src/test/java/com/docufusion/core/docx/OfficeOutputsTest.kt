@@ -203,6 +203,23 @@ class OfficeOutputsTest {
         pptx("convertido_odp.pptx", com.docufusion.core.convert.OdpImport.read(File(samples, "P.odp")))
         pptx("convertido_ppt.pptx", com.docufusion.core.convert.LegacyImport.ppt(File(samples, "P.ppt")))
 
+        // Encabezado, pie con "Página X de Y" y portada sin encabezado
+        DocxDocument.open(res("A.docx")).use { d ->
+            d.setHeader("Informe trimestral\nDocums", Alignment.RIGHT)
+            d.setFooter("Confidencial", Alignment.LEFT, DocxDocument.PageNumberStyle.PAGE_OF, Alignment.CENTER)
+            d.setDifferentFirst(true)
+            d.setHeaderFooterDistance(500, 600)
+            val last = d.blocks().filterIsInstance<Block.Para>().last().el
+            d.insertPageBreakAfter(last)
+            File(out, "word_encabezado_pie.docx").outputStream().use { d.save(it) }
+        }
+        DocxDocument.open(File(out, "word_encabezado_pie.docx")).use { d ->
+            val hf = d.headerFooter()
+            check(hf.headerText == "Informe trimestral\nDocums") { hf.toString() }
+            check(hf.pageNumbers == DocxDocument.PageNumberStyle.PAGE_OF && hf.differentFirst) { hf.toString() }
+        }
+        record("word_encabezado_pie.docx", a)
+
         File(out, "pares.txt").writeText(pairs.toString())
     }
 }

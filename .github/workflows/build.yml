@@ -76,7 +76,9 @@ jobs:
           dotnet-version: "8.0.x"
 
       - name: Validar con el Open XML SDK de Microsoft (que se abra bien en Office)
-        run: dotnet run --project tools/ooxml-validator -c Release -- app/build/ooxml-check/pares.txt
+        run: |
+          cat app/build/ooxml-check/pares_*.txt >> app/build/ooxml-check/pares.txt 2>/dev/null || true
+          dotnet run --project tools/ooxml-validator -c Release -- app/build/ooxml-check/pares.txt
 
       - name: Abrir cada documento en LibreOffice (que se vea igual en la PC)
         run: |

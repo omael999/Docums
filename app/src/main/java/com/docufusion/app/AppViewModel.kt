@@ -22,7 +22,8 @@ import java.io.File
 sealed interface Screen {
     data object Main : Screen
     /** file == null => documento nuevo en blanco */
-    data class Editor(val file: File?, val name: String, val uri: Uri?) : Screen
+    /** [fromPdf]: documento sacado de un PDF; "Guardar" crea un PDF en [pdfTarget] (o pregunta dónde). */
+    data class Editor(val file: File?, val name: String, val uri: Uri?, val fromPdf: Boolean = false, val pdfTarget: Uri? = null) : Screen
     data class Organizer(val file: File, val name: String, val uri: Uri?) : Screen
     data class Tool(val tool: PdfTool, val input: LocalFile? = null) : Screen
     data class Viewer(val file: File, val name: String, val type: DocType, val uri: Uri? = null) : Screen
@@ -149,6 +150,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             DocType.LEGACY_OFFICE -> convertAndOpen(f)
             DocType.UNKNOWN -> error = "Tipo de archivo no compatible: ${f.name}"
+        }
+    }
+
+    /**
+     * Abre un PDF en Escribe para cambiarlo con texto que fluye (párrafos, tablas, imágenes…).
+     * "Guardar" crea un PDF nuevo junto al original ("nombre (editado).pdf"); el original no cambia.
+     */
+    fun editPdfAsText(f: File, name: String, uri: Uri?, password: String?) {
+        viewModelScope.launch {
+            busy = true
+            try {
+                val base = name.substringBeforeLast('.').ifBlank { "Documento" }
+                val (out, res) = withContext(Dispatchers.IO) {
+                    val tmp = files.newExportFile("$base.docx")
+                    val r = com.docufusion.core.pdf.PdfToDocx.convert(com.docufusion.core.pdf.PdfTools(files.tempDir), f, password, tmp)
+                    // Encabezado, pie y números de página que se repetían en el PDF
+                    if (r.header != null || r.footer != null || r.pageNumbers) {
+                        val fixed = files.newExportFile("$base.docx")
+                        runCatching {
+                            com.docufusion.core.docx.DocxDocument.open(tmp).use { d ->
+                                r.header?.let { d.setHeader(it, com.docufusion.core.docx.Alignment.CENTER) }
+                                d.setFooter(r.footer.orEmpty(), com.docufusion.core.docx.Alignment.CENTER,
+                                    if (r.pageNumbers) com.docufusion.core.docx.DocxDocument.PageNumberStyle.NUMBER else com.docufusion.core.docx.DocxDocument.PageNumberStyle.NONE,
+                                    com.docufusion.core.docx.Alignment.CENTER)
+                                fixed.outputStream().buffered().use { d.save(it) }
+                            }
+                        }.onSuccess { tmp.delete() }.getOrNull()?.let { fixed to r } ?: (tmp to r)
+                    } else tmp to r
+                }
+                // Destino al guardar: junto al original, sin pisar nada
+                val target = uri?.takeIf { it.scheme == "file" }?.path?.let { File(it) }?.parentFile?.let { dir ->
+                    var t = File(dir, "$base (editado).pdf"); var n = 2
+                    while (t.exists()) { t = File(dir, "$base (editado $n).pdf"); n++ }
+                    Uri.fromFile(t)
+                }
+                info = if (!res.hasText) "Este PDF no tiene texto que se pueda leer (parece escaneado): sus páginas se abren como imágenes."
+                    else "Abierto como Escribe: cambia el texto libremente. Al guardar se crea " +
+                        (target?.lastPathSegment?.let { "\"$it\"" } ?: "un PDF nuevo") + " y el original no cambia."
+                push(Screen.Editor(out, "$base.pdf", null, fromPdf = true, pdfTarget = target))
+            } catch (e: com.docufusion.core.pdf.PdfPasswordRequiredException) {
+                error = "Este PDF tiene contraseña: ábrelo primero con ella."
+            } catch (e: Exception) {
+                android.util.Log.e("Docums", "PDF a Escribe", e)
+                error = "No se pudo abrir \"$name\" como Escribe: ${e.message ?: "error desconocido"}"
+            } catch (e: OutOfMemoryError) {
+                error = "\"$name\" es demasiado grande para abrirlo como Escribe en este teléfono."
+            } finally { busy = false }
         }
     }
 

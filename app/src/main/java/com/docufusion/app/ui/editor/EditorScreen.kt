@@ -1,6 +1,24 @@
 @file:Suppress("DEPRECATION")
 package com.docufusion.app.ui.editor
 
+import androidx.compose.ui.unit.sp
+
+import androidx.compose.foundation.verticalScroll
+
+import androidx.compose.foundation.layout.height
+
+import androidx.compose.material.icons.filled.Tag
+
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+
+import androidx.compose.material.icons.filled.VerticalAlignTop
+
+import com.docufusion.app.ui.common.pinchZoom
+
+import androidx.compose.ui.layout.onSizeChanged
+
+import androidx.compose.foundation.layout.navigationBarsPadding
+
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.docufusion.app.ui.common.readable
 import androidx.compose.material.icons.filled.Notes
@@ -129,7 +147,11 @@ private val HIGHLIGHT_COLORS = listOf(null to "Ninguno", "yellow" to "Amarillo",
 fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
     com.docufusion.app.ui.common.WhiteStatusBarIcons()
     val vm: EditorViewModel = viewModel(key = "editor:" + (screen.file?.absolutePath ?: "blank:${screen.hashCode()}"))
-    LaunchedEffect(screen) { vm.load(screen.file, screen.name, screen.uri) }
+    LaunchedEffect(screen) {
+        vm.fromPdf = screen.fromPdf
+        if (screen.fromPdf && vm.pdfTarget == null) vm.pdfTarget = screen.pdfTarget
+        vm.load(screen.file, screen.name, screen.uri)
+    }
     val context = LocalContext.current
     val store = (context.applicationContext as Application).fileStore
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -139,6 +161,7 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
     var menu by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
+    var hfDialog by remember { mutableStateOf(false) }
 
     fun recordSaved(f: java.io.File) = app.record(f, vm.title, DocType.DOCX, "Editado", vm.sourceUri)
 
@@ -147,6 +170,17 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
             vm.title = store.displayName(uri)
             recordSaved(f)
         }
+    }
+    val baseName = vm.title.substringBeforeLast('.').ifBlank { vm.title }
+    fun recordPdf(f: java.io.File, uri: android.net.Uri) = app.record(f, "$baseName.pdf", DocType.PDF, if (vm.fromPdf) "Editado como Escribe" else "Guardado como PDF", uri)
+    val savePdfAs = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(Mime.PDF)) { uri ->
+        if (uri != null) vm.savePdf(uri) { recordPdf(it, uri) }
+    }
+    /** Guardar: en un PDF si el documento viene de uno; si no, en el .docx de siempre. */
+    fun saveNow() {
+        if (vm.fromPdf) { val t = vm.pdfTarget; if (t != null) vm.savePdf(t) { recordPdf(it, t) } else savePdfAs.launch("$baseName (editado).pdf") }
+        else if (vm.sourceUri == null) saveAs.launch(vm.title.let { if (it.endsWith(".docx", true)) it else "$it.docx" })
+        else vm.save { recordSaved(it) }
     }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.insertImage(uri)
@@ -172,7 +206,8 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                     }
                 },
                 title = {
-                    com.docufusion.app.ui.common.RenamableTitle(vm.title, if (vm.dirty) "Cambios sin guardar" else "Guardado") { newBase ->
+                    com.docufusion.app.ui.common.RenamableTitle(vm.title,
+                        (if (vm.fromPdf) "PDF · " else "") + (if (vm.dirty) "Cambios sin guardar" else "Guardado") + " · ${vm.pageCount} pág.") { newBase ->
                         val base = if (vm.title.contains('.')) vm.title else vm.title + ".docx"
                         app.rename(screen.file, base, vm.sourceUri, newBase) { n, u -> vm.renamed(n, u) }
                     }
@@ -182,23 +217,28 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                     @Suppress("UNUSED_VARIABLE") val v = vm.version
                     IconButton(onClick = vm::undo, enabled = d?.canUndo == true) { Icon(Icons.Filled.Undo, "Deshacer") }
                     IconButton(onClick = vm::redo, enabled = d?.canRedo == true) { Icon(Icons.Filled.Redo, "Rehacer") }
-                    IconButton(onClick = {
-                        if (vm.sourceUri == null) saveAs.launch(vm.title.let { if (it.endsWith(".docx", true)) it else "$it.docx" })
-                        else vm.save { recordSaved(it) }
-                    }) { Icon(Icons.Filled.Save, "Guardar") }
+                    IconButton(onClick = { saveNow() }) { Icon(Icons.Filled.Save, "Guardar") }
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más") }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem(text = { Text("Guardar como…") }, onClick = {
-                                menu = false; saveAs.launch(vm.title.let { if (it.endsWith(".docx", true)) it else "$it.docx" })
+                            DropdownMenuItem(text = { Text(if (vm.fromPdf) "Guardar como Escribe (.docx)…" else "Guardar como…") }, onClick = {
+                                menu = false; saveAs.launch("$baseName.docx")
                             })
+                            DropdownMenuItem(text = { Text("Guardar como PDF…") }, onClick = {
+                                menu = false; savePdfAs.launch("$baseName.pdf")
+                            })
+                            DropdownMenuItem(text = { Text("Compartir como PDF") }, onClick = {
+                                menu = false
+                                scope.launch { vm.renderPdf()?.let { context.startActivity(store.shareIntent(listOf(it), Mime.PDF)) } }
+                            })
+                            DropdownMenuItem(text = { Text("Encabezado y pie de página") }, onClick = { menu = false; hfDialog = true })
                             DropdownMenuItem(text = { Text("Compartir") }, onClick = {
                                 menu = false
                                 scope.launch { vm.saveToFile()?.let { context.startActivity(store.shareIntent(listOf(it), Mime.DOCX)) } }
                             })
                             DropdownMenuItem(text = { Text("Buscar y reemplazar") }, leadingIcon = { Icon(Icons.Filled.Search, null) },
                                 onClick = { menu = false; showFind = true })
-                            DropdownMenuItem(text = { Text("Acercar") }, onClick = { vm.zoom = (vm.zoom + 0.15f).coerceAtMost(2f) })
+                            DropdownMenuItem(text = { Text("Acercar (o pellizca con dos dedos)") }, onClick = { vm.zoom = (vm.zoom + 0.15f).coerceAtMost(2.2f) })
                             DropdownMenuItem(text = { Text("Alejar") }, onClick = { vm.zoom = (vm.zoom - 0.15f).coerceAtLeast(0.6f) })
                             DropdownMenuItem(text = { Text("Contar palabras") }, onClick = {
                                 menu = false; vm.message = "${vm.wordCount()} palabras"
@@ -209,27 +249,54 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = { FormatToolbar(vm, onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, onFind = { showFind = true }) },
+        bottomBar = { FormatToolbar(vm, onPickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onFind = { showFind = true }, onHeaderFooter = { hfDialog = true }) },
     ) { padding ->
-        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize().background(AppTheme.colors.workspace)) {
-            // La "hoja" de papel: los márgenes laterales son proporcionales a los del documento
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize().background(AppTheme.colors.workspace)
+            .pinchZoom({ vm.zoom }, 0.6f, 2.2f) { vm.zoom = it }) {
+            // La "hoja" de papel: márgenes proporcionales a los del documento
             val ps = vm.pageSetup
             // En tablets o en horizontal, la hoja no se estira más de lo cómodo
             val paperW = minOf(maxWidth, 820.dp) - 20.dp
-            val padL = ps?.let { (paperW * (it.left.toFloat() / it.widthTwips)).coerceIn(10.dp, 64.dp) } ?: 18.dp
-            val padR = ps?.let { (paperW * (it.right.toFloat() / it.widthTwips)).coerceIn(10.dp, 64.dp) } ?: 18.dp
+            val pageWTw = (ps?.widthTwips ?: 11906).toFloat()
+            fun tw(t: Int) = paperW * (t / pageWTw)
+            val padL = ps?.let { tw(it.left).coerceIn(10.dp, 64.dp) } ?: 18.dp
+            val padR = ps?.let { tw(it.right).coerceIn(10.dp, 64.dp) } ?: 18.dp
+            val topM = tw(ps?.top ?: 1440).coerceIn(30.dp, 90.dp)
+            val botM = tw(ps?.bottom ?: 1440).coerceIn(30.dp, 90.dp)
+            val minBody = ps?.let { tw(it.heightTwips - it.top - it.bottom) } ?: (paperW * 1.18f)
+            val entries = remember(vm.blocks, vm.pageOfBlock) { pageEntries(vm.blocks, vm.pageOfBlock) }
+            val heights = remember { androidx.compose.runtime.mutableStateMapOf<Long, Int>() }
+            val density = androidx.compose.ui.platform.LocalDensity.current
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxHeight().readable(820.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
             ) {
-                items(vm.blocks, key = { it.key }) { b ->
-                    Surface(color = AppTheme.colors.docPaper, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
-                        Box(Modifier.padding(start = padL, end = padR)) { BlockView(vm, b) }
+                items(entries, key = { it.key }, contentType = { it.javaClass.simpleName }) { e ->
+                    when (e) {
+                        is PageEntry.Top -> PageTop(vm, e.page, topM, tw(vm.headerFooter?.headerDistTwips ?: 708).coerceIn(6.dp, 60.dp), padL, padR) { hfDialog = true }
+                        is PageEntry.Blk -> Surface(color = AppTheme.colors.docPaper, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
+                            Box(Modifier.padding(start = padL, end = padR)
+                                .onSizeChanged { heights[e.block.key] = it.height }) { BlockView(vm, e.block) }
+                        }
+                        is PageEntry.End -> {
+                            val used = with(density) { e.blocks.sumOf { heights[it.key] ?: 0 }.toDp() }
+                            PageEnd(vm, e.page, (minBody - used).coerceAtLeast(if (e.last) 40.dp else 0.dp), botM,
+                                tw(vm.headerFooter?.footerDistTwips ?: 708).coerceIn(6.dp, 60.dp), padL, padR, e.last,
+                                onFooter = { hfDialog = true })
+                        }
                     }
                 }
-                item { Box(Modifier.fillMaxWidth().background(AppTheme.colors.docPaper).padding(40.dp).clickable { vm.insertParagraph() }) }
             }
+            // Página que se está viendo
+            val visiblePage by androidx.compose.runtime.remember(entries) {
+                androidx.compose.runtime.derivedStateOf { entries.getOrNull(listState.firstVisibleItemIndex)?.page ?: 0 }
+            }
+            if (vm.pageCount > 1) Text("Página ${visiblePage + 1} de ${vm.pageCount}",
+                Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color(0xCC1F2937), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                color = Color.White, style = MaterialTheme.typography.labelMedium)
         }
         BusyOverlay(vm.busy)
         ErrorDialog(vm.error) { vm.error = null; if (vm.doc == null) app.back() }
@@ -253,6 +320,9 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
     }
 
     if (showFind) FindReplaceDialog(vm) { showFind = false }
+    if (hfDialog) vm.headerFooter?.let { HeaderFooterDialog(it, onDismiss = { hfDialog = false }) { ht, ha, ft, fa, ns, na, first, hd, fd ->
+        hfDialog = false; vm.setHeaderFooter(ht, ha, ft, fa, ns, na, first, hd, fd)
+    } } ?: run { if (hfDialog) LaunchedEffect(Unit) { vm.message = "Espera a que se carguen las páginas"; hfDialog = false } }
     if (confirmExit) AlertDialog(
         onDismissRequest = { confirmExit = false },
         title = { Text("¿Guardar los cambios?") },
@@ -260,7 +330,11 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
         confirmButton = {
             Button(onClick = {
                 confirmExit = false
-                if (vm.sourceUri == null) saveAs.launch(vm.title) else vm.save { recordSaved(it); app.back() }
+                when {
+                    vm.fromPdf -> { val t = vm.pdfTarget; if (t != null) vm.savePdf(t) { recordPdf(it, t); app.back() } else savePdfAs.launch("$baseName (editado).pdf") }
+                    vm.sourceUri == null -> saveAs.launch(vm.title)
+                    else -> vm.save { recordSaved(it); app.back() }
+                }
             }) { Text("Guardar") }
         },
         dismissButton = {
@@ -316,7 +390,7 @@ private enum class RibbonTab(val label: String) { HOME("Inicio"), INSERT("Insert
 /** Cinta de opciones de Word, con pestañas como en Office. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: () -> Unit) {
+private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: () -> Unit, onHeaderFooter: () -> Unit) {
     @Suppress("UNUSED_VARIABLE") val v = vm.version
     @Suppress("UNUSED_VARIABLE") val s = vm.selection
     val ac = AppTheme.colors
@@ -330,8 +404,22 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: 
     }
 
     Surface(shadowElevation = 8.dp, color = ac.card, modifier = Modifier.imePadding()) {
-        Column {
+        // Pestañas arriba, botones debajo; y por encima de los botones del teléfono
+        Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = ac.line)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (t in RibbonTab.entries) {
+                    val sel = tab == t
+                    Text(t.label,
+                        Modifier.clip(RoundedCornerShape(10.dp)).clickable { tab = t }
+                            .background(if (sel) DocType.DOCX.tone().copy(alpha = 0.14f) else Color.Transparent)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        color = if (sel) DocType.DOCX.tone() else ac.muted,
+                        style = MaterialTheme.typography.labelLarge, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+            HorizontalDivider(color = ac.line.copy(alpha = 0.6f))
             when (tab) {
                 RibbonTab.HOME -> HomeRibbon(vm)
                 RibbonTab.INSERT -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
@@ -342,25 +430,16 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: 
                     RibbonAction(Icons.Filled.Link, "Enlace") { linkDialog = true }
                     RibbonAction(Icons.Filled.Today, "Fecha") { vm.insertDate() }
                     RibbonAction(Icons.Filled.LastPage, "Salto de página") { vm.insertPageBreak() }
+                    RibbonAction(Icons.Filled.VerticalAlignTop, "Encabezado") { onHeaderFooter() }
+                    RibbonAction(Icons.Filled.VerticalAlignBottom, "Pie de página") { onHeaderFooter() }
+                    RibbonAction(Icons.Filled.Tag, "Número de página") { onHeaderFooter() }
                 }
-                RibbonTab.LAYOUT -> LayoutRibbon(vm) { marginsDialog = true }
+                RibbonTab.LAYOUT -> LayoutRibbon(vm, onHeaderFooter) { marginsDialog = true }
                 RibbonTab.REVIEW -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
                     RibbonAction(Icons.Filled.Search, "Buscar y reemplazar") { onFind() }
                     RibbonAction(Icons.Filled.Spellcheck, "Contar palabras") { vm.message = "${vm.wordCount()} palabras" }
                     RibbonAction(Icons.Filled.Undo, "Deshacer") { vm.undo() }
                     RibbonAction(Icons.Filled.Redo, "Rehacer") { vm.redo() }
-                }
-            }
-            // Pestañas de la cinta
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (t in RibbonTab.entries) {
-                    val sel = tab == t
-                    Text(t.label,
-                        Modifier.clip(RoundedCornerShape(10.dp)).clickable { tab = t }
-                            .background(if (sel) DocType.DOCX.tone().copy(alpha = 0.14f) else Color.Transparent)
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        color = if (sel) DocType.DOCX.tone() else ac.muted,
-                        style = MaterialTheme.typography.labelLarge, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
         }
@@ -401,7 +480,7 @@ private fun ValueChip(label: String, value: String, onClick: () -> Unit) {
 private fun cmText(twips: Int): String = String.format(java.util.Locale("es", "ES"), "%.1f cm", twips / 566.93f).replace(",0 cm", " cm")
 
 @Composable
-private fun LayoutRibbon(vm: EditorViewModel, onMargins: () -> Unit) {
+private fun LayoutRibbon(vm: EditorViewModel, onHeaderFooter: () -> Unit, onMargins: () -> Unit) {
     val ps = vm.pageSetup ?: return
     val p = vm.active?.takeIf { it.parentNode != null }
     val look = remember(vm.version, p) { p?.let { vm.doc?.paragraphLook(it) } }
@@ -427,6 +506,14 @@ private fun LayoutRibbon(vm: EditorViewModel, onMargins: () -> Unit) {
         }
         ValueChip("Márgenes", if (setOf(ps.top, ps.bottom, ps.left, ps.right).size == 1) cmText(ps.top)
             else "${cmText(ps.top)} / ${cmText(ps.left)}") { onMargins() }
+        val hf = vm.headerFooter
+        ValueChip("Encabezado y pie", when {
+            hf == null -> "–"
+            hf.headerText.isBlank() && hf.footerText.isBlank() && hf.pageNumbers == com.docufusion.core.docx.DocxDocument.PageNumberStyle.NONE -> "Ninguno"
+            else -> listOfNotNull("Encabezado".takeIf { hf.headerText.isNotBlank() }, "pie".takeIf { hf.footerText.isNotBlank() },
+                "nº de página".takeIf { hf.pageNumbers != com.docufusion.core.docx.DocxDocument.PageNumberStyle.NONE }).joinToString(", ")
+                .replaceFirstChar { it.uppercase() }
+        }) { onHeaderFooter() }
         Box {
             ValueChip("Interlineado", look?.lineSpacing?.let { nf(it) } ?: look?.lineExactPt?.let { "${it.toInt()} pt exacto" } ?: "–") {
                 if (p == null) vm.message = "Toca un párrafo primero" else lineMenu = true
@@ -651,5 +738,161 @@ private fun FindReplaceDialog(vm: EditorViewModel, onDismiss: () -> Unit) {
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+    )
+}
+
+// ---------------------------------------------------------------------- páginas
+
+/** Elementos de la lista del editor: principio de página, bloque del documento y final de página. */
+private sealed class PageEntry(val key: Any, val page: Int) {
+    class Top(page: Int) : PageEntry("top-$page", page)
+    class Blk(val block: Block, page: Int) : PageEntry(block.key, page)
+    class End(page: Int, val blocks: List<Block>, val last: Boolean) : PageEntry("end-$page", page)
+}
+
+private fun pageEntries(blocks: List<Block>, pages: IntArray?): List<PageEntry> {
+    val usable = pages?.takeIf { it.size == blocks.size }
+    val out = ArrayList<PageEntry>()
+    var cur = 0
+    out += PageEntry.Top(0)
+    var onPage = ArrayList<Block>()
+    for ((i, b) in blocks.withIndex()) {
+        val p = usable?.get(i) ?: cur
+        if (p > cur && onPage.isNotEmpty()) {
+            out += PageEntry.End(cur, onPage, last = false)
+            cur = p
+            out += PageEntry.Top(cur)
+            onPage = ArrayList()
+        }
+        out += PageEntry.Blk(b, cur)
+        onPage += b
+    }
+    out += PageEntry.End(cur, onPage, last = true)
+    return out
+}
+
+private fun hfAlign(a: DocAlign) = when (a) {
+    DocAlign.CENTER -> androidx.compose.ui.text.style.TextAlign.Center
+    DocAlign.RIGHT -> androidx.compose.ui.text.style.TextAlign.End
+    else -> androidx.compose.ui.text.style.TextAlign.Start
+}
+
+@Composable
+private fun HfText(lines: List<com.docufusion.core.docx.DocxDocument.HfLine>, page: Int, total: Int, zoom: Float) {
+    for (l in lines) Text(
+        l.text.replace(com.docufusion.core.docx.DocxDocument.PAGE, (page + 1).toString())
+            .replace(com.docufusion.core.docx.DocxDocument.PAGES, total.toString()),
+        Modifier.fillMaxWidth(), textAlign = hfAlign(l.align), color = AppTheme.colors.muted,
+        fontSize = (l.sizePt.coerceIn(7f, 16f) * 0.9f * zoom).sp,
+        fontWeight = if (l.bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** Separación entre páginas y margen superior de la nueva, con su encabezado. */
+@Composable
+private fun PageTop(vm: EditorViewModel, page: Int, topMargin: androidx.compose.ui.unit.Dp, headerDist: androidx.compose.ui.unit.Dp,
+                    padL: androidx.compose.ui.unit.Dp, padR: androidx.compose.ui.unit.Dp, onHeader: () -> Unit) {
+    val hf = vm.headerFooter
+    Column(Modifier.fillMaxWidth()) {
+        if (page > 0) Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+            Text("Página ${page + 1}", style = MaterialTheme.typography.labelSmall, color = AppTheme.colors.muted)
+        }
+        Surface(color = AppTheme.colors.docPaper, shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().height(topMargin).clickable(onClick = onHeader).padding(start = padL, end = padR, top = headerDist)) {
+                val lines = if (hf != null && hf.differentFirst && page == 0) hf.firstHeader else hf?.header.orEmpty()
+                if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.zoom)
+                else if (page == 0) Text("Encabezado", color = AppTheme.colors.muted.copy(alpha = 0.35f), style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+/** Final de una página: relleno hasta el tamaño de la hoja y el pie de página. */
+@Composable
+private fun PageEnd(vm: EditorViewModel, page: Int, filler: androidx.compose.ui.unit.Dp, bottomMargin: androidx.compose.ui.unit.Dp,
+                    footerDist: androidx.compose.ui.unit.Dp, padL: androidx.compose.ui.unit.Dp, padR: androidx.compose.ui.unit.Dp,
+                    last: Boolean, onFooter: () -> Unit) {
+    val hf = vm.headerFooter
+    Column(Modifier.fillMaxWidth().padding(bottom = if (last) 24.dp else 0.dp)) {
+        Surface(color = AppTheme.colors.docPaper, shape = RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                // Tocar el espacio libre del final añade un párrafo
+                Box(Modifier.fillMaxWidth().height(filler).then(if (last) Modifier.clickable { vm.insertParagraph() } else Modifier))
+                Column(Modifier.fillMaxWidth().height(bottomMargin).clickable(onClick = onFooter).padding(start = padL, end = padR, bottom = footerDist),
+                    verticalArrangement = Arrangement.Bottom) {
+                    val lines = if (hf != null && hf.differentFirst && page == 0) hf.firstFooter else hf?.footer.orEmpty()
+                    if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.zoom)
+                    else if (page == 0) Text("Pie de página", color = AppTheme.colors.muted.copy(alpha = 0.35f), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+/** Encabezado, pie de página, número de página y portada. */
+@Composable
+private fun HeaderFooterDialog(
+    hf: com.docufusion.core.docx.DocxDocument.HeaderFooterInfo,
+    onDismiss: () -> Unit,
+    onApply: (String, DocAlign, String, DocAlign, com.docufusion.core.docx.DocxDocument.PageNumberStyle, DocAlign, Boolean, Float, Float) -> Unit,
+) {
+    var header by remember { mutableStateOf(hf.headerText) }
+    var headerAlign by remember { mutableStateOf(hf.headerAlign) }
+    var footer by remember { mutableStateOf(hf.footerText) }
+    var footerAlign by remember { mutableStateOf(hf.footerAlign) }
+    var numbers by remember { mutableStateOf(hf.pageNumbers) }
+    var numberAlign by remember { mutableStateOf(hf.pageNumberAlign) }
+    var first by remember { mutableStateOf(hf.differentFirst) }
+    fun f(t: Int) = String.format(java.util.Locale("es", "ES"), "%.2f", t / 566.93f).trimEnd('0').trimEnd(',')
+    var hd by remember { mutableStateOf(f(hf.headerDistTwips)) }
+    var fd by remember { mutableStateOf(f(hf.footerDistTwips)) }
+    fun parse(v: String) = v.replace(',', '.').toFloatOrNull()?.takeIf { it in 0f..10f }
+
+    @Composable
+    fun AlignRow(value: DocAlign, onChange: (DocAlign) -> Unit) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((a, icon, label) in listOf(Triple(DocAlign.LEFT, Icons.Filled.FormatAlignLeft, "Izquierda"),
+                Triple(DocAlign.CENTER, Icons.Filled.FormatAlignCenter, "Centro"), Triple(DocAlign.RIGHT, Icons.Filled.FormatAlignRight, "Derecha"))) {
+                androidx.compose.material3.FilterChip(value == a, { onChange(a) }, label = { Text(label) },
+                    leadingIcon = { Icon(icon, null, Modifier.size(18.dp)) })
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Encabezado y pie de página") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (hf.headerHasObjects || hf.footerHasObjects) Text("Si cambias el texto, se quitarán los logotipos o imágenes del encabezado o pie.",
+                    style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
+                OutlinedTextField(header, { header = it }, label = { Text("Encabezado (arriba de cada página)") }, modifier = Modifier.fillMaxWidth())
+                AlignRow(headerAlign) { headerAlign = it }
+                OutlinedTextField(footer, { footer = it }, label = { Text("Pie de página (abajo)") }, modifier = Modifier.fillMaxWidth())
+                AlignRow(footerAlign) { footerAlign = it }
+                HorizontalDivider()
+                Text("Número de página (en el pie)", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (n in com.docufusion.core.docx.DocxDocument.PageNumberStyle.entries)
+                        androidx.compose.material3.FilterChip(numbers == n, { numbers = n }, label = { Text(n.label) })
+                }
+                if (numbers != com.docufusion.core.docx.DocxDocument.PageNumberStyle.NONE) AlignRow(numberAlign) { numberAlign = it }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { first = !first }) {
+                    Checkbox(first, { first = it })
+                    Text("Primera página sin encabezado ni pie (portada)", style = MaterialTheme.typography.bodyMedium)
+                }
+                HorizontalDivider()
+                Text("Distancia al borde de la hoja (cm)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(hd, { hd = it }, label = { Text("Encabezado") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(fd, { fd = it }, label = { Text("Pie") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(header, headerAlign, footer, footerAlign, numbers, numberAlign, first, parse(hd) ?: 1.25f, parse(fd) ?: 1.25f) },
+                enabled = parse(hd) != null && parse(fd) != null) { Text("Aplicar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
 }

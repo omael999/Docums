@@ -77,7 +77,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 workingFile = file
                 doc = d
                 refresh(structure = true)
-                dirty = file == null
+                dirty = file == null || fromPdf
+                schedulePagination(0)
             } catch (e: Exception) {
                 error = e.message ?: "No se pudo abrir el documento"
             } catch (e: OutOfMemoryError) {
@@ -92,6 +93,90 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (labels) listLabels = d.listLabels()
         version++
         dirty = true
+        schedulePagination()
+    }
+
+    // ------------------------------------------------------------------ páginas
+
+    /** Página (desde 0) en la que empieza cada bloque, como al imprimir el documento. */
+    var pageOfBlock by mutableStateOf<IntArray?>(null); private set
+    var pageCount by mutableIntStateOf(1); private set
+    var headerFooter by mutableStateOf<DocxDocument.HeaderFooterInfo?>(null); private set
+    private var pagination: kotlinx.coroutines.Job? = null
+
+    /** Recalcula los saltos de página poco después del último cambio (sin frenar la escritura). */
+    private fun schedulePagination(delayMs: Long = 450) {
+        pagination?.cancel()
+        pagination = viewModelScope.launch {
+            kotlinx.coroutines.delay(delayMs)
+            val d = doc ?: return@launch
+            val snap = runCatching { DocSnapshotter.take(d, blocks, listLabels) }.getOrNull() ?: return@launch
+            headerFooter = snap.hf
+            val result = withContext(Dispatchers.Default) { runCatching { DocPaginator(snap).run() }.getOrNull() } ?: return@launch
+            if (snap.blocks.size == blocks.size) { pageOfBlock = result.blockPage; pageCount = result.pages.size }
+        }
+    }
+
+    // ------------------------------------------------------------------ encabezado y pie
+
+    fun setHeaderFooter(
+        headerText: String, headerAlign: Alignment, footerText: String, footerAlign: Alignment,
+        numbers: DocxDocument.PageNumberStyle, numberAlign: Alignment, differentFirst: Boolean,
+        headerDistCm: Float, footerDistCm: Float,
+    ) {
+        val d = doc ?: return
+        val old = d.headerFooter()
+        d.checkpoint(); typingIn = null
+        if (headerText.trim() != old.headerText || (headerText.isNotBlank() && headerAlign != old.headerAlign)) d.setHeader(headerText, headerAlign)
+        if (footerText.trim() != old.footerText || numbers != old.pageNumbers || (footerText.isNotBlank() && footerAlign != old.footerAlign) ||
+            (numbers != DocxDocument.PageNumberStyle.NONE && numberAlign != old.pageNumberAlign)) d.setFooter(footerText, footerAlign, numbers, numberAlign)
+        if (differentFirst != old.differentFirst) d.setDifferentFirst(differentFirst)
+        val hd = cm(headerDistCm); val fd = cm(footerDistCm)
+        if (kotlin.math.abs(hd - old.headerDistTwips) > 10 || kotlin.math.abs(fd - old.footerDistTwips) > 10) d.setHeaderFooterDistance(hd, fd)
+        refresh(structure = false, labels = false)
+        message = "Encabezado y pie de página actualizados"
+    }
+
+    // ------------------------------------------------------------------ PDF
+
+    /** El documento viene de un PDF: "Guardar" crea un PDF. */
+    var fromPdf by mutableStateOf(false)
+    /** Dónde se guarda el PDF (junto al original) o null para preguntar. */
+    var pdfTarget: Uri? = null
+
+    /** Genera el PDF del documento en un archivo temporal, con sus páginas reales. */
+    suspend fun renderPdf(): File? {
+        val d = doc ?: return null
+        busy = true
+        return try {
+            val snap = DocSnapshotter.take(d, blocks, listLabels)
+            withContext(Dispatchers.IO) {
+                val base = title.substringBeforeLast('.').ifBlank { "Documento" }
+                val f = files.newExportFile("$base.pdf")
+                f.outputStream().buffered().use { out -> DocPaginator(snap).writePdf(out) { part -> runCatching { d.readPart(part) }.getOrNull() } }
+                f
+            }
+        } catch (e: Exception) {
+            error = "No se pudo crear el PDF: ${e.message}"; null
+        } catch (e: OutOfMemoryError) {
+            error = "El documento es demasiado grande para crear el PDF en este teléfono."; null
+        } finally { busy = false }
+    }
+
+    /** Guarda el PDF en [target]; luego los siguientes "Guardar" van al mismo sitio. */
+    fun savePdf(target: Uri, onSaved: (File) -> Unit) {
+        viewModelScope.launch {
+            val f = renderPdf() ?: return@launch
+            runCatching { files.exportTo(f, target) }
+                .onSuccess {
+                    pdfTarget = target
+                    if (fromPdf) dirty = false
+                    message = "PDF guardado"
+                    runCatching { files.tryPersistPermission(target) }
+                    onSaved(f)
+                }
+                .onFailure { error = "No se pudo guardar el PDF: ${it.message}" }
+        }
     }
 
     // ------------------------------------------------------------------ escritura
