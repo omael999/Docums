@@ -71,7 +71,7 @@ fun ToolsSheet(title: String, tone: Color, sections: List<ToolSection>, onDismis
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (t in sec.items) {
                         Column(
-                            Modifier.width(104.dp).clip(RoundedCornerShape(14.dp)).background(c.paper)
+                            Modifier.width(98.dp).clip(RoundedCornerShape(14.dp)).background(c.paper)
                                 .clickable { scope.launch { state.hide() }.invokeOnCompletion { onDismiss(); t.onClick() } }
                                 .padding(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
