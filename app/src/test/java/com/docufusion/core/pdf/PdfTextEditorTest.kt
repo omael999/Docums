@@ -111,20 +111,20 @@ class PdfTextEditorTest {
         val edited = File(out, "informe_editado.pdf")
         tools.applyEdits(src, null, edited, listOf(
             // Letras que ya están en la fuente incrustada: se reutiliza la misma fuente
-            PdfEdit.ReplaceText(0, intro!!, "Introducción nueva"),
+            PdfEdit.ReplaceText(0, intro!!, "Título introductorio (1)"),
             // Con letras que la fuente incrustada no tiene: se usa la estándar más parecida
             PdfEdit.ReplaceText(0, normal, "Texto cambiado desde Docums: XYZ 2026 ¿bien?"),
         ))
         val t = text(edited)
-        assertTrue(t, t.contains("Introducción nueva"))
+        assertTrue(t, t.contains("Título introductorio (1)"))
         assertTrue(t, t.contains("Texto cambiado desde Docums: XYZ 2026 ¿bien?"))
         assertFalse(t, t.contains("Introducción B"))
         assertTrue(t, t.contains("Documento B - Anexo"))
         assertTrue(t, t.contains("Dos B"))
         val after = tools.textLines(edited, null, 0)
-        val nueva = after.first { it.text == "Introducción nueva" }
+        val nueva = after.first { it.text == "Título introductorio (1)" }
         assertTrue(abs(nueva.x - intro.x) < 0.003f && abs(nueva.y - intro.y) < 0.006f)
-        assertEquals(intro.fontName, nueva.fontName)
+        assertEquals("misma fuente incrustada", intro.fontName, nueva.fontName)
         File(out, "lineas.txt").writeText(after.joinToString("\n") { "${it.id}: ${it.text} [${it.fontName} ${it.sizePt}]" })
     }
 }
