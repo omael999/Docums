@@ -6,7 +6,14 @@ MODO=${1:-completo}
 PKG=com.docufusion
 DIR=/data/data/$PKG/files/muestras
 mkdir -p shots
-adb install -r Docums.apk
+# 1) El APK que se publica debe instalarse y abrir sin cerrarse
+adb install -r Docums.apk || { echo "El APK publicado no se instala"; exit 1; }
+adb shell am start -W -n $PKG/.app.MainActivity
+sleep 6
+adb shell "pidof $PKG || ps -A | grep $PKG || ps | grep $PKG" || { echo "El APK publicado se cierra al abrirlo"; adb logcat -d | grep -A20 "FATAL EXCEPTION"; exit 1; }
+adb shell am force-stop $PKG
+# 2) Para las pruebas se usa la versión de depuración (permite copiar muestras con run-as)
+adb install -r -d Docums-debug.apk
 adb shell run-as $PKG mkdir -p files/muestras
 for f in ci-samples/*.docx ci-samples/*.pptx ci-samples/*.xlsx ci-samples/*.pdf ci-samples/*.od? ci-samples/*.csv ci-samples/*.txt ci-samples/*.rtf ci-samples/*.doc ci-samples/*.xls ci-samples/*.ppt; do
   [ -f "$f" ] || continue

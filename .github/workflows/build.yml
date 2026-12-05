@@ -29,15 +29,19 @@ jobs:
           gradle-version: "8.11.1"
 
       - name: Compilar APK
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
+        run: gradle :app:assembleRelease :app:assembleDebug --stacktrace --no-daemon
 
       - name: Preparar APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Docums.apk
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk Docums.apk
+          cp app/build/outputs/apk/debug/app-debug.apk Docums-debug.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: Docums-apk
-          path: Docums.apk
+          path: |
+            Docums.apk
+            Docums-debug.apk
 
       - name: Publicar descarga
         uses: softprops/action-gh-release@v2

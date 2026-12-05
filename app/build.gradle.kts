@@ -12,8 +12,10 @@ android {
         applicationId = "com.docufusion"
         minSdk = 24   // Android 7.0 o superior
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // Cada compilación en GitHub sube el número de versión, como piden los instaladores al actualizar
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = 100 + build
+        versionName = "1.0.$build"
     }
 
     // Llave de depuración fija: así cada APK nuevo se instala encima del anterior sin desinstalar.
@@ -31,9 +33,12 @@ android {
     }
 
     buildTypes {
+        // El APK que se publica: versión final (no de depuración), firmada con la misma llave
+        // para que se instale encima de las anteriores. Sin reducir código: POI y PdfBox usan reflexión.
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
