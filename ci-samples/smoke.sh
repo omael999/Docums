@@ -76,6 +76,24 @@ run_pass() {  # $1 = prefijo
   adb shell input keyevent 4; sleep 2
   adb shell input tap $(( W / 8 )) $TAB_Y; sleep 2
 }
+# Escribe: páginas, pestañas arriba, encabezado y pie; y un PDF abierto como Escribe
+new_features() {
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/A.docx" -t application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  sleep 9
+  tap_text "Diseño"; sleep 2; shot "${1}n1_escribe_diseno"
+  tap_text "Encabezado y pie"; sleep 3; shot "${1}n2_encabezado_dialogo"
+  tap_text "Página 1 de 3"; sleep 1; tap_text "Aplicar"; sleep 5; shot "${1}n3_escribe_paginas"
+  for k in 1 2 3; do adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 250; sleep 1; done
+  sleep 2; shot "${1}n4_escribe_salto_de_pagina"
+  adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Informe.pdf" -t application/pdf
+  sleep 9; tap_text "Como Escribe"; sleep 12; shot "${1}n5_pdf_como_escribe"
+  tap_text "Aceptar"; sleep 2; shot "${1}n6_pdf_como_escribe_b"
+  adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 250; sleep 2; shot "${1}n7_pdf_como_escribe_c"
+  adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
+}
 # Formatos que se convierten al abrirlos (OpenDocument, CSV, TXT, RTF y los antiguos .doc/.xls/.ppt)
 open_converted() {
   for f in $(adb shell run-as $PKG ls files/muestras | tr -d '\r' | grep -E '\.(odt|ods|odp|csv|txt|rtf|doc|xls|ppt)$'); do
@@ -90,10 +108,12 @@ open_converted() {
 adb logcat -c
 if [ "$MODO" = "rapido" ]; then
   run_pass "a"
+  new_features "a"
   open_converted "a"
 else
   adb shell cmd uimode night no
   run_pass "1"
+  new_features "1"
   open_converted "1"
   adb shell cmd uimode night yes
   sleep 3
