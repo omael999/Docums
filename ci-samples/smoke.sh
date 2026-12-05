@@ -20,6 +20,14 @@ DENS=$(adb shell wm density | grep -o '[0-9]*' | tail -1)
 dp() { echo $(( $1 * DENS / 160 )); }
 TAB_Y=$(( H - $(dp 64) ))
 shot() { adb exec-out screencap -p > "shots/$1.png"; }
+# Toca el elemento que muestra ese texto (busca su posición en el árbol de accesibilidad)
+tap_text() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  B=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]')
+  [ -z "$B" ] && { echo "no encontrado: $1"; return 0; }
+  set -- $(echo $B | tr '[],' '   ')
+  adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
+}
 open_doc() {
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/$2" -t "$3"
   sleep 9; shot "$1"; adb shell input keyevent 4; sleep 2
@@ -37,6 +45,16 @@ run_pass() {  # $1 = prefijo
   adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 2
   open_doc "${1}4_pptx" P.pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
   open_doc "${1}5_xlsx" F.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  # Botón Herramientas: PowerPoint (animaciones) y Excel (gráfico)
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/P.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation
+  sleep 8; tap_text "Herramientas"; sleep 3; shot "${1}4b_pptx_herramientas"
+  tap_text "Añadir animación"; sleep 3; shot "${1}4c_pptx_animacion"
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/F.xlsx" -t application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  sleep 8; tap_text "Herramientas"; sleep 3; shot "${1}5b_xlsx_herramientas"
+  tap_text "Gráfico"; sleep 3; shot "${1}5c_xlsx_grafico"
+  tap_text "Insertar"; sleep 4; shot "${1}5d_xlsx_con_grafico"
+  adb shell am force-stop $PKG
   adb shell am start -W -n $PKG/.app.MainActivity; sleep 5; shot "${1}6_lista"
   adb shell input tap $(( W * 7 / 8 )) $TAB_Y; sleep 3; shot "${1}7_herramientas"
   adb shell input tap $(( W * 5 / 8 )) $TAB_Y; sleep 3; shot "${1}8_unir"
