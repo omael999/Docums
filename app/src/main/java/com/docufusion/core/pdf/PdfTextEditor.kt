@@ -287,7 +287,7 @@ object PdfTextEditor {
         }
         if (tokens != null) {
             val out = ArrayList<Any>(tokens.size + 40)
-            out += Operator.getOperator("q"); out.addAll(tokens); out += Operator.getOperator("Q")
+            out.add(Operator.getOperator("q")); out.addAll(tokens); out.add(Operator.getOperator("Q"))
             for ((l, arrays) in withOriginal) appendText(out, page, l, arrays)
             val stream = PDStream(doc)
             stream.createOutputStream(COSName.FLATE_DECODE).use { os -> ContentStreamWriter(os).writeTokens(out) }
@@ -317,19 +317,19 @@ object PdfTextEditor {
             ?: res.add(font)
         val rgb = l.info.rgb
         val m = l.trm
-        out += Operator.getOperator("q")
-        out += COSFloat((rgb shr 16 and 255) / 255f); out += COSFloat((rgb shr 8 and 255) / 255f); out += COSFloat((rgb and 255) / 255f)
-        out += Operator.getOperator("rg")
-        out += Operator.getOperator("BT")
-        out += name; out += COSFloat(1f); out += Operator.getOperator("Tf")
-        for (v in listOf(m.getValue(0, 0), m.getValue(0, 1), m.getValue(1, 0), m.getValue(1, 1), m.getValue(2, 0), m.getValue(2, 1))) out += COSFloat(v)
-        out += Operator.getOperator("Tm")
+        out.add(Operator.getOperator("q"))
+        out.add(COSFloat((rgb shr 16 and 255) / 255f)); out.add(COSFloat((rgb shr 8 and 255) / 255f)); out.add(COSFloat((rgb and 255) / 255f))
+        out.add(Operator.getOperator("rg"))
+        out.add(Operator.getOperator("BT"))
+        out.add(name); out.add(COSFloat(1f)); out.add(Operator.getOperator("Tf"))
+        for (v in listOf(m.getValue(0, 0), m.getValue(0, 1), m.getValue(1, 0), m.getValue(1, 1), m.getValue(2, 0), m.getValue(2, 1))) out.add(COSFloat(v))
+        out.add(Operator.getOperator("Tm"))
         rows.forEachIndexed { i, arr ->
-            if (i > 0) { out += COSFloat(0f); out += COSFloat(-1.2f); out += Operator.getOperator("Td") }
-            out += arr; out += Operator.getOperator("TJ")
+            if (i > 0) { out.add(COSFloat(0f)); out.add(COSFloat(-1.2f)); out.add(Operator.getOperator("Td")) }
+            out.add(arr); out.add(Operator.getOperator("TJ"))
         }
-        out += Operator.getOperator("ET")
-        out += Operator.getOperator("Q")
+        out.add(Operator.getOperator("ET"))
+        out.add(Operator.getOperator("Q"))
     }
 
     /**
