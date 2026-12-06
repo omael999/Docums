@@ -549,37 +549,7 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                             onDragStart = { dragStart = it; dragNow = it },
                             onDrag = { change, _ -> dragNow = change.position },
                             onDragEnd = {
-                                // Escribiendo: se tapa el párrafo original y se escribe encima, con su letra, tamaño y color
-            if (act != null) {
-                act.para?.let { p ->
-                    Box(Modifier.offset { IntOffset((p.x * wPx).roundToInt() - 2, (p.y * hPx).roundToInt() - 2) }
-                        .size(with(density) { ((p.right - p.x) * wPx + 4).toDp() }, with(density) { ((p.bottom - p.y) * hPx + 4).toDp() })
-                        .background(Color.White))
-                }
-                val focus = remember(act.group) { androidx.compose.ui.focus.FocusRequester() }
-                val fontPx = act.sizePt * ptToPx
-                val linePx = act.pitch?.let { it * hPx } ?: (fontPx * 1.2f)
-                androidx.compose.foundation.text.BasicTextField(
-                    value = act.value, onValueChange = { vm.updateActive(it) },
-                    modifier = Modifier.offset { IntOffset((act.x * wPx).roundToInt(), (act.y * hPx).roundToInt()) }
-                        .width(with(density) { (act.w * wPx).toDp() + 4.dp })
-                        .background(Color.White)
-                        .border(1.dp, DocType.PDF.tone().copy(alpha = 0.7f), RoundedCornerShape(2.dp))
-                        .focusRequester(focus)
-                        .onSizeChanged { vm.activeHeight = it.height / hPx },
-                    textStyle = androidx.compose.ui.text.TextStyle(
-                        color = Color(0xFF000000 or act.rgb.toLong()),
-                        fontSize = with(density) { fontPx.toSp() },
-                        lineHeight = with(density) { linePx.coerceAtLeast(fontPx).toSp() },
-                        fontFamily = if (act.serif) FontFamily.Serif else FontFamily.SansSerif,
-                        fontWeight = if (act.bold) FontWeight.Bold else FontWeight.Normal,
-                        fontStyle = if (act.italic) FontStyle.Italic else FontStyle.Normal,
-                    ),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(DocType.PDF.tone()),
-                )
-                LaunchedEffect(act.group) { runCatching { focus.requestFocus() } }
-            }
-            val a = dragStart; val b = dragNow
+                                val a = dragStart; val b = dragNow
                                 if (a != null && b != null && size.width > 0) {
                                     val x = minOf(a.x, b.x) / size.width; val y = minOf(a.y, b.y) / size.height
                                     val w = abs(a.x - b.x) / size.width; val h = abs(a.y - b.y) / size.height
@@ -656,6 +626,36 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                         color = Color(0xFF000000 or e.rgb.toLong()), fontWeight = FontWeight.Bold,
                         fontSize = with(density) { (18f * ptToPx).toSp() })
                 }
+            }
+            // Escribiendo: se tapa el párrafo original y se escribe encima, con su letra, tamaño y color
+            if (act != null) {
+                act.para?.let { p ->
+                    Box(Modifier.offset { IntOffset((p.x * wPx).roundToInt() - 2, (p.y * hPx).roundToInt() - 2) }
+                        .size(with(density) { ((p.right - p.x) * wPx + 4).toDp() }, with(density) { ((p.bottom - p.y) * hPx + 4).toDp() })
+                        .background(Color.White))
+                }
+                val focus = remember(act.group) { androidx.compose.ui.focus.FocusRequester() }
+                val fontPx = act.sizePt * ptToPx
+                val linePx = act.pitch?.let { it * hPx } ?: (fontPx * 1.2f)
+                androidx.compose.foundation.text.BasicTextField(
+                    value = act.value, onValueChange = { vm.updateActive(it) },
+                    modifier = Modifier.offset { IntOffset((act.x * wPx).roundToInt(), (act.y * hPx).roundToInt()) }
+                        .width(with(density) { (act.w * wPx).toDp() + 4.dp })
+                        .background(Color.White)
+                        .border(1.dp, DocType.PDF.tone().copy(alpha = 0.7f), RoundedCornerShape(2.dp))
+                        .focusRequester(focus)
+                        .onSizeChanged { vm.activeHeight = it.height / hPx },
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = Color(0xFF000000 or act.rgb.toLong()),
+                        fontSize = with(density) { fontPx.toSp() },
+                        lineHeight = with(density) { linePx.coerceAtLeast(fontPx).toSp() },
+                        fontFamily = if (act.serif) FontFamily.Serif else FontFamily.SansSerif,
+                        fontWeight = if (act.bold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (act.italic) FontStyle.Italic else FontStyle.Normal,
+                    ),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(DocType.PDF.tone()),
+                )
+                LaunchedEffect(act.group) { runCatching { focus.requestFocus() } }
             }
             val a = dragStart; val b = dragNow
             if (a != null && b != null) Box(Modifier.offset { IntOffset(minOf(a.x, b.x).roundToInt(), minOf(a.y, b.y).roundToInt()) }
