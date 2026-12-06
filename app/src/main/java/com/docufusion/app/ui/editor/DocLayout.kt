@@ -38,6 +38,7 @@ import com.docufusion.core.office.WordArtInfo
 import org.w3c.dom.Element
 import java.io.OutputStream
 import kotlin.math.max
+import kotlin.math.min
 
 // ======================================================================= instantánea del documento
 
@@ -133,11 +134,16 @@ class DocPaginator(private val snap: DocSnapshot) {
     /** Algo que se dibuja en la zona de texto de una página, a la altura [y]. */
     class Op(val y: Float, val draw: (Canvas, (String) -> Bitmap?) -> Unit)
 
-    class Result(val pages: List<List<Op>>, val blockPage: IntArray)
+    /** [heightsPt]: alto de cada bloque en puntos; [breakBefore]/[breakAfter]: saltos de página obligados. */
+    class Result(val pages: List<List<Op>>, val blockPage: IntArray, val heightsPt: FloatArray = FloatArray(0),
+                 val breakBefore: BooleanArray = BooleanArray(0), val breakAfter: BooleanArray = BooleanArray(0))
 
     fun run(): Result {
         val pages = ArrayList<ArrayList<Op>>().apply { add(ArrayList()) }
         val blockPage = IntArray(snap.blocks.size)
+        val heights = FloatArray(snap.blocks.size)
+        val bBefore = BooleanArray(snap.blocks.size)
+        val bAfter = BooleanArray(snap.blocks.size)
         var y = 0f
         var pendingBreak = false
         fun newPage() { pages.add(ArrayList()); y = 0f }
@@ -149,8 +155,11 @@ class DocPaginator(private val snap: DocSnapshot) {
             when (b) {
                 is LBlock.Skip -> blockPage[b.index] = pages.size - 1
                 is LBlock.Para -> {
+                    bBefore[b.index] = b.breakBefore; bAfter[b.index] = b.breakAfter
                     if (b.breakBefore && y > 0f) newPage()
                     val pl = layoutPara(b, cw)
+                    heights[b.index] = pl.before + pl.layout.height + pl.after +
+                        b.images.sumOf { img -> (min(img.hPt * min(1f, cw / img.wPt.coerceAtLeast(1f)), ch) + 2f).toDouble() }.toFloat()
                     var first = true
                     // Espacio antes (no al principio de una página)
                     if (y > 0f) y += pl.before
@@ -214,6 +223,7 @@ class DocPaginator(private val snap: DocSnapshot) {
                             Triple(Triple(cell, x, w), ps, ps.sumOf { (it.before + it.layout.height + it.after).toDouble() }.toFloat())
                         }
                         val rowH = (laid.maxOfOrNull { it.third } ?: 0f) + 2 * pad
+                        heights[b.index] += rowH
                         if (y + rowH > ch && y > 0f) newPage()
                         if (firstRow) { blockPage[b.index] = pages.size - 1; firstRow = false }
                         val ry = y
@@ -239,7 +249,7 @@ class DocPaginator(private val snap: DocSnapshot) {
                 }
             }
         }
-        return Result(pages, blockPage)
+        return Result(pages, blockPage, heights, bBefore, bAfter)
     }
 
     private fun drawImage(c: Canvas, img: LImage, x: Float, w: Float, h: Float, bitmaps: (String) -> Bitmap?) {

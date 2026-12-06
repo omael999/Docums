@@ -29,7 +29,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.roundToInt
 
-data class FocusRequest(val key: Long, val start: Int, val end: Int = start)
+/** Poner el cursor en un párrafo. [y]: altura (px desde el principio del bloque) para elegir la parte visible si el párrafo está partido entre dos hojas. */
+data class FocusRequest(val key: Long, val start: Int, val end: Int = start, val y: Int? = null)
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private val files = app.fileStore
@@ -101,7 +102,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Página (desde 0) en la que empieza cada bloque, como al imprimir el documento. */
     var pageOfBlock by mutableStateOf<IntArray?>(null); private set
-    var pageCount by mutableIntStateOf(1); private set
+    /** Número de páginas tal como se ven en pantalla (lo calcula la pantalla al repartir los bloques). */
+    var pageCount by mutableIntStateOf(1)
+    /** Alto aproximado de cada bloque (puntos) para los que aún no se han medido en pantalla, y saltos obligados. */
+    var estHeightsPt by mutableStateOf(FloatArray(0)); private set
+    var breakBefore by mutableStateOf(BooleanArray(0)); private set
+    var breakAfter by mutableStateOf(BooleanArray(0)); private set
+    /** Final de cada línea de cada párrafo (px desde el principio del bloque), para partir un párrafo entre dos hojas. */
+    val lineBottoms = androidx.compose.runtime.mutableStateMapOf<Long, List<Int>>()
     var headerFooter by mutableStateOf<DocxDocument.HeaderFooterInfo?>(null); private set
     private var pagination: kotlinx.coroutines.Job? = null
 
@@ -114,7 +122,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             val snap = runCatching { DocSnapshotter.take(d, blocks, listLabels) }.getOrNull() ?: return@launch
             headerFooter = snap.hf
             val result = withContext(Dispatchers.Default) { runCatching { DocPaginator(snap).run() }.getOrNull() } ?: return@launch
-            if (snap.blocks.size == blocks.size) { pageOfBlock = result.blockPage; pageCount = result.pages.size }
+            if (snap.blocks.size == blocks.size) {
+                pageOfBlock = result.blockPage
+                estHeightsPt = result.heightsPt; breakBefore = result.breakBefore; breakAfter = result.breakAfter
+            }
         }
     }
 
@@ -210,11 +221,38 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 return old.copy(selection = TextRange(k))
             }
         }
+        // Texto pegado con saltos de línea: cada línea es un párrafo nuevo, como en Word
+        run {
+            var pre = 0
+            val max = minOf(o.length, n.length)
+            while (pre < max && o[pre] == n[pre]) pre++
+            var suf = 0
+            while (suf < max - pre && o[o.length - 1 - suf] == n[n.length - 1 - suf]) suf++
+            val inserted = n.substring(pre, n.length - suf).replace("\r\n", "\n").replace('\r', '\n')
+            if (inserted.contains('\n')) {
+                d.checkpoint()
+                val prefix = o.substring(0, pre); val suffix = o.substring(o.length - suf)
+                val lines = inserted.split('\n')
+                d.setText(p, prefix + lines[0] + suffix)
+                var cur = p
+                var pos = prefix.length + lines[0].length
+                for (i in 1 until lines.size) {
+                    val np = d.splitParagraph(cur, pos)
+                    d.setText(np, lines[i] + suffix)
+                    cur = np; pos = lines[i].length
+                }
+                refresh(structure = true)
+                focusRequest = FocusRequest(d.keyOf(cur), pos)
+                typingIn = null
+                return TextFieldValue(d.text(p), TextRange(d.text(p).length))
+            }
+        }
         if (typingIn !== p) { d.checkpoint(); typingIn = p }
         d.setText(p, n)
         val model = d.text(p)
         version++
         dirty = true
+        schedulePagination(900)
         selection = clamp(new.selection, model.length)
         return new.copy(text = model, selection = selection)
     }

@@ -126,7 +126,9 @@ private class RichTextTransformation(private val spans: List<Span>, private val 
 }
 
 @Composable
-fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifier, compact: Boolean = false) {
+fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifier, compact: Boolean = false,
+                    /** Parte visible (px desde el principio del bloque) cuando el párrafo sigue en la hoja siguiente. */
+                    sliceTop: Int = 0, sliceBottom: Int = Int.MAX_VALUE) {
     val d = vm.doc ?: return
     val version = vm.version
     // Escala de la hoja: puntos de la página a dp de pantalla (incluye el zoom)
@@ -149,7 +151,9 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
 
     LaunchedEffect(vm.focusRequest) {
         val r = vm.focusRequest
-        if (r != null && r.key == key) {
+        // Si el párrafo está partido entre hojas, el cursor va a la parte donde cae
+        val mine = r != null && r.key == key && (if (r.y == null) sliceTop == 0 else r.y in sliceTop until sliceBottom)
+        if (r != null && mine) {
             val t = d.text(p)
             fieldValue = TextFieldValue(t, TextRange(r.start.coerceIn(0, t.length), r.end.coerceIn(0, t.length)))
             runCatching { focus.requestFocus() }
@@ -170,10 +174,22 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
         textIndent = if (look.firstLineTwips > 0 && label == null) TextIndent(firstLine = ptSp(look.firstLineTwips / 20f)) else null,
     )
     val isActive = vm.active === p
+    var layoutRes by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    var focused by remember { mutableStateOf(false) }
     val topPad = if (compact) 0.dp else (look.spaceBeforeTwips / 20f * zoom).coerceIn(0f, 200f).dp
     val bottomPad = if (compact) (1f * zoom).dp else (look.spaceAfterTwips / 20f * zoom).coerceIn(0f, 200f).dp
     val indent = if (compact) 0.dp else twipsToDp(look.indentLeftTwips - (if (label != null) 360 else 0), zoom).coerceAtLeast(0.dp)
 
+    if (focused && (sliceTop > 0 || sliceBottom != Int.MAX_VALUE)) {
+        val r = layoutRes
+        val sel = shown.selection
+        LaunchedEffect(sel, r) {
+            if (r == null) return@LaunchedEffect
+            val tp = with(density) { topPad.toPx() }
+            val y = (r.getCursorRect(sel.end.coerceIn(0, r.layoutInput.text.length)).center.y + tp).toInt()
+            if (y < sliceTop || y >= sliceBottom) vm.focusRequest = FocusRequest(key, sel.start, sel.end, y)
+        }
+    }
     Column(modifier.fillMaxWidth().padding(top = topPad, bottom = bottomPad)) {
         Row(
             Modifier.fillMaxWidth().padding(start = indent)
@@ -187,11 +203,19 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
                 value = shown,
                 onValueChange = { nv -> fieldValue = vm.onValueChange(p, shown, nv) },
                 textStyle = base,
+                onTextLayout = { r ->
+                    layoutRes = r
+                    if (!compact) {
+                        val tp = with(density) { topPad.toPx() }
+                        val lb = List(r.lineCount) { (r.getLineBottom(it) + tp).toInt() }
+                        if (vm.lineBottoms[key] != lb) vm.lineBottoms[key] = lb
+                    }
+                },
                 cursorBrush = SolidColor(com.docufusion.app.io.DocType.DOCX.tone()),
                 visualTransformation = RichTextTransformation(spans, ptSp, colors),
                 modifier = Modifier.weight(1f).heightIn(min = (look.markLook.sizePt * 1.1f * zoom).dp)
                     .focusRequester(focus)
-                    .onFocusChanged { vm.onFocus(p, it.isFocused) }
+                    .onFocusChanged { focused = it.isFocused; vm.onFocus(p, it.isFocused) }
                     .onPreviewKeyEvent { ev ->
                         if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace &&
                             shown.selection.collapsed && shown.selection.start == 0

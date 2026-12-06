@@ -1,6 +1,10 @@
 @file:Suppress("DEPRECATION")
 package com.docufusion.app.ui.editor
 
+import androidx.compose.ui.layout.layout
+
+import androidx.compose.ui.draw.clipToBounds
+
 import androidx.compose.ui.unit.sp
 
 import androidx.compose.foundation.verticalScroll
@@ -187,7 +191,6 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
     }
 
     LaunchedEffect(vm.message) { vm.message?.let { snackbar.showSnackbar(it); vm.message = null } }
-    LaunchedEffect(vm.scrollToBlock) { vm.scrollToBlock?.let { listState.animateScrollToItem(it); vm.scrollToBlock = null } }
 
     BackHandler {
         if (vm.dirty) confirmExit = true else app.back()
@@ -269,9 +272,24 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
             val topM = tw(ps?.top ?: 1440)
             val botM = tw(ps?.bottom ?: 1440)
             val minBody = ps?.let { tw(it.heightTwips - it.top - it.bottom) } ?: (paperW * 1.18f)
-            val entries = remember(vm.blocks, vm.pageOfBlock) { pageEntries(vm.blocks, vm.pageOfBlock) }
             val heights = remember { androidx.compose.runtime.mutableStateMapOf<Long, Int>() }
             val density = androidx.compose.ui.platform.LocalDensity.current
+            val bodyPx = with(density) { minBody.roundToPx() }.coerceAtLeast(100)
+            val pxPerPt = with(density) { dpPerPt.dp.toPx() }
+            val est = vm.estHeightsPt
+            val entries = pageEntries(vm.blocks, bodyPx, heights, vm.lineBottoms,
+                { i -> ((est.getOrNull(i) ?: 14f) * pxPerPt).toInt().coerceAtLeast(1) }, vm.breakBefore, vm.breakAfter)
+            val pages = (entries.lastOrNull()?.page ?: 0) + 1
+            androidx.compose.runtime.SideEffect { if (vm.pageCount != pages) vm.pageCount = pages }
+            // Ir a un bloque (buscar): su posición en la lista, contando principios y finales de hoja
+            LaunchedEffect(vm.scrollToBlock) {
+                vm.scrollToBlock?.let { bi ->
+                    val target = vm.blocks.getOrNull(bi)?.key
+                    val idx = entries.indexOfFirst { it is PageEntry.Blk && it.block.key == target }
+                    if (idx >= 0) listState.animateScrollToItem(idx)
+                    vm.scrollToBlock = null
+                }
+            }
             // Con zoom, la hoja es más ancha que la pantalla y se recorre también de lado
             Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
                 Box(Modifier.width(maxOf(viewW, paperW + 24.dp)).fillMaxHeight()) {
@@ -284,11 +302,24 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                             when (e) {
                                 is PageEntry.Top -> PageTop(vm, e.page, topM, tw(vm.headerFooter?.headerDistTwips ?: 708), padL, padR) { hfDialog = true }
                                 is PageEntry.Blk -> Surface(color = AppTheme.colors.docPaper, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
-                                    Box(Modifier.padding(start = padL, end = padR)
+                                    if (e.bottom < 0) Box(Modifier.padding(start = padL, end = padR)
                                         .onSizeChanged { heights[e.block.key] = it.height }) { BlockView(vm, e.block) }
+                                    else {
+                                        // Parte de un párrafo que sigue en otra hoja: se ve solo su trozo
+                                        val partH = e.bottom - e.top
+                                        Box(Modifier.padding(start = padL, end = padR).fillMaxWidth().clipToBounds()
+                                            .layout { m, c ->
+                                                val pl = m.measure(c.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
+                                                layout(pl.width, partH) { pl.place(0, -e.top) }
+                                            }) {
+                                            Box(Modifier.onSizeChanged { heights[e.block.key] = it.height }) {
+                                                BlockView(vm, e.block, e.top, e.bottom)
+                                            }
+                                        }
+                                    }
                                 }
                                 is PageEntry.End -> {
-                                    val used = with(density) { e.blocks.sumOf { heights[it.key] ?: 0 }.toDp() }
+                                    val used = with(density) { e.usedPx.toDp() }
                                     PageEnd(vm, e.page, (minBody - used).coerceAtLeast(if (e.last) tw(240) else 0.dp), botM,
                                         tw(vm.headerFooter?.footerDistTwips ?: 708), padL, padR, e.last,
                                         onFooter = { hfDialog = true })
@@ -356,9 +387,9 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
 }
 
 @Composable
-private fun BlockView(vm: EditorViewModel, b: Block) {
+private fun BlockView(vm: EditorViewModel, b: Block, sliceTop: Int = 0, sliceBottom: Int = Int.MAX_VALUE) {
     when (b) {
-        is Block.Para -> ParagraphEditor(vm, b.el)
+        is Block.Para -> ParagraphEditor(vm, b.el, sliceTop = sliceTop, sliceBottom = sliceBottom)
         is Block.Table -> TableView(vm, b)
         is Block.Other -> Text(b.label, Modifier.padding(8.dp).background(AppTheme.colors.line, RoundedCornerShape(6.dp)).padding(8.dp),
             color = AppTheme.colors.muted)
@@ -752,31 +783,60 @@ private fun FindReplaceDialog(vm: EditorViewModel, onDismiss: () -> Unit) {
 
 // ---------------------------------------------------------------------- páginas
 
-/** Elementos de la lista del editor: principio de página, bloque del documento y final de página. */
+/** Elementos de la lista del editor: principio de página, (parte de un) bloque y final de página. */
 private sealed class PageEntry(val key: Any, val page: Int) {
     class Top(page: Int) : PageEntry("top-$page", page)
-    class Blk(val block: Block, page: Int) : PageEntry(block.key, page)
-    class End(page: Int, val blocks: List<Block>, val last: Boolean) : PageEntry("end-$page", page)
+    /** [top]..[bottom]: parte visible del bloque en px (bottom = -1: entero). */
+    class Blk(val block: Block, page: Int, val part: Int, val top: Int, val bottom: Int) :
+        PageEntry(if (part == 0) block.key else "${block.key}:$part", page)
+    class End(page: Int, val usedPx: Int, val last: Boolean) : PageEntry("end-$page", page)
 }
 
-private fun pageEntries(blocks: List<Block>, pages: IntArray?): List<PageEntry> {
-    val usable = pages?.takeIf { it.size == blocks.size }
+/**
+ * Reparte los bloques en hojas según su alto en pantalla (o el calculado, si aún no se ha visto).
+ * Un párrafo que no cabe sigue en la hoja siguiente, cortado al final de una línea.
+ */
+private fun pageEntries(
+    blocks: List<Block>, bodyPx: Int, heights: Map<Long, Int>, lines: Map<Long, List<Int>>,
+    estPx: (Int) -> Int, breakBefore: BooleanArray, breakAfter: BooleanArray,
+): List<PageEntry> {
     val out = ArrayList<PageEntry>()
-    var cur = 0
+    var page = 0
+    var used = 0
     out += PageEntry.Top(0)
-    var onPage = ArrayList<Block>()
+    fun newPage() { out += PageEntry.End(page, used, last = false); page++; used = 0; out += PageEntry.Top(page) }
+    var pending = false
     for ((i, b) in blocks.withIndex()) {
-        val p = usable?.get(i) ?: cur
-        if (p > cur && onPage.isNotEmpty()) {
-            out += PageEntry.End(cur, onPage, last = false)
-            cur = p
-            out += PageEntry.Top(cur)
-            onPage = ArrayList()
+        val h = heights[b.key] ?: estPx(i)
+        if ((pending || breakBefore.getOrElse(i) { false }) && used > 0) newPage()
+        pending = false
+        val avail = bodyPx - used
+        when {
+            h <= avail -> { out += PageEntry.Blk(b, page, 0, 0, -1); used += h }
+            b is Block.Para && lines[b.key] != null -> {
+                val lb = lines[b.key]!!
+                var start = 0; var part = 0
+                while (start < h) {
+                    val room = bodyPx - used
+                    val rest = lb.filter { it > start }
+                    var cut = if (rest.isEmpty() || h - start <= room) h else rest.lastOrNull { it - start <= room } ?: -1
+                    if (cut < 0) {
+                        if (used > 0) { newPage(); continue }
+                        cut = rest.first()   // una línea más alta que la hoja
+                    }
+                    // Lo que queda tras la última línea (espacio después) va con ella
+                    if (lb.none { it > cut }) cut = h
+                    out += PageEntry.Blk(b, page, part, start, if (start == 0 && cut == h) -1 else cut)
+                    used += cut - start
+                    start = cut; part++
+                    if (start < h) newPage()
+                }
+            }
+            else -> { if (used > 0) newPage(); out += PageEntry.Blk(b, page, 0, 0, -1); used += h }
         }
-        out += PageEntry.Blk(b, cur)
-        onPage += b
+        if (breakAfter.getOrElse(i) { false }) pending = true
     }
-    out += PageEntry.End(cur, onPage, last = true)
+    out += PageEntry.End(page, used, last = true)
     return out
 }
 
