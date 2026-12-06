@@ -1,5 +1,19 @@
 package com.docufusion.app.ui.pdf
 
+import com.docufusion.app.PdfTool
+
+import androidx.compose.material.icons.filled.ZoomOut
+
+import androidx.compose.material.icons.filled.ZoomIn
+
+import androidx.compose.material.icons.filled.Search
+
+import androidx.compose.material.icons.filled.Print
+
+import androidx.compose.material.icons.filled.Share
+
+import androidx.compose.material.icons.filled.MoreVert
+
 import androidx.compose.foundation.layout.imePadding
 
 import androidx.compose.ui.layout.onSizeChanged
@@ -316,6 +330,65 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** El PDF tal como se ve ahora (con los cambios sin guardar aplicados), en un archivo temporal. */
+    suspend fun currentPdf(): File? {
+        commitActive()
+        val f = file ?: return null
+        busy = true
+        return try {
+            withContext(Dispatchers.IO) {
+                val out = files.newExportFile(name)
+                if (edits.isEmpty()) f.copyTo(out, overwrite = true) else tools.applyEdits(f, password, out, edits.toList())
+                out
+            }
+        } catch (e: Exception) { error = e.message ?: e.toString(); null } finally { busy = false }
+    }
+
+    /** Guarda en otro sitio; luego "Guardar" escribe en ese archivo nuevo. */
+    fun saveAs(target: Uri, onDone: (File) -> Unit) {
+        viewModelScope.launch {
+            val out = currentPdf() ?: return@launch
+            runCatching { files.exportTo(out, target) }
+                .onSuccess {
+                    runCatching { files.tryPersistPermission(target) }
+                    uri = target; name = files.displayName(target)
+                    onDone(out)
+                    edits.clear(); paraText.clear(); paraCache.clear(); active = null
+                    file = out; loaded = out.absolutePath
+                    open(null)
+                    saved = "Guardado en \"$name\""
+                }
+                .onFailure { error = "No se pudo guardar: ${it.message}" }
+        }
+    }
+
+    // ------------------------------------------------------------------ buscar
+
+    /** Líneas que coinciden con la búsqueda, por página. */
+    val searchHits = mutableStateMapOf<Int, List<PdfTextLine>>()
+    var scrollToPage by mutableStateOf<Int?>(null)
+
+    fun search(q: String, onCount: (Int) -> Unit) {
+        val f = file ?: return
+        val query = q.trim()
+        searchHits.clear()
+        if (query.isEmpty()) return
+        viewModelScope.launch {
+            busy = true
+            try {
+                val hits = withContext(Dispatchers.IO) {
+                    (0 until pageCount).associateWith { pg ->
+                        (lines[pg] ?: runCatching { tools.textLines(f, password, pg) }.getOrDefault(emptyList()))
+                            .filter { it.text.contains(query, ignoreCase = true) }
+                    }.filterValues { it.isNotEmpty() }
+                }
+                searchHits.putAll(hits)
+                onCount(hits.values.sumOf { it.size })
+                hits.keys.minOrNull()?.let { scrollToPage = it }
+            } finally { busy = false }
+        }
+    }
+
     /** Guarda el trazo de la firma como PNG transparente recortado. */
     fun saveSignature(strokes: List<List<Offset>>, widthPx: Int, heightPx: Int) {
         val pts = strokes.flatten()
@@ -360,6 +433,13 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
         if (u != null && p != null) vm.addImage(p.first, p.second, u)
     }
     var askSignature by remember { mutableStateOf(false) }
+    var showFind by remember { mutableStateOf(false) }
+    val saveAs = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument(com.docufusion.app.io.Mime.PDF)) { u ->
+        if (u != null) vm.saveAs(u) { app.record(it, vm.name, DocType.PDF, "Guardado", u) }
+    }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(vm.scrollToPage) { vm.scrollToPage?.let { listState.animateScrollToItem(it + 1); vm.scrollToPage = null } }
     var confirmExit by remember { mutableStateOf(false) }
     BackHandler { vm.commitActive(); if (vm.edits.isNotEmpty() && vm.result == null) confirmExit = true else app.back() }
 
@@ -387,6 +467,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                     IconButton(onClick = { vm.commitActive(); vm.save { app.record(it, vm.name, DocType.PDF, "Editado", vm.uri) } }, enabled = vm.hasChanges) {
                         Icon(Icons.Filled.Save, "Guardar")
                     }
+                    PdfMenu(app, vm, onFind = { showFind = true }, onSaveAs = { saveAs.launch(vm.name) })
                 },
             )
         },
@@ -403,7 +484,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
         val viewW = maxWidth
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
         androidx.compose.foundation.layout.Box(Modifier.width(maxOf(viewW, baseW * vm.zoom)).fillMaxHeight()) {
-        LazyColumn(Modifier.align(Alignment.TopCenter).width(baseW * vm.zoom).fillMaxHeight(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.align(Alignment.TopCenter).width(baseW * vm.zoom).fillMaxHeight(), state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Text(vm.tool.hint, Modifier.fillMaxWidth().background(c.card, RoundedCornerShape(12.dp)).padding(12.dp),
                     color = c.muted, style = MaterialTheme.typography.bodyMedium)
@@ -459,6 +540,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
         dismissButton = { Button(onClick = { confirmExit = false; vm.save { app.record(it, vm.name, DocType.PDF, "Editado", vm.uri) } }) { Text("Guardar") } },
     )
     ErrorDialog(vm.error) { vm.error = null }
+    if (showFind) FindInPdfDialog(vm) { showFind = false }
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(vm.saved) {
         vm.saved?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show(); vm.saved = null }
@@ -568,6 +650,12 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
             val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
             val ptToPx = sizePt?.let { wPx / it.first } ?: (wPx / 595f)
             bmp?.let { Image(it.asImageBitmap(), "Página ${index + 1}", Modifier.fillMaxSize()) }
+            // Coincidencias de "Buscar"
+            for (l in vm.searchHits[index].orEmpty()) {
+                Box(Modifier.offset { IntOffset((l.x * wPx).roundToInt() - 2, (l.y * hPx).roundToInt() - 2) }
+                    .size(with(density) { (l.w * wPx + 4).toDp() }, with(density) { (l.h * hPx + 4).toDp() })
+                    .background(Color(0x66FFD600), RoundedCornerShape(2.dp)))
+            }
             // Párrafos que se pueden escribir: un marco discreto alrededor de cada uno
             val act = vm.active?.takeIf { it.page == index }
             if (vm.tool == SignTool.EDIT && act == null) for (p in vm.paragraphs(index)) {
@@ -852,5 +940,75 @@ private fun PdfPlaceDialog(e: PdfEdit, pageWPt: Float, pageHPt: Float, onDismiss
         },
         confirmButton = { Button(onClick = { result()?.let(onApply) }, enabled = result() != null) { Text("Aplicar") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+    )
+}
+
+
+/** Menú ⋮ del PDF: guardar, compartir, imprimir, buscar, editar como Escribe, herramientas y zoom. */
+@Composable
+private fun PdfMenu(app: AppViewModel, vm: FillSignViewModel, onFind: () -> Unit, onSaveAs: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val store = (context.applicationContext as Application).fileStore
+    var open by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Más") }
+        androidx.compose.material3.DropdownMenu(open, { open = false }) {
+            @Composable fun Item(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) =
+                androidx.compose.material3.DropdownMenuItem(text = { Text(text) }, enabled = enabled,
+                    leadingIcon = icon?.let { { Icon(it, null) } }, onClick = { open = false; onClick() })
+            Item("Guardar como…", Icons.Filled.Save) { onSaveAs() }
+            Item("Compartir", Icons.Filled.Share) {
+                scope.launch { vm.currentPdf()?.let { context.startActivity(store.shareIntent(listOf(it), com.docufusion.app.io.Mime.PDF)) } }
+            }
+            Item("Imprimir", Icons.Filled.Print) {
+                scope.launch { vm.currentPdf()?.let { com.docufusion.app.io.Printing.printPdf(context, it, vm.name) } }
+            }
+            Item("Buscar texto", Icons.Filled.Search) { onFind() }
+            Item("Editar como Escribe", Icons.Filled.Description) { vm.file?.let { app.editPdfAsText(it, vm.name, vm.uri, vm.password) } }
+            androidx.compose.material3.HorizontalDivider()
+            // Herramientas de PDF con este documento (con los cambios ya guardados)
+            val ready = !vm.hasChanges
+            Item("Organizar páginas", Icons.Filled.GridView, ready) { vm.file?.let { app.push(Screen.Organizer(it, vm.name, vm.uri)) } }
+            for (t in listOf(PdfTool.PAGE_NUMBERS, PdfTool.WATERMARK, PdfTool.SIGNATURE, PdfTool.EXTRACT, PdfTool.SPLIT, PdfTool.PROTECT, PdfTool.UNLOCK)) {
+                Item(t.title, null, ready) {
+                    vm.file?.let { app.push(Screen.Tool(t, com.docufusion.app.io.LocalFile(it, vm.name, DocType.PDF, vm.uri))) }
+                }
+            }
+            if (!ready) Text("Guarda los cambios para usar las herramientas", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall, color = AppTheme.colors.muted)
+            androidx.compose.material3.HorizontalDivider()
+            Item("Acercar (o pellizca con dos dedos)", Icons.Filled.ZoomIn) { vm.zoom = (vm.zoom + 0.5f).coerceAtMost(4f) }
+            Item("Alejar", Icons.Filled.ZoomOut) { vm.zoom = (vm.zoom - 0.5f).coerceAtLeast(1f) }
+            Item("Página completa", null) { vm.zoom = 1f }
+        }
+    }
+}
+
+/** Buscar un texto en todas las páginas; las coincidencias se marcan en amarillo. */
+@Composable
+private fun FindInPdfDialog(vm: FillSignViewModel, onDismiss: () -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var count by remember { mutableStateOf<Int?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Buscar texto") },
+        text = {
+            Column {
+                OutlinedTextField(q, { q = it; count = null }, label = { Text("Buscar") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                count?.let { n ->
+                    val pages = vm.searchHits.keys.sorted().map { it + 1 }
+                    Text(if (n == 0) "No se encontró" else "$n coincidencias en ${if (pages.size == 1) "la página" else "las páginas"} ${pages.joinToString(", ")}",
+                        Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { vm.search(q) { count = it } }, enabled = q.isNotBlank()) { Text("Buscar") } },
+        dismissButton = {
+            androidx.compose.foundation.layout.Row {
+                TextButton(onClick = { vm.searchHits.clear(); onDismiss() }) { Text("Quitar marcas") }
+                TextButton(onClick = onDismiss) { Text("Cerrar") }
+            }
+        },
     )
 }

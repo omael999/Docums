@@ -264,6 +264,10 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                             DropdownMenuItem(text = { Text("Guardar como PDF…") }, onClick = {
                                 menu = false; savePdfAs.launch("$baseName.pdf")
                             })
+                            DropdownMenuItem(text = { Text("Imprimir") }, onClick = {
+                                menu = false
+                                scope.launch { vm.renderPdf()?.let { com.docufusion.app.io.Printing.printPdf(context, it, baseName) } }
+                            })
                             DropdownMenuItem(text = { Text("Compartir como PDF") }, onClick = {
                                 menu = false
                                 scope.launch { vm.renderPdf()?.let { context.startActivity(store.shareIntent(listOf(it), Mime.PDF)) } }

@@ -67,6 +67,16 @@ run_pass() {  # $1 = prefijo
   adb shell input keyevent 123; adb shell input text "%sEDITADO%sDIRECTO"; sleep 2; shot "${1}3c_pdf_escribiendo"
   adb shell input tap $(( W * 60 / 100 )) $(( H * 62 / 100 )); sleep 3; shot "${1}3d_pdf_escrito"
   adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 2; tap_text "Salir sin guardar"; sleep 2
+  # Menú ⋮ del PDF
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Informe.pdf" -t application/pdf
+  sleep 9
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  B=$(adb shell cat /sdcard/ui.xml | grep -o 'content-desc="Más"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | head -1)
+  if [ -n "$B" ]; then read -r X1 Y1 X2 Y2 <<< "$(echo $B | tr '[],' '   ')"; adb shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 )); fi
+  sleep 2; shot "${1}3e_pdf_menu"
+  tap_text "Buscar texto"; sleep 2; adb shell input text "Documento"; sleep 1; tap_text "Buscar"; sleep 4; shot "${1}3f_pdf_buscar"
+  tap_text "Cerrar"; sleep 2; shot "${1}3g_pdf_marcado"
+  adb shell input keyevent 4; sleep 2
   open_doc "${1}4_pptx" P.pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
   open_doc "${1}5_xlsx" F.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
   # Botón Herramientas: PowerPoint (animaciones) y Excel (gráfico)

@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.viewer
 
+import androidx.compose.material.icons.filled.Print
+
 import androidx.compose.material.icons.filled.PictureAsPdf
 
 import com.docufusion.app.ui.common.pinchZoom
@@ -540,6 +542,10 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
                         DropdownMenuItem(text = { Text("Guardar como PDF…") }, leadingIcon = { Icon(Icons.Filled.PictureAsPdf, null) }, onClick = {
                             pdfMenu = false
                             savePdf.launch((vm.displayName.ifEmpty { screen.name }).substringBeforeLast('.') + ".pdf")
+                        })
+                        DropdownMenuItem(text = { Text("Imprimir") }, leadingIcon = { Icon(Icons.Filled.Print, null) }, onClick = {
+                            pdfMenu = false
+                            scope.launch { vm.renderPdf()?.let { com.docufusion.app.io.Printing.printPdf(context, it, vm.displayName.ifEmpty { screen.name }) } }
                         })
                         DropdownMenuItem(text = { Text("Compartir como PDF") }, leadingIcon = { Icon(Icons.Filled.Share, null) }, onClick = {
                             pdfMenu = false
