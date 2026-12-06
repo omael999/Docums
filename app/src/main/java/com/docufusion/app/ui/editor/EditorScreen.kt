@@ -268,6 +268,8 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                                 menu = false
                                 scope.launch { vm.renderPdf()?.let { context.startActivity(store.shareIntent(listOf(it), Mime.PDF)) } }
                             })
+                            DropdownMenuItem(text = { Text("Seleccionar varios párrafos") }, leadingIcon = { Icon(Icons.Filled.SelectAll, null) },
+                                onClick = { menu = false; vm.startSelection() })
                             DropdownMenuItem(text = { Text("Encabezado y pie de página") }, onClick = { menu = false; hfDialog = true })
                             DropdownMenuItem(text = { Text("Compartir") }, onClick = {
                                 menu = false
@@ -736,6 +738,9 @@ private fun HomeRibbon(vm: EditorViewModel) {
                         }
                     }
                 }
+                // Seleccionar varios párrafos (con imágenes y tablas) y pegar lo copiado
+                Tool(Icons.Filled.SelectAll, "Seleccionar varios párrafos (con imágenes)") { vm.startSelection() }
+                if (vm.canPaste) Tool(Icons.Filled.ContentPaste, "Pegar con imágenes y formato") { vm.pasteBlocks() }
                 Tool(Icons.Filled.FormatBold, "Negrita", runLook?.bold == true) { vm.toggleBold() }
                 Tool(Icons.Filled.FormatItalic, "Cursiva", runLook?.italic == true) { vm.toggleItalic() }
                 Tool(Icons.Filled.FormatUnderlined, "Subrayado", runLook?.underline == true) { vm.toggleUnderline() }
@@ -771,8 +776,6 @@ private fun HomeRibbon(vm: EditorViewModel) {
                     vm.format(RunFormat.VerticalAlign(if (runLook?.superscript == true) null else "superscript"))
                 }
                 Tool(Icons.Filled.FormatClear, "Quitar formato") { vm.format(RunFormat.Clear) }
-                Tool(Icons.Filled.SelectAll, "Seleccionar varios párrafos (con imágenes)") { vm.startSelection() }
-                if (vm.canPaste) Tool(Icons.Filled.ContentPaste, "Pegar con imágenes y formato") { vm.pasteBlocks() }
                 Tool(Icons.Filled.FormatAlignLeft, "Izquierda", look?.alignment == DocAlign.LEFT) { vm.align(DocAlign.LEFT) }
                 Tool(Icons.Filled.FormatAlignCenter, "Centrar", look?.alignment == DocAlign.CENTER) { vm.align(DocAlign.CENTER) }
                 Tool(Icons.Filled.FormatAlignRight, "Derecha", look?.alignment == DocAlign.RIGHT) { vm.align(DocAlign.RIGHT) }

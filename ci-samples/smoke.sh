@@ -98,6 +98,10 @@ new_features() {
   tap_text "Página 1 de 3"; sleep 1; tap_text "Aplicar"; sleep 5; shot "${1}n3_escribe_paginas"
   for k in 1 2 3; do adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 250; sleep 1; done
   sleep 2; shot "${1}n4_escribe_salto_de_pagina"
+  # Tabla con columnas de distinto ancho y celdas combinadas, como en la hoja impresa
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Tabla.docx" -t application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  sleep 10; shot "${1}n4t_tabla"
   # Documento largo: hojas separadas con sus saltos de página
   adb shell am force-stop $PKG
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Largo.docx" -t application/vnd.openxmlformats-officedocument.wordprocessingml.document
@@ -109,11 +113,10 @@ new_features() {
   sleep 9; tap_text "Diseño"; sleep 2
   # Seleccionar varios párrafos (con la imagen) y copiarlos
   tap_text "Inicio"; sleep 1
-  adb shell input tap $(( W / 2 )) $(( H * 30 / 100 )); sleep 2; adb shell input keyevent 4; sleep 1
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   B=$(adb shell cat /sdcard/ui.xml | grep -o 'content-desc="Seleccionar varios párrafos (con imágenes)"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | head -1)
   if [ -n "$B" ]; then set -- $(echo $B | tr '[],' '   '); adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); fi
-  sleep 2; adb shell input tap $(( W / 2 )) $(( H * 55 / 100 )); sleep 2; shot "${1}n4g_seleccion"
+  sleep 2; adb shell input tap $(( W / 2 )) $(( H * 38 / 100 )); sleep 2; shot "${1}n4g_seleccion"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   B=$(adb shell cat /sdcard/ui.xml | grep -o 'content-desc="Copiar"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | head -1)
   if [ -n "$B" ]; then set -- $(echo $B | tr '[],' '   '); adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); fi
