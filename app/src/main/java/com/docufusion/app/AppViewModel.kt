@@ -43,6 +43,7 @@ enum class PdfTool(val title: String, val subtitle: String, val done: String) {
     PROTECT("Proteger con contraseña", "Cifrado AES", "Protegido"),
     UNLOCK("Quitar contraseña", "Guarda una copia sin protección", "Sin contraseña"),
     IMAGES_TO_PDF("Imágenes a PDF", "Fotos o capturas en un solo PDF", "De imágenes"),
+    TO_PDF("Convertir a PDF", "Documentos de Escribe, Calcula o Presenta (y .odt, .doc, .xls…) a PDF", "Convertido a PDF"),
 }
 
 /** Navegación y acciones comunes de la app. */
@@ -150,6 +151,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             DocType.LEGACY_OFFICE -> convertAndOpen(f)
             DocType.UNKNOWN -> error = "Tipo de archivo no compatible: ${f.name}"
+        }
+    }
+
+    /** Convierte un documento (Escribe, Calcula, Presenta u otro formato compatible) a PDF y lo abre. */
+    fun convertToPdf(f: LocalFile) {
+        viewModelScope.launch {
+            busy = true
+            try {
+                val out = withContext(Dispatchers.IO) { com.docufusion.app.io.OfficePdf.convert(getApplication(), files, f) }
+                val name = f.name.substringBeforeLast('.') + ".pdf"
+                info = "\"$name\" creado. Usa Guardar o Compartir para llevarlo a otra carpeta o app."
+                openLocal(LocalFile(out, name, DocType.PDF), "Convertido a PDF")
+            } catch (e: Exception) {
+                android.util.Log.e("Docums", "A PDF", e)
+                error = e.message ?: "No se pudo convertir a PDF"
+            } catch (e: OutOfMemoryError) {
+                error = "\"${f.name}\" es demasiado grande para convertirlo en este teléfono."
+            } finally { busy = false }
         }
     }
 

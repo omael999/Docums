@@ -40,6 +40,15 @@ tap_text() {
   set -- $(echo $B | tr '[],' '   ')
   adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
 }
+# Mantiene pulsado el elemento que muestra ese texto
+long_text() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  B=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]')
+  [ -z "$B" ] && { echo "no encontrado: $1"; return 0; }
+  set -- $(echo $B | tr '[],' '   ')
+  X=$(( ($1 + $3) / 2 )); Y=$(( ($2 + $4) / 2 ))
+  adb shell input swipe $X $Y $X $Y 900
+}
 open_doc() {
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/$2" -t "$3"
   sleep 9; shot "$1"; adb shell input keyevent 4; sleep 2
@@ -100,6 +109,13 @@ new_features() {
   tap_text "Aceptar"; sleep 2; shot "${1}n6_pdf_como_escribe_b"
   adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 250; sleep 2; shot "${1}n7_pdf_como_escribe_c"
   adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
+  # Convertir a PDF desde la lista: presentación, hoja de cálculo y documento
+  for d in P.pptx F.xlsx A.docx; do
+    adb shell am force-stop $PKG
+    adb shell am start -W -n $PKG/.app.MainActivity; sleep 6
+    long_text "$d"; sleep 2; tap_text "Convertir a PDF"; sleep 14
+    tap_text "Aceptar"; sleep 2; shot "${1}n8_pdf_de_${d%.*}"
+  done
 }
 # Formatos que se convierten al abrirlos (OpenDocument, CSV, TXT, RTF y los antiguos .doc/.xls/.ppt)
 open_converted() {

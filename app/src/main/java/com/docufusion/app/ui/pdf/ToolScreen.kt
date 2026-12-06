@@ -116,6 +116,18 @@ class ToolViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) { error = e.message } finally { busy = false }
     }
 
+    /** Documento a convertir a PDF (Escribe, Calcula, Presenta u otro formato compatible). */
+    var docInput by mutableStateOf<LocalFile?>(null)
+
+    fun pickDocument(uri: Uri) = viewModelScope.launch {
+        busy = true
+        try {
+            val f = files.import(uri)
+            if (f.type == DocType.PDF || f.type == DocType.IMAGE || f.type == DocType.UNKNOWN) error = "Elige un documento de texto, una hoja de cálculo o una presentación"
+            else { docInput = f; results.clear() }
+        } catch (e: Exception) { error = e.message } finally { busy = false }
+    }
+
     fun addImages(uris: List<Uri>) = viewModelScope.launch {
         busy = true
         try { for (u in uris) images.add(files.import(u)) } catch (e: Exception) { error = e.message } finally { busy = false }
@@ -149,7 +161,8 @@ fun ToolScreen(app: AppViewModel, screen: Screen.Tool) {
     val vm: ToolViewModel = viewModel(key = "tool:${screen.tool}:${screen.input?.file?.absolutePath}")
     val tool = screen.tool
     LaunchedEffect(screen) {
-        if (vm.input == null && screen.input != null) {
+        if (tool == PdfTool.TO_PDF) { if (screen.input != null && vm.docInput == null) vm.docInput = screen.input }
+        else if (vm.input == null && screen.input != null) {
             if (screen.input.type == DocType.IMAGE) { if (vm.images.isEmpty()) vm.images.add(screen.input) } else vm.setInput(screen.input)
         }
     }
@@ -171,6 +184,8 @@ fun ToolScreen(app: AppViewModel, screen: Screen.Tool) {
             Text(tool.subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (tool == PdfTool.IMAGES_TO_PDF) {
                 ImagesToPdf(vm, record)
+            } else if (tool == PdfTool.TO_PDF) {
+                DocToPdf(vm, record)
             } else {
                 val input = vm.input
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -190,7 +205,7 @@ fun ToolScreen(app: AppViewModel, screen: Screen.Tool) {
                         PdfTool.SPLIT -> Split(vm, record)
                         PdfTool.PROTECT -> Protect(vm, record)
                         PdfTool.UNLOCK -> Unlock(vm, record)
-                        PdfTool.IMAGES_TO_PDF -> {}
+                        PdfTool.IMAGES_TO_PDF, PdfTool.TO_PDF -> {}
                     }
                 }
             }
@@ -354,6 +369,24 @@ private fun ImagesToPdf(vm: ToolViewModel, record: (List<File>) -> Unit) {
             listOf(vm.out("Imagenes_${System.currentTimeMillis() / 1000}.pdf").also { vm.tools.imagesToPdf(vm.images.map { i -> i.file }, it) })
         }
     }, Modifier.fillMaxWidth(), enabled = vm.images.isNotEmpty()) { Text("Crear PDF con ${vm.images.size} imágenes") }
+}
+
+@Composable
+private fun DocToPdf(vm: ToolViewModel, record: (List<File>) -> Unit) {
+    val context = LocalContext.current
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.pickDocument(uri) }
+    val input = vm.docInput
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TypeBadge(input?.type ?: DocType.DOCX, size = 36)
+        Text(input?.name ?: "Ningún documento elegido", Modifier.weight(1f).padding(horizontal = 10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        OutlinedButton(onClick = {
+            pick.launch(arrayOf(Mime.DOCX, Mime.of(DocType.XLSX), Mime.of(DocType.PPTX), *com.docufusion.app.io.Converter.MIMES))
+        }) { Text(if (input == null) "Elegir documento" else "Cambiar") }
+    }
+    Button(onClick = {
+        val f = vm.docInput ?: return@Button
+        vm.run("", record) { _ -> listOf(com.docufusion.app.io.OfficePdf.convert(context.applicationContext, vm.files, f)) }
+    }, Modifier.fillMaxWidth(), enabled = input != null) { Text("Convertir a PDF") }
 }
 
 @Composable

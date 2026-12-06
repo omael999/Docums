@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.viewer
 
+import androidx.compose.material.icons.filled.PictureAsPdf
+
 import com.docufusion.app.ui.common.pinchZoom
 
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -259,6 +261,25 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun changed() { version++; dirty = true }
 
+    /** PDF con lo que se ve ahora (cambios sin guardar incluidos): una página por diapositiva u hojas impresas. */
+    suspend fun renderPdf(): File? {
+        busy = true
+        return try {
+            withContext(Dispatchers.IO) {
+                lock.withLock {
+                    val base = (displayName.ifEmpty { title }).substringBeforeLast('.').ifBlank { "Documento" }
+                    val f = getApplication<Application>().fileStore.newExportFile("$base.pdf")
+                    f.outputStream().buffered().use { o ->
+                        deck?.let { com.docufusion.app.io.OfficePdf.slides(it, o) } ?: book?.let { com.docufusion.app.io.OfficePdf.sheets(it, o) }
+                    }
+                    f
+                }
+            }
+        } catch (e: Exception) { error = "No se pudo crear el PDF: ${e.message}"; null }
+        catch (e: OutOfMemoryError) { error = "El documento es demasiado grande para crear el PDF en este teléfono."; null }
+        finally { busy = false }
+    }
+
     private fun edit(block: () -> Unit) {
         viewModelScope.launch {
             try { withContext(Dispatchers.IO) { lock.withLock { block() } }; changed() }
@@ -457,6 +478,18 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
         if (u != null) vm.save(u, record)
     }
     fun save() = if (vm.uri != null) vm.save(vm.uri, record) else saveAs.launch(screen.name)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(Mime.PDF)) { u ->
+        if (u != null) scope.launch {
+            val f = vm.renderPdf() ?: return@launch
+            runCatching { store.exportTo(f, u) }
+                .onSuccess {
+                    vm.message = "PDF guardado"
+                    app.record(f, (vm.displayName.ifEmpty { screen.name }).substringBeforeLast('.') + ".pdf", DocType.PDF, "Guardado como PDF", u)
+                }
+                .onFailure { vm.error = "No se pudo guardar el PDF: ${it.message}" }
+        }
+    }
     BackHandler {
         when {
             presenting != null -> presenting = null
@@ -500,6 +533,20 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
                     val f = store.newExportFile(screen.name); screen.file.copyTo(f, overwrite = true)
                     context.startActivity(store.shareIntent(listOf(f), Mime.of(screen.type)))
                 }) { Icon(Icons.Filled.Share, "Compartir") }
+                Box {
+                    var pdfMenu by remember { mutableStateOf(false) }
+                    IconButton(onClick = { pdfMenu = true }) { Icon(Icons.Filled.MoreVert, "Más") }
+                    DropdownMenu(pdfMenu, { pdfMenu = false }) {
+                        DropdownMenuItem(text = { Text("Guardar como PDF…") }, leadingIcon = { Icon(Icons.Filled.PictureAsPdf, null) }, onClick = {
+                            pdfMenu = false
+                            savePdf.launch((vm.displayName.ifEmpty { screen.name }).substringBeforeLast('.') + ".pdf")
+                        })
+                        DropdownMenuItem(text = { Text("Compartir como PDF") }, leadingIcon = { Icon(Icons.Filled.Share, null) }, onClick = {
+                            pdfMenu = false
+                            scope.launch { vm.renderPdf()?.let { context.startActivity(store.shareIntent(listOf(it), Mime.PDF)) } }
+                        })
+                    }
+                }
             },
         )
     }, snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {

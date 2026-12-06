@@ -238,7 +238,7 @@ fun OrganizerScreen(app: AppViewModel, screen: Screen.Organizer) {
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Más") }
                         DropdownMenu(menu, { menu = false }) {
-                            for (t in PdfTool.entries.filter { it != PdfTool.ORGANIZE && it != PdfTool.IMAGES_TO_PDF }) {
+                            for (t in PdfTool.entries.filter { it != PdfTool.ORGANIZE && it != PdfTool.IMAGES_TO_PDF && it != PdfTool.TO_PDF }) {
                                 DropdownMenuItem(text = { Text(t.title) }, onClick = {
                                     menu = false
                                     if (t == PdfTool.FILL_SIGN) app.push(Screen.PdfSign(screen.file, screen.name, screen.uri))

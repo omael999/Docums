@@ -1,5 +1,7 @@
 package com.docufusion.app.ui.home
 
+import androidx.compose.material.icons.filled.PictureAsPdf
+
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.docufusion.app.ui.common.readable
 import android.app.Application
@@ -342,6 +344,9 @@ private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit
                         DocumentRow(d, previews[d.path], onClick = { app.openRecent(d) }, onLongClick = { menuFor = d })
                         DropdownMenu(menuFor?.id == d.id, { menuFor = null }) {
                             DropdownMenuItem(text = { Text("Abrir") }, onClick = { menuFor = null; app.openRecent(d) })
+                            if (d.type != DocType.PDF && d.type != DocType.IMAGE && d.file.exists())
+                                DropdownMenuItem(text = { Text("Convertir a PDF") }, leadingIcon = { Icon(Icons.Filled.PictureAsPdf, null, tint = DocType.PDF.tone()) },
+                                    onClick = { menuFor = null; app.convertToPdf(com.docufusion.app.io.LocalFile(d.file, d.name, d.type, d.sourceUri)) })
                             DropdownMenuItem(text = { Text("Quitar de la lista") }, onClick = { menuFor = null; app.removeRecent(d) })
                         }
                     }
@@ -458,6 +463,7 @@ private fun PdfTool.icon(): ImageVector = when (this) {
     PdfTool.PROTECT -> Icons.Filled.Lock
     PdfTool.UNLOCK -> Icons.Filled.LockOpen
     PdfTool.IMAGES_TO_PDF -> Icons.Filled.PhotoLibrary
+    PdfTool.TO_PDF -> Icons.Filled.PictureAsPdf
 }
 
 @Composable
