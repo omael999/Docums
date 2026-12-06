@@ -53,6 +53,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var busy by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null)
     var message by mutableStateOf<String?>(null)
+    /** Zoom de la hoja: 1 = la página entera a lo ancho de la pantalla. */
     var zoom by mutableFloatStateOf(1f)
 
     private var typingIn: Element? = null
@@ -298,15 +299,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ diseño de página e insertar
 
-    /**
-     * Escala del texto en pantalla: el zoom por la anchura de la hoja. En horizontal o en una hoja
-     * más ancha caben más palabras por línea (y en Oficio, más líneas por página), como al imprimir.
-     */
-    val textScale: Float
-        get() {
-            val w = pageSetup?.widthTwips ?: 12240
-            return zoom * (12240f / w).coerceIn(0.55f, 1.5f)
-        }
+    /** dp de pantalla por punto de la página (lo fija la pantalla según el ancho de la hoja y el zoom). */
+    var dpPerPt by mutableFloatStateOf(0.6f)
 
     /** Datos de la hoja (tamaño, orientación y márgenes), recalculados con cada cambio. */
     val pageSetup: DocxDocument.PageSetup?

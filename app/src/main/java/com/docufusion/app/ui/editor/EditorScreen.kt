@@ -238,8 +238,9 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                             })
                             DropdownMenuItem(text = { Text("Buscar y reemplazar") }, leadingIcon = { Icon(Icons.Filled.Search, null) },
                                 onClick = { menu = false; showFind = true })
-                            DropdownMenuItem(text = { Text("Acercar (o pellizca con dos dedos)") }, onClick = { vm.zoom = (vm.zoom + 0.15f).coerceAtMost(2.2f) })
-                            DropdownMenuItem(text = { Text("Alejar") }, onClick = { vm.zoom = (vm.zoom - 0.15f).coerceAtLeast(0.6f) })
+                            DropdownMenuItem(text = { Text("Acercar (o pellizca con dos dedos)") }, onClick = { vm.zoom = (vm.zoom + 0.25f).coerceAtMost(4f) })
+                            DropdownMenuItem(text = { Text("Alejar") }, onClick = { vm.zoom = (vm.zoom - 0.25f).coerceAtLeast(0.5f) })
+                            DropdownMenuItem(text = { Text("Página completa") }, onClick = { menu = false; vm.zoom = 1f })
                             DropdownMenuItem(text = { Text("Contar palabras") }, onClick = {
                                 menu = false; vm.message = "${vm.wordCount()} palabras"
                             })
@@ -253,38 +254,46 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
             onFind = { showFind = true }, onHeaderFooter = { hfDialog = true }) },
     ) { padding ->
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize().background(AppTheme.colors.workspace)
-            .pinchZoom({ vm.zoom }, 0.6f, 2.2f) { vm.zoom = it }) {
-            // La "hoja" de papel: márgenes proporcionales a los del documento
+            .pinchZoom({ vm.zoom }, 0.5f, 4f) { vm.zoom = it }) {
+            // Diseño de impresión: cada hoja con la forma y la escala del papel (Carta, Oficio, A4…; vertical u horizontal)
             val ps = vm.pageSetup
-            // En tablets o en horizontal, la hoja no se estira más de lo cómodo
-            val paperW = minOf(maxWidth, 820.dp) - 20.dp
-            val pageWTw = (ps?.widthTwips ?: 11906).toFloat()
-            fun tw(t: Int) = paperW * (t / pageWTw)
-            val padL = ps?.let { tw(it.left).coerceIn(10.dp, 64.dp) } ?: 18.dp
-            val padR = ps?.let { tw(it.right).coerceIn(10.dp, 64.dp) } ?: 18.dp
-            val topM = tw(ps?.top ?: 1440).coerceIn(30.dp, 90.dp)
-            val botM = tw(ps?.bottom ?: 1440).coerceIn(30.dp, 90.dp)
+            val viewW = maxWidth
+            val fitW = minOf(maxWidth, 820.dp) - 24.dp
+            val paperW = fitW * vm.zoom
+            val pageWPt = (ps?.widthTwips ?: 11906) / 20f
+            val dpPerPt = paperW.value / pageWPt
+            androidx.compose.runtime.SideEffect { if (vm.dpPerPt != dpPerPt) vm.dpPerPt = dpPerPt }
+            fun tw(t: Int) = (t / 20f * dpPerPt).dp
+            val padL = tw(ps?.left ?: 1440)
+            val padR = tw(ps?.right ?: 1440)
+            val topM = tw(ps?.top ?: 1440)
+            val botM = tw(ps?.bottom ?: 1440)
             val minBody = ps?.let { tw(it.heightTwips - it.top - it.bottom) } ?: (paperW * 1.18f)
             val entries = remember(vm.blocks, vm.pageOfBlock) { pageEntries(vm.blocks, vm.pageOfBlock) }
             val heights = remember { androidx.compose.runtime.mutableStateMapOf<Long, Int>() }
             val density = androidx.compose.ui.platform.LocalDensity.current
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxHeight().readable(820.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-            ) {
-                items(entries, key = { it.key }, contentType = { it.javaClass.simpleName }) { e ->
-                    when (e) {
-                        is PageEntry.Top -> PageTop(vm, e.page, topM, tw(vm.headerFooter?.headerDistTwips ?: 708).coerceIn(6.dp, 60.dp), padL, padR) { hfDialog = true }
-                        is PageEntry.Blk -> Surface(color = AppTheme.colors.docPaper, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
-                            Box(Modifier.padding(start = padL, end = padR)
-                                .onSizeChanged { heights[e.block.key] = it.height }) { BlockView(vm, e.block) }
-                        }
-                        is PageEntry.End -> {
-                            val used = with(density) { e.blocks.sumOf { heights[it.key] ?: 0 }.toDp() }
-                            PageEnd(vm, e.page, (minBody - used).coerceAtLeast(if (e.last) 40.dp else 0.dp), botM,
-                                tw(vm.headerFooter?.footerDistTwips ?: 708).coerceIn(6.dp, 60.dp), padL, padR, e.last,
-                                onFooter = { hfDialog = true })
+            // Con zoom, la hoja es más ancha que la pantalla y se recorre también de lado
+            Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
+                Box(Modifier.width(maxOf(viewW, paperW + 24.dp)).fillMaxHeight()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.align(Alignment.TopCenter).width(paperW + 24.dp).fillMaxHeight(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                    ) {
+                        items(entries, key = { it.key }, contentType = { it.javaClass.simpleName }) { e ->
+                            when (e) {
+                                is PageEntry.Top -> PageTop(vm, e.page, topM, tw(vm.headerFooter?.headerDistTwips ?: 708), padL, padR) { hfDialog = true }
+                                is PageEntry.Blk -> Surface(color = AppTheme.colors.docPaper, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
+                                    Box(Modifier.padding(start = padL, end = padR)
+                                        .onSizeChanged { heights[e.block.key] = it.height }) { BlockView(vm, e.block) }
+                                }
+                                is PageEntry.End -> {
+                                    val used = with(density) { e.blocks.sumOf { heights[it.key] ?: 0 }.toDp() }
+                                    PageEnd(vm, e.page, (minBody - used).coerceAtLeast(if (e.last) tw(240) else 0.dp), botM,
+                                        tw(vm.headerFooter?.footerDistTwips ?: 708), padL, padR, e.last,
+                                        onFooter = { hfDialog = true })
+                                }
+                            }
                         }
                     }
                 }
@@ -293,7 +302,7 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
             val visiblePage by androidx.compose.runtime.remember(entries) {
                 androidx.compose.runtime.derivedStateOf { entries.getOrNull(listState.firstVisibleItemIndex)?.page ?: 0 }
             }
-            if (vm.pageCount > 1) Text("Página ${visiblePage + 1} de ${vm.pageCount}",
+            Text("Página ${visiblePage + 1} de ${vm.pageCount}",
                 Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color(0xCC1F2937), RoundedCornerShape(12.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 color = Color.White, style = MaterialTheme.typography.labelMedium)
@@ -783,7 +792,7 @@ private fun HfText(lines: List<com.docufusion.core.docx.DocxDocument.HfLine>, pa
         l.text.replace(com.docufusion.core.docx.DocxDocument.PAGE, (page + 1).toString())
             .replace(com.docufusion.core.docx.DocxDocument.PAGES, total.toString()),
         Modifier.fillMaxWidth(), textAlign = hfAlign(l.align), color = AppTheme.colors.muted,
-        fontSize = (l.sizePt.coerceIn(7f, 16f) * 0.9f * zoom).sp,
+        fontSize = with(androidx.compose.ui.platform.LocalDensity.current) { (l.sizePt.coerceIn(5f, 40f) * zoom).dp.toSp() },
         fontWeight = if (l.bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = 2, overflow = TextOverflow.Ellipsis,
     )
 }
@@ -794,13 +803,15 @@ private fun PageTop(vm: EditorViewModel, page: Int, topMargin: androidx.compose.
                     padL: androidx.compose.ui.unit.Dp, padR: androidx.compose.ui.unit.Dp, onHeader: () -> Unit) {
     val hf = vm.headerFooter
     Column(Modifier.fillMaxWidth()) {
-        if (page > 0) Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+        // Espacio entre hojas: deja claro dónde termina una página y empieza la siguiente
+        if (page > 0) Box(Modifier.fillMaxWidth().height(30.dp), contentAlignment = Alignment.Center) {
             Text("Página ${page + 1}", style = MaterialTheme.typography.labelSmall, color = AppTheme.colors.muted)
         }
-        Surface(color = AppTheme.colors.docPaper, shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp), modifier = Modifier.fillMaxWidth()) {
+        Surface(color = AppTheme.colors.docPaper, shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp), modifier = Modifier.fillMaxWidth()
+            .border(androidx.compose.foundation.BorderStroke(0.5.dp, AppTheme.colors.line), RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))) {
             Column(Modifier.fillMaxWidth().height(topMargin).clickable(onClick = onHeader).padding(start = padL, end = padR, top = headerDist)) {
                 val lines = if (hf != null && hf.differentFirst && page == 0) hf.firstHeader else hf?.header.orEmpty()
-                if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.textScale)
+                if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.dpPerPt)
                 else if (page == 0) Text("Encabezado", color = AppTheme.colors.muted.copy(alpha = 0.35f), style = MaterialTheme.typography.labelSmall)
             }
         }
@@ -821,7 +832,7 @@ private fun PageEnd(vm: EditorViewModel, page: Int, filler: androidx.compose.ui.
                 Column(Modifier.fillMaxWidth().height(bottomMargin).clickable(onClick = onFooter).padding(start = padL, end = padR, bottom = footerDist),
                     verticalArrangement = Arrangement.Bottom) {
                     val lines = if (hf != null && hf.differentFirst && page == 0) hf.firstFooter else hf?.footer.orEmpty()
-                    if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.textScale)
+                    if (lines.isNotEmpty()) HfText(lines, page, vm.pageCount, vm.dpPerPt)
                     else if (page == 0) Text("Pie de página", color = AppTheme.colors.muted.copy(alpha = 0.35f), style = MaterialTheme.typography.labelSmall)
                 }
             }

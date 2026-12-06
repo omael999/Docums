@@ -67,11 +67,11 @@ import com.docufusion.core.docx.RunLook
 import com.docufusion.core.docx.Span
 import org.w3c.dom.Element
 
-/** Escala visual: 1 pt de Word ≈ 1,25 sp en pantalla de móvil. */
-private const val PT_TO_SP = 1.25f
-
-/** 1 pulgada (1440 twips) ≈ 40 dp en pantalla. */
-private fun twipsToDp(twips: Int, zoom: Float) = (twips / 1440f * 40f * zoom).coerceIn(-200f, 400f).dp
+/**
+ * Diseño de impresión: todo se dibuja a la escala de la hoja. [dpPerPt] = dp de pantalla por punto
+ * de la página (la hoja ocupa el ancho de la pantalla con zoom 1), así cada página se ve como impresa.
+ */
+private fun twipsToDp(twips: Int, dpPerPt: Float) = (twips / 20f * dpPerPt).coerceIn(-400f, 2000f).dp
 
 fun fontFamilyFor(name: String?): FontFamily {
     val n = name?.lowercase() ?: return FontFamily.Default
@@ -89,7 +89,7 @@ private fun hexColor(hex: String?): Color? {
     return hex.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
 }
 
-fun spanStyle(look: RunLook, zoom: Float, colors: AppColors): SpanStyle {
+fun spanStyle(look: RunLook, ptSp: (Float) -> androidx.compose.ui.unit.TextUnit, colors: AppColors): SpanStyle {
     val deco = listOfNotNull(
         if (look.underline) TextDecoration.Underline else null,
         if (look.strike) TextDecoration.LineThrough else null,
@@ -98,7 +98,7 @@ fun spanStyle(look: RunLook, zoom: Float, colors: AppColors): SpanStyle {
         fontWeight = if (look.bold) FontWeight.Bold else FontWeight.Normal,
         fontStyle = if (look.italic) FontStyle.Italic else FontStyle.Normal,
         textDecoration = if (deco.isEmpty()) TextDecoration.None else TextDecoration.combine(deco),
-        fontSize = (look.sizePt * PT_TO_SP * zoom * (if (look.superscript || look.subscript) 0.7f else 1f)).sp,
+        fontSize = ptSp(look.sizePt * (if (look.superscript || look.subscript) 0.7f else 1f)),
         color = hexColor(look.colorHex)?.forDocument(colors) ?: colors.docInk,
         background = hexColor(look.highlightHex)?.highlightFor(colors) ?: Color.Unspecified,
         fontFamily = fontFamilyFor(look.font),
@@ -111,14 +111,14 @@ fun spanStyle(look: RunLook, zoom: Float, colors: AppColors): SpanStyle {
 }
 
 /** Pinta el texto con el formato real de cada fragmento sin cambiar las posiciones del cursor. */
-private class RichTextTransformation(private val spans: List<Span>, private val zoom: Float, private val colors: AppColors) : VisualTransformation {
+private class RichTextTransformation(private val spans: List<Span>, private val ptSp: (Float) -> androidx.compose.ui.unit.TextUnit, private val colors: AppColors) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val b = AnnotatedString.Builder(text.text)
         for (s in spans) {
             if (s.end > text.length || s.start >= s.end) continue
             // El carácter "objeto" (imagen, nota…) se muestra como una pequeña marca discreta; la imagen se ve debajo.
-            val style = if (s.isObject) SpanStyle(background = Color(0x332B579A), color = Color.Transparent, fontSize = (6 * zoom).sp)
-            else spanStyle(s.look, zoom, colors)
+            val style = if (s.isObject) SpanStyle(background = Color(0x332B579A), color = Color.Transparent, fontSize = ptSp(4f))
+            else spanStyle(s.look, ptSp, colors)
             b.addStyle(style, s.start, s.end)
         }
         return TransformedText(b.toAnnotatedString(), OffsetMapping.Identity)
@@ -129,8 +129,10 @@ private class RichTextTransformation(private val spans: List<Span>, private val 
 fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifier, compact: Boolean = false) {
     val d = vm.doc ?: return
     val version = vm.version
-    // Zoom del usuario y escala de la hoja (Carta, Oficio, A4… en vertical u horizontal)
-    val zoom = vm.textScale
+    // Escala de la hoja: puntos de la página a dp de pantalla (incluye el zoom)
+    val zoom = vm.dpPerPt
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val ptSp: (Float) -> androidx.compose.ui.unit.TextUnit = { pt -> with(density) { (pt * zoom).dp.toSp() } }
     val colors = AppTheme.colors
     val key = d.keyOf(p)
     val modelText = remember(version, p) { d.text(p) }
@@ -156,7 +158,7 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
     }
 
     val base = TextStyle(
-        fontSize = (look.markLook.sizePt * PT_TO_SP * zoom).sp,
+        fontSize = ptSp(look.markLook.sizePt),
         fontFamily = fontFamilyFor(look.markLook.font),
         color = hexColor(look.markLook.colorHex)?.forDocument(colors) ?: colors.docInk,
         textAlign = when (look.alignment) {
@@ -165,11 +167,11 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
             DocAlign.JUSTIFY -> TextAlign.Justify
             DocAlign.LEFT -> TextAlign.Start
         },
-        textIndent = if (look.firstLineTwips > 0 && label == null) TextIndent(firstLine = (look.firstLineTwips / 1440f * 40f * zoom).sp) else null,
+        textIndent = if (look.firstLineTwips > 0 && label == null) TextIndent(firstLine = ptSp(look.firstLineTwips / 20f)) else null,
     )
     val isActive = vm.active === p
-    val topPad = if (compact) 0.dp else (look.spaceBeforeTwips / 20f * 0.6f * zoom).coerceAtMost(30f).dp
-    val bottomPad = if (compact) 2.dp else (look.spaceAfterTwips / 20f * 0.6f * zoom).coerceAtMost(30f).dp
+    val topPad = if (compact) 0.dp else (look.spaceBeforeTwips / 20f * zoom).coerceIn(0f, 200f).dp
+    val bottomPad = if (compact) (1f * zoom).dp else (look.spaceAfterTwips / 20f * zoom).coerceIn(0f, 200f).dp
     val indent = if (compact) 0.dp else twipsToDp(look.indentLeftTwips - (if (label != null) 360 else 0), zoom).coerceAtLeast(0.dp)
 
     Column(modifier.fillMaxWidth().padding(top = topPad, bottom = bottomPad)) {
@@ -179,15 +181,15 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
             verticalAlignment = Alignment.Top,
         ) {
             if (label != null) {
-                Text(label, style = base.copy(textAlign = TextAlign.Start), modifier = Modifier.padding(end = 6.dp))
+                Text(label, style = base.copy(textAlign = TextAlign.Start), modifier = Modifier.padding(end = (look.markLook.sizePt * 0.5f * zoom).dp))
             }
             BasicTextField(
                 value = shown,
                 onValueChange = { nv -> fieldValue = vm.onValueChange(p, shown, nv) },
                 textStyle = base,
                 cursorBrush = SolidColor(com.docufusion.app.io.DocType.DOCX.tone()),
-                visualTransformation = RichTextTransformation(spans, zoom, colors),
-                modifier = Modifier.weight(1f).heightIn(min = 20.dp)
+                visualTransformation = RichTextTransformation(spans, ptSp, colors),
+                modifier = Modifier.weight(1f).heightIn(min = (look.markLook.sizePt * 1.1f * zoom).dp)
                     .focusRequester(focus)
                     .onFocusChanged { vm.onFocus(p, it.isFocused) }
                     .onPreviewKeyEvent { ev ->
@@ -220,7 +222,7 @@ fun ParagraphEditor(vm: EditorViewModel, p: Element, modifier: Modifier = Modifi
                         .clickable { vm.selectedDrawing = p to dr.index }) {
                         val art = dr.wordArt
                         if (art != null) {
-                            com.docufusion.app.ui.common.WordArtText(art.text, (art.sizePt * PT_TO_SP * zoom).sp, art.fillHex, art.fill2Hex,
+                            com.docufusion.app.ui.common.WordArtText(art.text, ptSp(art.sizePt), art.fillHex, art.fill2Hex,
                                 art.outlineHex, art.style?.outlineWidthPt ?: 0.75f, art.shadow, Modifier.fillMaxSize())
                         } else if (dr.imagePart != null) {
                             val bmp by produceState<android.graphics.Bitmap?>(null, dr.imagePart) { value = vm.bitmap(dr.imagePart) }
