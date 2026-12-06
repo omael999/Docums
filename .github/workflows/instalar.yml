@@ -1,0 +1,39 @@
+# Diagnóstico: instala el APK publicado en Android 16 (nuevo y como actualización) y muestra el error exacto.
+name: Instalar en Android 16
+on:
+  workflow_dispatch:
+jobs:
+  instalar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar APK publicados
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R ${{ github.repository }} --pattern Docums.apk -O nuevo.apk
+          gh release download v1.0.35 -R ${{ github.repository }} --pattern Docums.apk -O v135.apk
+          gh release download v1.0.30 -R ${{ github.repository }} --pattern Docums.apk -O v130.apk
+          ls -la *.apk
+      - name: Activar KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Instalar en Android 16
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb logcat -c
+            echo "== 1) Instalación nueva"; adb install nuevo.apk || true
+            adb uninstall com.docufusion || true
+            echo "== 2) v1.0.35 y luego actualizar"; adb install v135.apk || true; adb install -r nuevo.apk || true
+            adb uninstall com.docufusion || true
+            echo "== 3) v1.0.30 (depuración) y luego actualizar"; adb install v130.apk || true; adb install -r nuevo.apk || true
+            adb uninstall com.docufusion || true
+            echo "== 4) Desde Descargas con pm install"; adb push nuevo.apk /data/local/tmp/n.apk; adb shell pm install -r /data/local/tmp/n.apk || true
+            echo "== 5) Abrir"; adb shell am start -W -n com.docufusion/.app.MainActivity || true; sleep 5; adb shell pidof com.docufusion || echo "no se abre"
+            echo "== Registro"; adb logcat -d | grep -iE "PackageManager|PackageInstaller|INSTALL_|docufusion" | tail -80
