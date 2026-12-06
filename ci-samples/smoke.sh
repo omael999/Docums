@@ -115,11 +115,11 @@ new_features() {
   tap_text "Inicio"; sleep 1
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   B=$(adb shell cat /sdcard/ui.xml | grep -o 'content-desc="Seleccionar varios párrafos (con imágenes)"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | head -1)
-  if [ -n "$B" ]; then set -- $(echo $B | tr '[],' '   '); adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); fi
+  if [ -n "$B" ]; then read -r X1 Y1 X2 Y2 <<< "$(echo $B | tr '[],' '   ')"; adb shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 )); fi
   sleep 2; adb shell input tap $(( W / 2 )) $(( H * 38 / 100 )); sleep 2; shot "${1}n4g_seleccion"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   B=$(adb shell cat /sdcard/ui.xml | grep -o 'content-desc="Copiar"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | head -1)
-  if [ -n "$B" ]; then set -- $(echo $B | tr '[],' '   '); adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); fi
+  if [ -n "$B" ]; then read -r X1 Y1 X2 Y2 <<< "$(echo $B | tr '[],' '   ')"; adb shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 )); fi
   sleep 2; shot "${1}n4h_copiado"
   tap_text "Diseño"; sleep 2
   # La hoja cambia con el formato y la orientación
