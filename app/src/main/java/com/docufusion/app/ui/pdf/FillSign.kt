@@ -995,7 +995,9 @@ private fun FindInPdfDialog(vm: FillSignViewModel, onDismiss: () -> Unit) {
         title = { Text("Buscar texto") },
         text = {
             Column {
-                OutlinedTextField(q, { q = it; count = null }, label = { Text("Buscar") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(q, { q = it; count = null }, label = { Text("Texto") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { if (q.isNotBlank()) vm.search(q) { count = it } }))
                 count?.let { n ->
                     val pages = vm.searchHits.keys.sorted().map { it + 1 }
                     Text(if (n == 0) "No se encontró" else "$n coincidencias en ${if (pages.size == 1) "la página" else "las páginas"} ${pages.joinToString(", ")}",
