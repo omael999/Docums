@@ -44,7 +44,7 @@ tap_text() {
 long_text() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   B=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]')
-  [ -z "$B" ] && { echo "no encontrado: $1"; return 0; }
+  [ -z "$B" ] && { echo "no encontrado: $1"; return 1; }
   set -- $(echo $B | tr '[],' '   ')
   X=$(( ($1 + $3) / 2 )); Y=$(( ($2 + $4) / 2 ))
   adb shell input swipe $X $Y $X $Y 900
@@ -113,7 +113,8 @@ new_features() {
   for d in P.pptx F.xlsx A.docx; do
     adb shell am force-stop $PKG
     adb shell am start -W -n $PKG/.app.MainActivity; sleep 6
-    long_text "$d"; sleep 2; tap_text "Convertir a PDF"; sleep 14
+    for k in 1 2 3 4; do long_text "$d" && break; adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 35 / 100 )) 300; sleep 2; done
+    sleep 2; tap_text "Convertir a PDF"; sleep 14
     tap_text "Aceptar"; sleep 2; shot "${1}n8_pdf_de_${d%.*}"
   done
 }
