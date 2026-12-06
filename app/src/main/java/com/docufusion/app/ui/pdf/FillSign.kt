@@ -1,5 +1,11 @@
 package com.docufusion.app.ui.pdf
 
+import androidx.compose.foundation.layout.imePadding
+
+import androidx.compose.ui.layout.onSizeChanged
+
+import androidx.compose.ui.focus.focusRequester
+
 import androidx.compose.material.icons.filled.Description
 
 import androidx.compose.runtime.mutableFloatStateOf
@@ -122,8 +128,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class SignTool(val label: String, val hint: String) {
-    EDIT("Editar texto", "Toca una línea para cambiar su texto. Para editarlo todo como un documento (párrafos que fluyen, páginas, encabezado y pie), usa «Como Escribe»."),
-    TEXT("Texto", "Toca la página donde quieras escribir"),
+    EDIT("Escribir", "Toca el texto y escribe directamente, como en Escribe. Toca un espacio vacío para añadir texto nuevo."),
+    TEXT("Texto nuevo", "Toca donde quieras escribir y escribe directamente"),
     SIGN("Firma", "Toca donde quieras poner tu firma"),
     HIGHLIGHT("Resaltar", "Arrastra el dedo sobre lo que quieras resaltar"),
     NOTE("Nota", "Toca donde quieras dejar un comentario"),
@@ -207,6 +213,72 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------------ escritura directa
+
+    /** Texto que se está escribiendo sobre la página (null = ninguno). */
+    var active by mutableStateOf<ActiveText?>(null); private set
+    /** Alto actual del cuadro de escritura, en fracción de la página. */
+    var activeHeight by mutableFloatStateOf(0f)
+    /** Texto ya escrito en cada párrafo (por su clave), para seguir editándolo. */
+    private val paraText = HashMap<String, String>()
+    private val paraCache = HashMap<Int, Pair<List<PdfTextLine>, List<PdfPara>>>()
+    private var newCounter = 0
+
+    fun paragraphs(page: Int): List<PdfPara> {
+        val ls = lines[page] ?: return emptyList()
+        paraCache[page]?.let { (src, ps) -> if (src === ls) return ps }
+        return groupParagraphs(page, ls).also { paraCache[page] = ls to it }
+    }
+
+    fun updateActive(v: androidx.compose.ui.text.input.TextFieldValue) { active = active?.copy(value = v) }
+
+    /** Toque sobre la página con la herramienta de escribir: abre el párrafo tocado o un texto nuevo. */
+    fun tapToWrite(page: Int, pos: Offset, pageSize: Pair<Float, Float>) {
+        val a = active
+        if (a != null && a.page == page && a.contains(pos, activeHeight)) return   // el propio cuadro mueve el cursor
+        commitActive()
+        if (tool == SignTool.EDIT) paragraphs(page).firstOrNull { it.contains(pos) }?.let { p ->
+            val text = paraText[p.key] ?: p.original
+            active = ActiveText.forPara(p, text, if (paraText.containsKey(p.key)) text.length else p.caretAt(pos), pageSize)
+            activeHeight = p.bottom - p.y
+            return
+        }
+        // ¿Un texto nuevo que ya se había escrito? Se vuelve a editar
+        val existing = edits.lastOrNull { e ->
+            e is PdfEdit.Text && e.page == page && e.group?.startsWith("t") == true && run {
+                val lines = e.text.split('\n')
+                val wFrac = lines.maxOf { it.length } * e.sizePt * 0.55f / pageSize.first
+                val hFrac = lines.size * e.sizePt * 1.25f / pageSize.second
+                pos.x >= e.x - 0.01f && pos.x <= e.x + wFrac + 0.02f && pos.y >= e.y - 0.01f && pos.y <= e.y + hFrac + 0.01f
+            }
+        } as PdfEdit.Text?
+        active = if (existing != null) ActiveText.newText(page, Offset(existing.x, existing.y), existing.group!!, existing.text, existing.sizePt, existing.rgb, pageSize)
+        else ActiveText.newText(page, Offset(pos.x, (pos.y - 0.008f).coerceAtLeast(0f)), "t${newCounter++}", "", 12f, 0x1A1A1A, pageSize)
+        activeHeight = 0.02f
+    }
+
+    /** Termina de escribir: lo escrito pasa a ser cambios del PDF (se guardan con "Guardar"). */
+    fun commitActive() {
+        val a = active ?: return
+        active = null
+        val group = a.group
+        edits.removeAll { groupOf(it) == group }
+        if (a.para != null) {
+            if (a.value.text == a.para.original) paraText.remove(group) else paraText[group] = a.value.text
+        }
+        edits.addAll(commitToEdits(a))
+    }
+
+    /** Deshace el último cambio (todo un párrafo escrito cuenta como uno). */
+    fun undo() {
+        if (active != null) { active = null; return }
+        val last = edits.lastOrNull() ?: return
+        val g = groupOf(last)
+        if (g != null) { edits.removeAll { groupOf(it) == g }; paraText.remove(g) } else edits.removeAt(edits.size - 1)
+    }
+
+    val hasChanges: Boolean get() = edits.isNotEmpty() || active?.let { it.value.text != (it.para?.original ?: "") } == true
+
     /** Cambia (o vuelve a cambiar) el texto de una línea del PDF. */
     fun replaceLine(page: Int, line: PdfTextLine, text: String) {
         edits.removeAll { it is PdfEdit.ReplaceText && it.page == page && it.line.id == line.id }
@@ -232,7 +304,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
                 val wroteOriginal = target != null && runCatching { files.exportTo(out, target) }.isSuccess
                 onDone(out)
                 if (wroteOriginal) {
-                    edits.clear()
+                    edits.clear(); paraText.clear(); paraCache.clear(); active = null
                     file = out; loaded = out.absolutePath
                     open(null)
                     saved = "Guardado en \"$name\""
@@ -280,7 +352,6 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
     LaunchedEffect(screen) { vm.load(screen.file, screen.name, screen.uri) }
     val c = AppTheme.colors
     var pending by remember { mutableStateOf<Pair<Int, Offset>?>(null) }   // página y punto (fracciones) a la espera de texto
-    var editing by remember { mutableStateOf<Pair<Int, PdfTextLine>?>(null) }   // línea del PDF que se está cambiando
     var pendingImage by remember { mutableStateOf<Pair<Int, Offset>?>(null) }
     var placing by remember { mutableStateOf<PdfEdit?>(null) }                  // imagen o WordArt tocado
     val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -290,7 +361,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
     }
     var askSignature by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
-    BackHandler { if (vm.edits.isNotEmpty() && vm.result == null) confirmExit = true else app.back() }
+    BackHandler { vm.commitActive(); if (vm.edits.isNotEmpty() && vm.result == null) confirmExit = true else app.back() }
 
     Scaffold(
         containerColor = c.workspace,
@@ -298,7 +369,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = DocType.PDF.bar(), titleContentColor = Color.White,
                     navigationIconContentColor = Color.White, actionIconContentColor = Color.White),
-                navigationIcon = { IconButton(onClick = { if (vm.edits.isNotEmpty() && vm.result == null) confirmExit = true else app.back() }) {
+                navigationIcon = { IconButton(onClick = { vm.commitActive(); if (vm.edits.isNotEmpty() && vm.result == null) confirmExit = true else app.back() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
                 title = {
                     com.docufusion.app.ui.common.RenamableTitle(vm.name, "Editar PDF") { newBase ->
@@ -306,14 +377,14 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { if (vm.edits.isNotEmpty()) vm.edits.removeAt(vm.edits.size - 1) }, enabled = vm.edits.isNotEmpty()) {
+                    IconButton(onClick = { vm.undo() }, enabled = vm.edits.isNotEmpty() || vm.active != null) {
                         Icon(Icons.AutoMirrored.Filled.Undo, "Deshacer")
                     }
                     IconButton(onClick = {
                         val f = vm.file
                         if (f != null) app.push(Screen.Organizer(f, vm.name, vm.uri))
-                    }, enabled = vm.edits.isEmpty()) { Icon(Icons.Filled.GridView, "Organizar páginas") }
-                    IconButton(onClick = { vm.save { app.record(it, vm.name, DocType.PDF, "Editado", vm.uri) } }, enabled = vm.edits.isNotEmpty()) {
+                    }, enabled = !vm.hasChanges) { Icon(Icons.Filled.GridView, "Organizar páginas") }
+                    IconButton(onClick = { vm.commitActive(); vm.save { app.record(it, vm.name, DocType.PDF, "Editado", vm.uri) } }, enabled = vm.hasChanges) {
                         Icon(Icons.Filled.Save, "Guardar")
                     }
                 },
@@ -326,7 +397,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
     ) { padding ->
         val thumbs = vm.thumbs
         // Zoom con dos dedos: las páginas se agrandan y se pueden recorrer también de lado
-        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize()
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).imePadding().fillMaxSize()
             .pinchZoom({ vm.zoom }, 1f, 4f) { vm.zoom = it }) {
         val baseW = minOf(maxWidth, 900.dp)
         val viewW = maxWidth
@@ -341,10 +412,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
                 SignPage(vm, thumbs, index, onPlace = { placing = it },
                     onTap = { pos ->
                         when (vm.tool) {
-                            SignTool.EDIT -> {
-                                val hit = vm.lines[index]?.let { lineAt(it, pos) }
-                                if (hit != null) editing = index to hit else pending = index to pos
-                            }
+                            SignTool.EDIT, SignTool.TEXT -> {}   // se escribe directamente (lo gestiona la página)
                             SignTool.SIGN -> if (vm.signature == null) { askSignature = true } else {
                                 vm.edits.add(PdfEdit.Image(index, (pos.x - 0.15f).coerceIn(0f, 0.7f), (pos.y - 0.03f).coerceIn(0f, 0.95f), 0.3f, vm.signature!!))
                             }
@@ -408,10 +476,6 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
             onDelete = { vm.edits.remove(e); placing = null },
             onRestyle = if (e is PdfEdit.WordArt) ({ restyle = true }) else null)
     }
-    editing?.let { (page, line) ->
-        val current = vm.replacementFor(page, line)?.text ?: line.text
-        EditLineDialog(line, current, onDismiss = { editing = null }) { text -> vm.replaceLine(page, line, text); editing = null }
-    }
     if (vm.needsPassword) PasswordDialog(vm.name, onConfirm = { vm.open(it) }, onDismiss = { vm.needsPassword = false; app.back() })
     vm.result?.let { f ->
         Dialog(onDismissRequest = { vm.result = null; vm.edits.clear() }) {
@@ -448,7 +512,7 @@ private fun SignToolbar(vm: FillSignViewModel, onAsText: () -> Unit, onDrawSigna
                 Column(
                     Modifier.width(76.dp)
                         .background(if (selected) DocType.PDF.tone().copy(alpha = 0.14f) else Color.Transparent, RoundedCornerShape(14.dp))
-                        .pointerInput(t) { detectTapGestures { vm.tool = t; if (t == SignTool.SIGN && vm.signature == null) onDrawSignature() } }
+                        .pointerInput(t) { detectTapGestures { vm.commitActive(); vm.tool = t; if (t == SignTool.SIGN && vm.signature == null) onDrawSignature() } }
                         .padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -470,6 +534,7 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragNow by remember { mutableStateOf<Offset?>(null) }
     if (vm.tool == SignTool.EDIT) LaunchedEffect(index, vm.thumbs) { vm.loadLines(index) }
+    val pageSize = sizePt ?: (595f to 842f)
     val signatureBmp by produceState<Bitmap?>(null, vm.signature) {
         value = vm.signature?.let { f -> withContext(Dispatchers.IO) { BitmapFactory.decodeFile(f.absolutePath) } }
     }
@@ -484,7 +549,37 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                             onDragStart = { dragStart = it; dragNow = it },
                             onDrag = { change, _ -> dragNow = change.position },
                             onDragEnd = {
-                                val a = dragStart; val b = dragNow
+                                // Escribiendo: se tapa el párrafo original y se escribe encima, con su letra, tamaño y color
+            if (act != null) {
+                act.para?.let { p ->
+                    Box(Modifier.offset { IntOffset((p.x * wPx).roundToInt() - 2, (p.y * hPx).roundToInt() - 2) }
+                        .size(with(density) { ((p.right - p.x) * wPx + 4).toDp() }, with(density) { ((p.bottom - p.y) * hPx + 4).toDp() })
+                        .background(Color.White))
+                }
+                val focus = remember(act.group) { androidx.compose.ui.focus.FocusRequester() }
+                val fontPx = act.sizePt * ptToPx
+                val linePx = act.pitch?.let { it * hPx } ?: (fontPx * 1.2f)
+                androidx.compose.foundation.text.BasicTextField(
+                    value = act.value, onValueChange = { vm.updateActive(it) },
+                    modifier = Modifier.offset { IntOffset((act.x * wPx).roundToInt(), (act.y * hPx).roundToInt()) }
+                        .width(with(density) { (act.w * wPx).toDp() + 4.dp })
+                        .background(Color.White)
+                        .border(1.dp, DocType.PDF.tone().copy(alpha = 0.7f), RoundedCornerShape(2.dp))
+                        .focusRequester(focus)
+                        .onSizeChanged { vm.activeHeight = it.height / hPx },
+                    textStyle = androidx.compose.ui.text.TextStyle(
+                        color = Color(0xFF000000 or act.rgb.toLong()),
+                        fontSize = with(density) { fontPx.toSp() },
+                        lineHeight = with(density) { linePx.coerceAtLeast(fontPx).toSp() },
+                        fontFamily = if (act.serif) FontFamily.Serif else FontFamily.SansSerif,
+                        fontWeight = if (act.bold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (act.italic) FontStyle.Italic else FontStyle.Normal,
+                    ),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(DocType.PDF.tone()),
+                )
+                LaunchedEffect(act.group) { runCatching { focus.requestFocus() } }
+            }
+            val a = dragStart; val b = dragNow
                                 if (a != null && b != null && size.width > 0) {
                                     val x = minOf(a.x, b.x) / size.width; val y = minOf(a.y, b.y) / size.height
                                     val w = abs(a.x - b.x) / size.width; val h = abs(a.y - b.y) / size.height
@@ -493,21 +588,25 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                                 dragStart = null; dragNow = null
                             },
                         )
-                    } else detectTapGestures { p -> onTap(Offset(p.x / size.width, p.y / size.height)) }
+                    } else detectTapGestures { p ->
+                        val o = Offset(p.x / size.width, p.y / size.height)
+                        if (vm.tool == SignTool.EDIT || vm.tool == SignTool.TEXT) vm.tapToWrite(index, o, sizePt ?: (595f to 842f)) else onTap(o)
+                    }
                 },
         ) {
             val density = LocalDensity.current
             val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
             val ptToPx = sizePt?.let { wPx / it.first } ?: (wPx / 595f)
             bmp?.let { Image(it.asImageBitmap(), "Página ${index + 1}", Modifier.fillMaxSize()) }
-            // Líneas que se pueden editar: un marco discreto alrededor de cada una
-            if (vm.tool == SignTool.EDIT) for (l in vm.lines[index].orEmpty()) {
-                Box(Modifier.offset { IntOffset((l.x * wPx).roundToInt() - 2, (l.y * hPx).roundToInt() - 1) }
-                    .size(with(density) { (l.w * wPx + 4).toDp() }, with(density) { (l.h * hPx + 2).toDp() })
-                    .border(1.dp, DocType.PDF.tone().copy(alpha = 0.35f), RoundedCornerShape(2.dp)))
+            // Párrafos que se pueden escribir: un marco discreto alrededor de cada uno
+            val act = vm.active?.takeIf { it.page == index }
+            if (vm.tool == SignTool.EDIT && act == null) for (p in vm.paragraphs(index)) {
+                Box(Modifier.offset { IntOffset((p.x * wPx).roundToInt() - 3, (p.y * hPx).roundToInt() - 2) }
+                    .size(with(density) { ((p.right - p.x) * wPx + 6).toDp() }, with(density) { ((p.bottom - p.y) * hPx + 4).toDp() })
+                    .border(1.dp, DocType.PDF.tone().copy(alpha = 0.22f), RoundedCornerShape(3.dp)))
             }
-            // Vista previa de lo que se va a añadir
-            for (e in vm.edits.filter { it.page == index }) {
+            // Vista previa de lo que se va a añadir (menos lo que se está escribiendo ahora)
+            for (e in vm.edits.filter { it.page == index && (act == null || groupOf(it) != act.group) }) {
                 when (e) {
                     is PdfEdit.ReplaceText -> {
                         val l = e.line
@@ -529,8 +628,11 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                         .size(with(density) { (e.w * wPx).toDp() }, with(density) { (e.h * hPx).toDp() })
                         .background(Color(0x61FFE34D)))
                     is PdfEdit.Text -> Text(e.text, Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) },
-                        color = Color(0xFF1A1A1A), fontSize = with(density) { (e.sizePt * ptToPx).toSp() },
-                        lineHeight = with(density) { (e.sizePt * ptToPx * 1.25f).toSp() })
+                        color = Color(0xFF000000 or e.rgb.toLong()), fontSize = with(density) { (e.sizePt * ptToPx).toSp() },
+                        lineHeight = with(density) { (e.sizePt * ptToPx * 1.25f).toSp() },
+                        fontFamily = if (e.serif) FontFamily.Serif else FontFamily.SansSerif,
+                        fontWeight = if (e.bold) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (e.italic) FontStyle.Italic else FontStyle.Normal, softWrap = false)
                     is PdfEdit.Image -> {
                         val img by produceState(if (e.file == vm.signature) signatureBmp else null, e.file, signatureBmp) {
                             value = if (e.file == vm.signature) signatureBmp

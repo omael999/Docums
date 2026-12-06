@@ -55,7 +55,9 @@ enum class StampPosition { BOTTOM_CENTER, BOTTOM_RIGHT, TOP_RIGHT, TOP_CENTER, C
  * tal como se ve en pantalla, medidas desde la esquina superior izquierda.
  */
 sealed class PdfEdit(val page: Int) {
-    class Text(page: Int, val x: Float, val y: Float, val text: String, val sizePt: Float = 12f, val rgb: Int = 0x1A1A1A) : PdfEdit(page)
+    /** [group]: cambios que se hicieron juntos (un párrafo escrito directamente), para deshacerlos a la vez. */
+    class Text(page: Int, val x: Float, val y: Float, val text: String, val sizePt: Float = 12f, val rgb: Int = 0x1A1A1A,
+               val group: String? = null, val bold: Boolean = false, val italic: Boolean = false, val serif: Boolean = false) : PdfEdit(page)
     /** Imagen: [w] y [h] en fracciones del ancho y alto de la página ([h] null = mantener la proporción). */
     class Image(page: Int, val x: Float, val y: Float, val w: Float, val file: File, val h: Float? = null) : PdfEdit(page)
     /** WordArt: texto decorado con el estilo de la galería, esquina superior izquierda en (x, y). */
@@ -65,7 +67,7 @@ sealed class PdfEdit(val page: Int) {
     class Note(page: Int, val x: Float, val y: Float, val text: String) : PdfEdit(page)
     class Stamp(page: Int, val x: Float, val y: Float, val label: String, val rgb: Int = 0xC62828) : PdfEdit(page)
     /** Cambia el texto de una línea existente del PDF (vacío = borrarla). */
-    class ReplaceText(page: Int, val line: PdfTextLine, val text: String) : PdfEdit(page)
+    class ReplaceText(page: Int, val line: PdfTextLine, val text: String, val group: String? = null) : PdfEdit(page)
 }
 
 /**
@@ -407,10 +409,13 @@ class PdfTools(private val tempDir: File) {
                         is PdfEdit.Text -> {
                             setFill(cs, e.rgb)
                             var baseline = h - e.y * h - e.sizePt * 0.85f
+                            // Con su estilo (negrita, cursiva, con o sin remates) si la fuente estándar tiene sus letras
+                            val std = styledFont(e.serif, e.bold, e.italic)
+                            val f = if (runCatching { std.encode(e.text.replace("\n", "")); true }.getOrDefault(false)) std else font
                             for (line in e.text.split('\n')) {
-                                cs.beginText(); cs.setFont(font, e.sizePt)
+                                cs.beginText(); cs.setFont(f, e.sizePt)
                                 cs.newLineAtOffset(e.x * w, baseline)
-                                cs.showText(safeText(font, line)); cs.endText()
+                                cs.showText(safeText(f, line)); cs.endText()
                                 baseline -= e.sizePt * 1.25f
                             }
                         }
@@ -531,6 +536,17 @@ class PdfTools(private val tempDir: File) {
     }
 
     /** Fuente Unicode del sistema (Roboto) incrustada como subconjunto; si falla, Helvetica. */
+    private fun styledFont(serif: Boolean, bold: Boolean, italic: Boolean): com.tom_roush.pdfbox.pdmodel.font.PDType1Font = when {
+        serif && bold && italic -> com.tom_roush.pdfbox.pdmodel.font.PDType1Font.TIMES_BOLD_ITALIC
+        serif && bold -> com.tom_roush.pdfbox.pdmodel.font.PDType1Font.TIMES_BOLD
+        serif && italic -> com.tom_roush.pdfbox.pdmodel.font.PDType1Font.TIMES_ITALIC
+        serif -> com.tom_roush.pdfbox.pdmodel.font.PDType1Font.TIMES_ROMAN
+        bold && italic -> com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA_BOLD_OBLIQUE
+        bold -> com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA_BOLD
+        italic -> com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA_OBLIQUE
+        else -> com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA
+    }
+
     private fun loadFont(doc: PDDocument): PDFont {
         for (path in listOf("/system/fonts/Roboto-Regular.ttf", "/system/fonts/NotoSans-Regular.ttf", "/system/fonts/DroidSans.ttf")) {
             val f = File(path)
