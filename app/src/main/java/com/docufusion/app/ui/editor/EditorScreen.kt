@@ -1,6 +1,8 @@
 @file:Suppress("DEPRECATION")
 package com.docufusion.app.ui.editor
 
+import androidx.compose.ui.draw.drawBehind
+
 import androidx.compose.material.icons.filled.SelectAll
 
 import androidx.compose.material.icons.filled.Delete
@@ -440,22 +442,102 @@ private fun BlockView(vm: EditorViewModel, b: Block, sliceTop: Int = 0, sliceBot
     }
 }
 
+/** Celda de una tabla tal como se imprime: columnas que ocupa, si continúa la de arriba, relleno y párrafos. */
+private class TCell(val col: Int, val span: Int, val continued: Boolean, val fill: Color?, val paras: List<Element>)
+
+private fun tableModel(tbl: Element): Pair<List<Float>, List<List<TCell>>> {
+    val W = com.docufusion.core.docx.Ns.W
+    fun Element.kids(name: String) = (0 until childNodes.length).map { childNodes.item(it) }
+        .filterIsInstance<Element>().filter { it.namespaceURI == W && it.localName == name }
+    fun Element.kid(name: String) = kids(name).firstOrNull()
+    fun Element.v() = getAttributeNS(W, "val").ifEmpty { null }
+    var grid = tbl.kid("tblGrid")?.kids("gridCol")?.map { (it.getAttributeNS(W, "w").toFloatOrNull() ?: 1440f) / 20f }.orEmpty()
+    val rows = tbl.kids("tr").map { tr ->
+        var col = tr.kid("trPr")?.kid("gridBefore")?.v()?.toIntOrNull() ?: 0
+        tr.kids("tc").map { tc ->
+            val pr = tc.kid("tcPr")
+            val span = pr?.kid("gridSpan")?.v()?.toIntOrNull()?.coerceIn(1, 63) ?: 1
+            val vm = pr?.kid("vMerge")
+            val continued = vm != null && (vm.v() == null || vm.v() == "continue")
+            val fill = pr?.kid("shd")?.getAttributeNS(W, "fill")?.takeIf { it.length == 6 && !it.equals("auto", true) }
+                ?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
+            // Párrafos de la celda (los de tablas anidadas también, uno tras otro)
+            val paras = (0 until tc.childNodes.length).map { tc.childNodes.item(it) }.filterIsInstance<Element>().flatMap { c ->
+                when {
+                    c.namespaceURI == W && c.localName == "p" -> listOf(c)
+                    c.namespaceURI == W && c.localName == "tbl" -> c.getElementsByTagNameNS(W, "p").let { nl -> (0 until nl.length).map { nl.item(it) as Element } }
+                    else -> emptyList()
+                }
+            }
+            TCell(col, span, continued, fill, paras).also { col += span }
+        }
+    }
+    val cols = rows.maxOfOrNull { r -> r.lastOrNull()?.let { it.col + it.span } ?: 0 } ?: 0
+    if (grid.size < cols) grid = grid + List(cols - grid.size) { grid.lastOrNull() ?: 72f }
+    return grid to rows
+}
+
+/** Tabla como en la hoja impresa: anchos de columna del documento, filas del mismo alto, celdas combinadas y rellenos. */
 @Composable
 private fun TableView(vm: EditorViewModel, t: Block.Table) {
-    val line = AppTheme.colors.muted.copy(alpha = 0.55f)
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).border(1.dp, line)) {
-        for (row in t.rows) {
-            Row(Modifier.fillMaxWidth()) {
-                for (cell in row) {
-                    val span = cell.firstOrNull()?.let { gridSpanOf(it) } ?: 1
-                    Column(Modifier.weight(span.toFloat()).border(0.5.dp, line).padding(4.dp)) {
-                        if (cell.isEmpty()) Text(" ")
-                        for (p in cell) ParagraphEditor(vm, p, compact = true)
+    val (grid, rows) = remember(vm.version, t.el) { tableModel(t.el) }
+    val s = vm.dpPerPt
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val ac = AppTheme.colors
+    val line = if (ac.isDark) ac.muted.copy(alpha = 0.7f) else Color(0xFF7F7F7F)
+    val inTable = vm.active?.let { a -> generateSequence(a.parentNode) { it.parentNode }.any { it === t.el } } == true
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = (2f * s).dp)) {
+        // Si la tabla es más ancha que el texto, se encoge para caber (como al imprimir)
+        val totalDp = grid.sum() * s
+        val k = if (totalDp > maxWidth.value) maxWidth.value / totalDp else 1f
+        val colPx = grid.map { with(density) { (it * s * k).dp.toPx() } }
+        val xs = colPx.runningFold(0f) { a, b -> a + b }
+        val stroke = with(density) { 0.6.dp.toPx() }
+        val padX = (5.4f * s * k).dp
+        Column {
+            rows.forEachIndexed { ri, row ->
+                val next = rows.getOrNull(ri + 1)
+                androidx.compose.ui.layout.Layout(
+                    content = {
+                        for (cell in row) Column(Modifier.padding(horizontal = padX, vertical = (1f * s).dp)) {
+                            if (!cell.continued) {
+                                if (cell.paras.isEmpty()) Text(" ")
+                                for (p in cell.paras) ParagraphEditor(vm, p, compact = true)
+                            }
+                        }
+                    },
+                    modifier = Modifier.drawBehind {
+                        for (cell in row) {
+                            val x0 = xs.getOrElse(cell.col) { 0f }; val x1 = xs.getOrElse(cell.col + cell.span) { xs.last() }
+                            cell.fill?.let { drawRect(it.copy(alpha = if (ac.isDark) 0.45f else 1f), androidx.compose.ui.geometry.Offset(x0, 0f),
+                                androidx.compose.ui.geometry.Size(x1 - x0, size.height)) }
+                            // Bordes: arriba solo si no continúa la celda de encima; abajo solo si la de debajo no la continúa
+                            val mergedBelow = next?.any { it.col == cell.col && it.continued } == true
+                            if (!cell.continued) drawLine(line, androidx.compose.ui.geometry.Offset(x0, 0f), androidx.compose.ui.geometry.Offset(x1, 0f), stroke)
+                            if (!mergedBelow) drawLine(line, androidx.compose.ui.geometry.Offset(x0, size.height), androidx.compose.ui.geometry.Offset(x1, size.height), stroke)
+                            drawLine(line, androidx.compose.ui.geometry.Offset(x0, 0f), androidx.compose.ui.geometry.Offset(x0, size.height), stroke)
+                            drawLine(line, androidx.compose.ui.geometry.Offset(x1, 0f), androidx.compose.ui.geometry.Offset(x1, size.height), stroke)
+                        }
+                    },
+                ) { measurables, _ ->
+                    // Cada celda con el ancho de sus columnas; la fila, tan alta como su celda más alta
+                    val placeables = measurables.mapIndexed { i, m ->
+                        val c = row[i]
+                        val w = ((xs.getOrElse(c.col + c.span) { xs.last() }) - xs.getOrElse(c.col) { 0f }).toInt().coerceAtLeast(1)
+                        m.measure(androidx.compose.ui.unit.Constraints.fixedWidth(w))
+                    }
+                    val h = (placeables.maxOfOrNull { it.height } ?: 0).coerceAtLeast(with(density) { (12f * s).dp.roundToPx() })
+                    layout(xs.last().toInt(), h) {
+                        placeables.forEachIndexed { i, pl -> pl.place(xs.getOrElse(row[i].col) { 0f }.toInt(), 0) }
                     }
                 }
             }
+            // "Añadir fila" solo mientras se escribe dentro de la tabla
+            if (inTable) TextButton(onClick = { vm.addRow(t.el) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp)) {
+                Icon(Icons.Filled.Add, null, Modifier.size(16.dp)); Text(" Fila", style = MaterialTheme.typography.labelMedium)
+            }
         }
-        TextButton(onClick = { vm.addRow(t.el) }) { Icon(Icons.Filled.Add, null); Text(" Fila") }
     }
 }
 
