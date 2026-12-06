@@ -98,6 +98,15 @@ new_features() {
   tap_text "Página 1 de 3"; sleep 1; tap_text "Aplicar"; sleep 5; shot "${1}n3_escribe_paginas"
   for k in 1 2 3; do adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 250; sleep 1; done
   sleep 2; shot "${1}n4_escribe_salto_de_pagina"
+  # Documento largo: hojas separadas con sus saltos de página
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Largo.docx" -t application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  sleep 10; shot "${1}n4e_largo_pagina1"
+  for k in 1 2 3 4; do adb shell input swipe $(( W / 2 )) $(( H * 75 / 100 )) $(( W / 2 )) $(( H * 20 / 100 )) 250; sleep 1; done
+  sleep 2; shot "${1}n4f_largo_salto"
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/A.docx" -t application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  sleep 9; tap_text "Diseño"; sleep 2
   # La hoja cambia con el formato y la orientación
   tap_text "Vertical"; sleep 2; tap_text "Horizontal"; sleep 4; shot "${1}n4b_escribe_horizontal"
   tap_text "Carta"; sleep 2; tap_text "Oficio (21,6 × 35,6 cm)"; sleep 4; shot "${1}n4c_escribe_oficio_horizontal"
