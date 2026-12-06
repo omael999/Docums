@@ -107,6 +107,18 @@ new_features() {
   adb shell am force-stop $PKG
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/A.docx" -t application/vnd.openxmlformats-officedocument.wordprocessingml.document
   sleep 9; tap_text "Diseño"; sleep 2
+  # Seleccionar varios párrafos (con la imagen) y copiarlos
+  tap_text "Inicio"; sleep 1
+  adb shell input tap $(( W / 2 )) $(( H * 30 / 100 )); sleep 2; adb shell input keyevent 4; sleep 1
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  B=$(adb shell cat /sdcard/ui.xml | grep -o 'content-desc="Seleccionar varios párrafos (con imágenes)"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | head -1)
+  if [ -n "$B" ]; then set -- $(echo $B | tr '[],' '   '); adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); fi
+  sleep 2; adb shell input tap $(( W / 2 )) $(( H * 55 / 100 )); sleep 2; shot "${1}n4g_seleccion"
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  B=$(adb shell cat /sdcard/ui.xml | grep -o 'content-desc="Copiar"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | head -1)
+  if [ -n "$B" ]; then set -- $(echo $B | tr '[],' '   '); adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); fi
+  sleep 2; shot "${1}n4h_copiado"
+  tap_text "Diseño"; sleep 2
   # La hoja cambia con el formato y la orientación
   tap_text "Vertical"; sleep 2; tap_text "Horizontal"; sleep 4; shot "${1}n4b_escribe_horizontal"
   tap_text "Carta"; sleep 2; tap_text "Oficio (21,6 × 35,6 cm)"; sleep 4; shot "${1}n4c_escribe_oficio_horizontal"

@@ -1,6 +1,18 @@
 @file:Suppress("DEPRECATION")
 package com.docufusion.app.ui.editor
 
+import androidx.compose.material.icons.filled.SelectAll
+
+import androidx.compose.material.icons.filled.Delete
+
+import androidx.compose.material.icons.filled.ContentPaste
+
+import androidx.compose.material.icons.filled.ContentCut
+
+import androidx.compose.material.icons.filled.ContentCopy
+
+import androidx.compose.material.icons.filled.Close
+
 import androidx.compose.ui.layout.layout
 
 import androidx.compose.ui.draw.clipToBounds
@@ -193,12 +205,32 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
     LaunchedEffect(vm.message) { vm.message?.let { snackbar.showSnackbar(it); vm.message = null } }
 
     BackHandler {
-        if (vm.dirty) confirmExit = true else app.back()
+        if (vm.selecting) vm.endSelection() else if (vm.dirty) confirmExit = true else app.back()
     }
+    // Al seleccionar varios párrafos se cierra el teclado
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(vm.selecting) { if (vm.selecting) focusManager.clearFocus() }
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (vm.selecting) {
+                val n = vm.blockSel?.let { it.last - it.first + 1 } ?: 0
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = DocType.DOCX.tone(), titleContentColor = Color.White,
+                        navigationIconContentColor = Color.White, actionIconContentColor = Color.White,
+                    ),
+                    navigationIcon = { IconButton(onClick = { vm.endSelection() }) { Icon(Icons.Filled.Close, "Terminar de seleccionar") } },
+                    title = { Text(if (n == 1) "1 párrafo" else "$n párrafos", maxLines = 1) },
+                    actions = {
+                        IconButton(onClick = { vm.copySelection(context); vm.endSelection() }) { Icon(Icons.Filled.ContentCopy, "Copiar") }
+                        IconButton(onClick = { vm.cutSelection(context) }) { Icon(Icons.Filled.ContentCut, "Cortar") }
+                        IconButton(onClick = { vm.pasteBlocks() }, enabled = vm.canPaste) { Icon(Icons.Filled.ContentPaste, "Pegar") }
+                        IconButton(onClick = { vm.deleteSelection() }) { Icon(Icons.Filled.Delete, "Eliminar") }
+                        IconButton(onClick = { vm.startSelection(all = true) }) { Icon(Icons.Filled.SelectAll, "Seleccionar todo") }
+                    },
+                )
+            } else TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = DocType.DOCX.bar(), titleContentColor = Color.White,
                     navigationIconContentColor = Color.White, actionIconContentColor = Color.White,
@@ -273,6 +305,7 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
             val botM = tw(ps?.bottom ?: 1440)
             val minBody = ps?.let { tw(it.heightTwips - it.top - it.bottom) } ?: (paperW * 1.18f)
             val heights = remember { androidx.compose.runtime.mutableStateMapOf<Long, Int>() }
+            val blockIndex = remember(vm.blocks) { vm.blocks.withIndex().associate { (i, b) -> b.key to i } }
             val density = androidx.compose.ui.platform.LocalDensity.current
             val bodyPx = with(density) { minBody.roundToPx() }.coerceAtLeast(100)
             val pxPerPt = with(density) { dpPerPt.dp.toPx() }
@@ -302,6 +335,7 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                             when (e) {
                                 is PageEntry.Top -> PageTop(vm, e.page, topM, tw(vm.headerFooter?.headerDistTwips ?: 708), padL, padR) { hfDialog = true }
                                 is PageEntry.Blk -> Surface(color = AppTheme.colors.docPaper, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
+                                  Box {
                                     if (e.bottom < 0) Box(Modifier.padding(start = padL, end = padR)
                                         .onSizeChanged { heights[e.block.key] = it.height }) { BlockView(vm, e.block) }
                                     else {
@@ -317,6 +351,16 @@ fun EditorScreen(app: AppViewModel, screen: Screen.Editor) {
                                             }
                                         }
                                     }
+                                    // Seleccionando: tocar el bloque lo elige (o amplía la selección hasta él)
+                                    val sel = vm.blockSel
+                                    if (sel != null) {
+                                        val bi = blockIndex[e.block.key] ?: -1
+                                        val on = bi in sel
+                                        Box(Modifier.matchParentSize()
+                                            .background(if (on) DocType.DOCX.tone().copy(alpha = 0.22f) else Color.Transparent)
+                                            .clickable { if (bi >= 0) vm.tapInSelection(bi) })
+                                    }
+                                  }
                                 }
                                 is PageEntry.End -> {
                                     val used = with(density) { e.usedPx.toDp() }
@@ -477,6 +521,7 @@ private fun FormatToolbar(vm: EditorViewModel, onPickImage: () -> Unit, onFind: 
                 RibbonTab.LAYOUT -> LayoutRibbon(vm, onHeaderFooter) { marginsDialog = true }
                 RibbonTab.REVIEW -> Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
                     RibbonAction(Icons.Filled.Search, "Buscar y reemplazar") { onFind() }
+                    RibbonAction(Icons.Filled.SelectAll, "Seleccionar todo") { vm.startSelection(all = true) }
                     RibbonAction(Icons.Filled.Spellcheck, "Contar palabras") { vm.message = "${vm.wordCount()} palabras" }
                     RibbonAction(Icons.Filled.Undo, "Deshacer") { vm.undo() }
                     RibbonAction(Icons.Filled.Redo, "Rehacer") { vm.redo() }
@@ -644,6 +689,8 @@ private fun HomeRibbon(vm: EditorViewModel) {
                     vm.format(RunFormat.VerticalAlign(if (runLook?.superscript == true) null else "superscript"))
                 }
                 Tool(Icons.Filled.FormatClear, "Quitar formato") { vm.format(RunFormat.Clear) }
+                Tool(Icons.Filled.SelectAll, "Seleccionar varios párrafos (con imágenes)") { vm.startSelection() }
+                if (vm.canPaste) Tool(Icons.Filled.ContentPaste, "Pegar con imágenes y formato") { vm.pasteBlocks() }
                 Tool(Icons.Filled.FormatAlignLeft, "Izquierda", look?.alignment == DocAlign.LEFT) { vm.align(DocAlign.LEFT) }
                 Tool(Icons.Filled.FormatAlignCenter, "Centrar", look?.alignment == DocAlign.CENTER) { vm.align(DocAlign.CENTER) }
                 Tool(Icons.Filled.FormatAlignRight, "Derecha", look?.alignment == DocAlign.RIGHT) { vm.align(DocAlign.RIGHT) }

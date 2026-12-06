@@ -1188,6 +1188,95 @@ class DocxDocument private constructor(private val pkg: OoxmlPackage) : Closeabl
         }
     }
 
+
+    // ------------------------------------------------------------------ copiar y pegar varios bloques
+
+    /** Lo copiado: párrafos y tablas (con imágenes, enlaces y formato) y su texto plano. */
+    class RichClip internal constructor(
+        internal val blocks: List<Element>,
+        internal val rels: Map<String, ClipRel>,
+        val plain: String,
+        internal val source: DocxDocument,
+        val hasObjects: Boolean,
+    ) { val count get() = blocks.size }
+
+    internal class ClipRel(val type: String, val target: String?, val bytes: ByteArray?, val ext: String?)
+
+    private val relAttrs = listOf("embed", "id", "link", "pict")
+
+    private fun relIdsIn(e: Element): Set<String> = e.allDescendants(includeSelf = true).flatMap { d ->
+        relAttrs.mapNotNull { a -> d.getAttributeNS(Ns.R, a).ifEmpty { null } }
+    }.toSet()
+
+    /** Copia los bloques [els] (en orden del documento), con todo lo que necesitan para pegarlos en otro documento. */
+    fun copyBlocks(els: List<Element>): RichClip {
+        val clones = els.map { e -> (e.cloneNode(true) as Element).also { c -> c.allDescendants(includeSelf = true).filter { it.isW("sectPr") }.forEach { it.remove() } } }
+        val rels = pkg.rels(mainPart)
+        val clipRels = HashMap<String, ClipRel>()
+        for (id in clones.flatMap { relIdsIn(it) }.toSet()) {
+            val r = rels.byId(id) ?: continue
+            clipRels[id] = if (r.external) ClipRel(r.type, r.target, null, null)
+            else {
+                val part = pkg.resolve(r.targetPart)
+                val bytes = part?.let { runCatching { pkg.bytes(it) }.getOrNull() }
+                ClipRel(r.type, null, bytes, part?.substringAfterLast('.', "png"))
+            }
+        }
+        val plain = clones.joinToString("\n") { e ->
+            when {
+                e.isW("tbl") -> e.childrenW("tr").joinToString("\n") { tr -> tr.childrenW("tc").joinToString("\t") { tc -> tc.descendantsW("p").joinToString(" ") { text(it) } } }
+                else -> text(e)
+            }.replace(ParagraphText.OBJECT.toString(), "")
+        }
+        val objects = clones.any { c -> c.descendants(Ns.WP, "inline").isNotEmpty() || c.descendants(Ns.WP, "anchor").isNotEmpty() || c.isW("tbl") }
+        return RichClip(clones, clipRels, plain, this, objects)
+    }
+
+    /** Pega lo copiado después de [after] (en el mismo documento o en otro). Devuelve los bloques pegados. */
+    fun pasteBlocks(clip: RichClip, after: Element): List<Element> {
+        val same = clip.source === this
+        val rels = pkg.rels(mainPart)
+        val idMap = HashMap<String, String>()
+        if (!same) for ((old, r) in clip.rels) {
+            idMap[old] = when {
+                r.target != null -> rels.add(r.type, r.target, external = true)
+                r.bytes != null -> {
+                    val ext = (r.ext ?: "png").lowercase()
+                    val name = pkg.uniqueName("word/media/pegada_${System.currentTimeMillis()}.$ext")
+                    pkg.putBytes(name, r.bytes)
+                    if (RelType.short(r.type) == "image") pkg.ensureDefault(ext, ContentTypes.forImageExtension(ext))
+                    rels.addToPart(r.type, name)
+                }
+                else -> continue
+            }
+        }
+        var ref = after
+        val out = ArrayList<Element>()
+        for (b in clip.blocks) {
+            val e = doc.importNode(b, true) as Element
+            if (!same) {
+                for (d in e.allDescendants(includeSelf = true)) for (a in relAttrs) {
+                    val v = d.getAttributeNS(Ns.R, a)
+                    if (v.isNotEmpty()) idMap[v]?.let { d.setAttributeNS(Ns.R, "r:$a", it) } ?: d.removeAttributeNS(Ns.R, a)
+                }
+                // Las listas y comentarios del otro documento no existen aquí
+                e.descendantsW("numPr").forEach { it.remove() }
+                e.allDescendants(includeSelf = true).filter { it.isW("commentRangeStart") || it.isW("commentRangeEnd") || it.isW("commentReference") }.forEach { it.remove() }
+            }
+            stripW14(e)
+            renumberDrawings(e)
+            (ref.parentNode as Element).insertAfter(e, ref)
+            out += e; ref = e
+        }
+        ensureParagraphAfterTables()
+        return out
+    }
+
+    /** Borra varios bloques seguidos (el documento siempre conserva al menos un párrafo). */
+    fun deleteBlocks(els: List<Element>) {
+        for (e in els) deleteBlock(e)
+    }
+
     fun save(out: OutputStream) = pkg.save(out)
 
     override fun close() = pkg.close()

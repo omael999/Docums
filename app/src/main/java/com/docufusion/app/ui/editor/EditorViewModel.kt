@@ -21,6 +21,7 @@ import com.docufusion.core.docx.Block
 import com.docufusion.core.docx.DocxDocument
 import com.docufusion.core.docx.RunFormat
 import com.docufusion.core.docx.RunLook
+import com.docufusion.core.docx.descendants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,6 +31,9 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /** Poner el cursor en un párrafo. [y]: altura (px desde el principio del bloque) para elegir la parte visible si el párrafo está partido entre dos hojas. */
+/** Portapapeles de Escribe: lo copiado con imágenes y formato (sirve también entre documentos). */
+object EditorClipboard { var clip by mutableStateOf<DocxDocument.RichClip?>(null) }
+
 data class FocusRequest(val key: Long, val start: Int, val end: Int = start, val y: Int? = null)
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
@@ -127,6 +131,75 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 estHeightsPt = result.heightsPt; breakBefore = result.breakBefore; breakAfter = result.breakAfter
             }
         }
+    }
+
+    // ------------------------------------------------------------------ seleccionar varios párrafos
+
+    /** Bloques seleccionados (índices en [blocks]) o null si no se está seleccionando. */
+    var blockSel by mutableStateOf<IntRange?>(null); private set
+    private var selAnchor = 0
+    val selecting: Boolean get() = blockSel != null
+    val canPaste: Boolean get() = EditorClipboard.clip != null
+
+    /** Empieza a seleccionar desde el párrafo donde está el cursor (o el primero). */
+    fun startSelection(all: Boolean = false) {
+        val d = doc ?: return
+        if (blocks.isEmpty()) return
+        if (all) { selAnchor = 0; blockSel = 0..blocks.lastIndex; return }
+        val top = active?.takeIf { it.parentNode != null }?.let { d.topLevelBlockOf(it) }
+        val i = blocks.indexOfFirst { it.el === top }.takeIf { it >= 0 } ?: 0
+        selAnchor = i; blockSel = i..i
+        message = "Toca otro párrafo para seleccionar hasta él"
+    }
+
+    /** Tocar un bloque amplía (o reduce) la selección desde el primero que se eligió. */
+    fun tapInSelection(i: Int) { blockSel = minOf(selAnchor, i)..maxOf(selAnchor, i) }
+
+    fun endSelection() { blockSel = null }
+
+    private fun selectedEls(): List<Element> = blockSel?.mapNotNull { blocks.getOrNull(it)?.el }.orEmpty()
+
+    /** Copia los párrafos seleccionados: texto, imágenes, tablas y formato. */
+    fun copySelection(context: android.content.Context) {
+        val d = doc ?: return
+        val els = selectedEls().ifEmpty { return }
+        val clip = d.copyBlocks(els)
+        EditorClipboard.clip = clip
+        runCatching {
+            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Docums", clip.plain))
+        }
+        message = "Copiado: ${clip.count} ${if (clip.count == 1) "párrafo" else "párrafos"}" + if (clip.hasObjects) " con imágenes y tablas" else ""
+    }
+
+    fun cutSelection(context: android.content.Context) {
+        copySelection(context)
+        deleteSelection(silent = true)
+        message = "Cortado"
+    }
+
+    fun deleteSelection(silent: Boolean = false) {
+        val d = doc ?: return
+        val els = selectedEls().ifEmpty { return }
+        d.checkpoint(); typingIn = null
+        d.deleteBlocks(els)
+        blockSel = null
+        refresh(structure = true)
+        if (!silent) message = "Eliminado"
+    }
+
+    /** Pega lo copiado después de la selección (o del párrafo donde está el cursor). */
+    fun pasteBlocks() {
+        val d = doc ?: return
+        val clip = EditorClipboard.clip ?: run { message = "No hay nada copiado"; return }
+        val after = selectedEls().lastOrNull() ?: active?.takeIf { it.parentNode != null }?.let { d.topLevelBlockOf(it) }
+            ?: blocks.lastOrNull()?.el ?: return
+        d.checkpoint(); typingIn = null
+        val pasted = d.pasteBlocks(clip, after)
+        blockSel = null
+        refresh(structure = true)
+        pasted.lastOrNull()?.let { scrollToBlock = blocks.indexOfFirst { b -> b.el === it }.takeIf { i -> i >= 0 } }
+        message = "Pegado"
     }
 
     // ------------------------------------------------------------------ encabezado y pie
@@ -229,6 +302,21 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             var suf = 0
             while (suf < max - pre && o[o.length - 1 - suf] == n[n.length - 1 - suf]) suf++
             val inserted = n.substring(pre, n.length - suf).replace("\r\n", "\n").replace('\r', '\n')
+            val clip = EditorClipboard.clip
+            if (clip != null && inserted.isNotBlank() && (clip.count > 1 || clip.hasObjects) &&
+                inserted.trim() == clip.plain.replace("\r", "").trim()) {
+                // El párrafo se parte donde está el cursor y lo copiado va en medio
+                d.checkpoint()
+                d.setText(p, o)
+                val tail = if (pre < o.length) d.splitParagraph(p, pre) else null
+                val pasted = d.pasteBlocks(clip, p)
+                if (d.text(p).isEmpty() && p.descendants(com.docufusion.core.docx.Ns.WP, "inline").isEmpty()) d.deleteBlock(p)
+                refresh(structure = true)
+                (tail ?: pasted.lastOrNull())?.let { focusRequest = FocusRequest(d.keyOf(it), 0) }
+                typingIn = null
+                message = "Pegado con imágenes y formato"
+                return TextFieldValue(o, TextRange(pre))
+            }
             if (inserted.contains('\n')) {
                 d.checkpoint()
                 val prefix = o.substring(0, pre); val suffix = o.substring(o.length - suf)
