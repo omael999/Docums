@@ -195,3 +195,41 @@ internal fun ThemeDialog(onDismiss: () -> Unit, onPick: (ThemePreset) -> Unit) {
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
     )
 }
+
+/** Insertar > Formas: galería con el dibujo de cada forma. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ShapeGalleryDialog(onDismiss: () -> Unit, onPick: (com.docufusion.core.office.ShapeKind) -> Unit) {
+    val tone = DocType.PPTX.tone()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Formas") },
+        text = {
+            FlowRow(Modifier.verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (k in com.docufusion.core.office.ShapeKind.entries) {
+                    Column(Modifier.width(72.dp).clip(RoundedCornerShape(10.dp)).semantics { contentDescription = k.label }.clickable { onPick(k) }.padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        androidx.compose.foundation.Canvas(Modifier.size(width = 56.dp, height = 40.dp)) {
+                            val look = com.docufusion.core.office.ShapeLook(geom = k.prst)
+                            val h = if (k == com.docufusion.core.office.ShapeKind.LINE) 0f else size.height
+                            for (ops in com.docufusion.core.office.Geometry.path(look, size.width, h)) {
+                                val path = androidx.compose.ui.graphics.Path()
+                                for (op in ops) when (op) {
+                                    is com.docufusion.core.office.PathOp.Move -> path.moveTo(op.x, op.y + (size.height - h) / 2)
+                                    is com.docufusion.core.office.PathOp.Line -> path.lineTo(op.x, op.y + (size.height - h) / 2)
+                                    is com.docufusion.core.office.PathOp.Cubic -> path.cubicTo(op.x1, op.y1, op.x2, op.y2, op.x, op.y)
+                                    is com.docufusion.core.office.PathOp.Quad -> path.quadraticTo(op.x1, op.y1, op.x, op.y)
+                                    com.docufusion.core.office.PathOp.Close -> path.close()
+                                }
+                                if (k != com.docufusion.core.office.ShapeKind.LINE) drawPath(path, tone)
+                                drawPath(path, Color(0xFF1F3864), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
+                            }
+                        }
+                        Text(k.label, style = MaterialTheme.typography.labelSmall, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+    )
+}

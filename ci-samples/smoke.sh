@@ -60,6 +60,19 @@ tap_desc() {
   [ -z "$A1" ] && { echo "no encontrado: $1"; return 0; }
   adb shell input tap $(( (A1 + A2) / 2 )) $(( (B1 + B2) / 2 ))
 }
+# Toca un botón de la cinta; si está fuera de la pantalla, desplaza la cinta hacia la izquierda y lo vuelve a buscar
+ribbon_tap() {
+  local A1 B1 A2 B2 k
+  for k in 1 2 3 4 5 6; do
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+    read -r A1 B1 A2 B2 <<< "$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | tr '[],' '   ')"
+    if [ -n "$A1" ] && [ "$A2" -le "$W" ] && [ "$A2" -gt "$A1" ]; then adb shell input tap $(( (A1 + A2) / 2 )) $(( (B1 + B2) / 2 )); return 0; fi
+    # La cinta está encima de la barra de navegación: se desliza a la altura del botón (o del texto "Negrita")
+    local Y=${B1:-$(( H - $(dp 120) ))}
+    adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300; sleep 1
+  done
+  echo "no encontrado en la cinta: $1"
+}
 open_doc() {
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/$2" -t "$3"
   sleep 9; shot "$1"; adb shell input keyevent 4; sleep 2
@@ -178,9 +191,10 @@ new_features() {
   # Calcula: seleccionar un rango y darle formato; pestañas Datos y Vista
   adb shell am force-stop $PKG
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/X.xlsx" -t application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
-  sleep 9; tap_text "Producto"; sleep 1; long_text "Margen"; sleep 2; shot "${1}x1_calcula_rango"
-  tap_text "Negrita"; sleep 2; tap_text "Cursiva"; sleep 2; tap_text "Bordes"; sleep 1; tap_text "Todos los bordes"; sleep 2
-  tap_text "Relleno"; sleep 1; tap_desc "Azul pálido"; sleep 3; shot "${1}x2_calcula_formato"
+  sleep 9; tap_text "Precio"; sleep 1; long_text "Margen"; sleep 2; shot "${1}x1_calcula_rango"
+  tap_text "Negrita"; sleep 2; tap_text "Cursiva"; sleep 2
+  ribbon_tap "Bordes"; sleep 1; tap_text "Todos los bordes"; sleep 2
+  ribbon_tap "Relleno"; sleep 1; tap_desc "Azul pálido"; sleep 3; shot "${1}x2_calcula_formato"
   tap_text "Datos"; sleep 2; shot "${1}x3_calcula_datos"
   tap_text "Vista"; sleep 2; shot "${1}x4_calcula_vista"
   tap_text "Fórmulas"; sleep 1; tap_text "Insertar función"; sleep 2; adb shell input text "BUSCARX"; sleep 2; shot "${1}x5_calcula_funciones"
@@ -188,9 +202,9 @@ new_features() {
   # Presenta: insertar una forma, darle formato, cambiar el tema y la vista del moderador
   adb shell am force-stop $PKG
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Tema.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation
-  sleep 10; tap_text "Insertar"; sleep 2; tap_text "Formas"; sleep 1; tap_text "Estrella"; sleep 4; shot "${1}y1_presenta_forma"
-  tap_text "Relleno de forma"; sleep 1; tap_desc "Verde"; sleep 3; tap_text "Girar 90°"; sleep 3; shot "${1}y2_presenta_formato"
-  tap_text "Quitar selección"; sleep 2; tap_text "Diseño"; sleep 2; tap_text "Temas"; sleep 2; tap_desc "Tema Verde"; sleep 4; shot "${1}y3_presenta_tema"
+  sleep 10; tap_text "Insertar"; sleep 2; tap_text "Formas"; sleep 2; shot "${1}y0_presenta_galeria_formas"; tap_desc "Estrella"; sleep 4; shot "${1}y1_presenta_forma"
+  ribbon_tap "Relleno de forma"; sleep 1; tap_desc "Verde"; sleep 3; ribbon_tap "Girar 90°"; sleep 3; shot "${1}y2_presenta_formato"
+  ribbon_tap "Quitar selección"; sleep 2; tap_text "Diseño"; sleep 2; tap_text "Temas"; sleep 2; tap_desc "Tema Verde"; sleep 4; shot "${1}y3_presenta_tema"
   tap_text "Presentación"; sleep 2; tap_text "Vista del moderador"; sleep 6; shot "${1}y4_presenta_moderador"
   tap_desc "Puntero láser"; sleep 1; adb shell input swipe $(( W / 2 )) $(( H / 4 )) $(( W * 2 / 3 )) $(( H / 3 )) 1500 & sleep 1; shot "${1}y5_presenta_laser"; wait
   adb shell input keyevent 4; sleep 2

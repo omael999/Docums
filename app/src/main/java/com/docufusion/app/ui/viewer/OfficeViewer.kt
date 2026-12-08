@@ -1303,10 +1303,16 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
             }
         }
         val link = sheet.links[vm.selCol to vm.selRow]
-        if (sheet.hiddenRows.isNotEmpty() || sheet.charts.isNotEmpty() || link != null) {
+        val clip = CalcClipboard.clip
+        if (sheet.hiddenRows.isNotEmpty() || sheet.charts.isNotEmpty() || link != null || vm.selRange != null || clip != null) {
             HorizontalDivider(color = line)
             Row(Modifier.fillMaxWidth().background(ac.card).horizontalScroll(rememberScrollState()).padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Barra rápida de la selección: copiar, cortar, pegar y borrar
+                AssistChip(onClick = { vm.copyCells(sheetIdx, cut = false) }, label = { Text("Copiar") }, leadingIcon = { Icon(Icons.Filled.ContentCopy, null) })
+                AssistChip(onClick = { vm.copyCells(sheetIdx, cut = true) }, label = { Text("Cortar") }, leadingIcon = { Icon(Icons.Filled.ContentCut, null) })
+                if (clip != null) AssistChip(onClick = { vm.pasteCells(sheetIdx) }, label = { Text("Pegar") }, leadingIcon = { Icon(Icons.Filled.ContentPaste, null) })
+                AssistChip(onClick = { vm.clear(sheetIdx, com.docufusion.core.office.ClearKind.CONTENTS) }, label = { Text("Borrar") }, leadingIcon = { Icon(Icons.Filled.Backspace, null) })
                 if (link != null) {
                     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
                     AssistChip(onClick = { runCatching { uriHandler.openUri(link) } }, label = { Text("Abrir vínculo: " + link.take(40)) },
@@ -1390,9 +1396,6 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
                 when (tab) {
                     0 -> {
-                        B(I.ContentPaste, "Pegar") { vm.pasteCells(sheet) }
-                        B(I.ContentCut, "Cortar") { vm.copyCells(sheet, cut = true) }
-                        B(I.ContentCopy, "Copiar") { vm.copyCells(sheet, cut = false) }
                         B(I.FormatBold, "Negrita", look.bold) { vm.toggleBold(sheet) }
                         B(I.FormatItalic, "Cursiva", look.italic) { vm.toggleItalic(sheet) }
                         B(I.FormatUnderlined, "Subrayado", look.underline) { vm.toggleUnderline(sheet) }
@@ -1411,6 +1414,9 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
                         B(I.Add, "Más decimales") { vm.format(sheet, CellFormat(decimals = 1)) }
                         B(I.Remove, "Menos decimales") { vm.format(sheet, CellFormat(decimals = -1)) }
                         MenuB(I.ClearAll, "Borrar", "clear", com.docufusion.core.office.ClearKind.entries.map { k -> k.label to { vm.clear(sheet, k) } })
+                        B(I.ContentPaste, "Pegar") { vm.pasteCells(sheet) }
+                        B(I.ContentCut, "Cortar") { vm.copyCells(sheet, cut = true) }
+                        B(I.ContentCopy, "Copiar") { vm.copyCells(sheet, cut = false) }
                     }
                     1 -> {
                         B(I.BarChart, "Gráfico") { vm.pendingTool = ExcelTool.CHART }
@@ -1660,11 +1666,11 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                         B(I.FormatAlignRight, "Derecha") { vm.textFormat(TextFormat(align = "r")) }
                         B(I.FormatListBulleted, "Viñetas") { vm.textFormat(TextFormat(bullets = com.docufusion.core.office.BulletKind.BULLET)) }
                         B(I.FormatListNumbered, "Numeración") { vm.textFormat(TextFormat(bullets = com.docufusion.core.office.BulletKind.NUMBER)) }
-                        MenuB(I.Category, "Formas", "shapes", com.docufusion.core.office.ShapeKind.entries.map { k -> k.label to { vm.addShape(cur, k) } })
+                        B(I.Category, "Formas") { dialog = "shapes" }
                     }
                     1 -> {
                         B(I.Image, "Imagen") { pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                        MenuB(I.Category, "Formas", "shapes2", com.docufusion.core.office.ShapeKind.entries.map { k -> k.label to { vm.addShape(cur, k) } })
+                        B(I.Category, "Formas") { dialog = "shapes" }
                         B(I.TableChart, "Tabla") { dialog = "table" }
                         B(I.BarChart, "Gráfico") { dialog = "chart" }
                         B(I.TextFields, "Cuadro de texto") { vm.addTextBox(cur) { editNewBox = it } }
@@ -1738,6 +1744,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
         "textColor" -> ColorPickerDialog("Color de letra", null, onDismiss = { dialog = null }) { c -> dialog = null; vm.textFormat(TextFormat(colorHex = c)) }
         "shapeFill" -> ColorPickerDialog("Relleno de forma", "Sin relleno", onDismiss = { dialog = null }) { c -> dialog = null; vm.shapeFill(c) }
         "shapeLine" -> ColorPickerDialog("Contorno de forma", "Sin contorno", onDismiss = { dialog = null }) { c -> dialog = null; vm.shapeLine(c) }
+        "shapes" -> ShapeGalleryDialog(onDismiss = { dialog = null }) { k -> dialog = null; vm.addShape(cur, k) }
         "table" -> InsertTableDialog(onDismiss = { dialog = null }) { r, c -> dialog = null; vm.addTable(cur, r, c) }
         "chart" -> InsertSlideChartDialog(onDismiss = { dialog = null }) { k, t, cats, ser -> dialog = null; vm.addSlideChart(cur, k, t, cats, ser) }
         "footer" -> SlideFooterDialog(onDismiss = { dialog = null }) { f, n, d -> dialog = null; vm.setHeaderFooter(f, n, d) }
