@@ -477,6 +477,11 @@ class FormulaEvaluator(
             val rhsText = if (op != null) c.removePrefix(op) else c
             val rhs: FValue = rhsText.replace(',', '.').toDoubleOrNull()?.let { FValue.Num(it) } ?: FValue.Str(rhsText)
             if (v is FValue.Empty && rhsText.isNotEmpty() && op == null) return false
+            // Comodines * y ? (como en Excel)
+            if ((op == null || op == "=" || op == "<>") && rhs is FValue.Str && (rhsText.contains('*') || rhsText.contains('?'))) {
+                val m = wildcard(rhsText).matches(if (v is FValue.Empty) "" else text(v))
+                return if (op == "<>") !m else m
+            }
             return runCatching { compare(v, rhs, op ?: "=") }.getOrDefault(false)
         }
 
