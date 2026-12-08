@@ -36,6 +36,12 @@ class SheetData(
     val freezeCols: Int = 0,
     val filter: CellRange? = null,
     val charts: List<ChartInfo> = emptyList(),
+    val hiddenCols: Set<Int> = emptySet(),
+    /** Alto de las filas con alto propio, en puntos. */
+    val rowHeights: Map<Int, Float> = emptyMap(),
+    /** Hipervínculos (columna, fila) -> dirección. */
+    val links: Map<Pair<Int, Int>, String> = emptyMap(),
+    val protected: Boolean = false,
 )
 
 class SheetRow(val index: Int, val cells: Map<Int, Cell>)
@@ -53,6 +59,38 @@ data class Cell(
     val bar: Float? = null,
     val barHex: String? = null,
     val centered: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    /** Tamaño de letra en puntos (null = 11). */
+    val sizePt: Float? = null,
+    /** Alineación horizontal: left, center, right (null = general). */
+    val align: String? = null,
+    val wrap: Boolean = false,
+    /** Bordes: 1 izquierda, 2 arriba, 4 derecha, 8 abajo. */
+    val borders: Int = 0,
+)
+
+/** Bordes de la cinta de opciones. */
+enum class BorderKind(val label: String) { ALL("Todos los bordes"), OUTSIDE("Bordes externos"), BOTTOM("Borde inferior"), NONE("Sin bordes") }
+
+/** Qué borrar (Inicio > Borrar). */
+enum class ClearKind(val label: String) { CONTENTS("Borrar contenido"), FORMATS("Borrar formatos"), ALL("Borrar todo") }
+
+/** Cambios de formato para un rango; lo que es null no se toca. */
+data class CellFormat(
+    val bold: Boolean? = null, val italic: Boolean? = null, val underline: Boolean? = null, val strike: Boolean? = null,
+    /** RRGGBB; "" = automático. */
+    val fontColor: String? = null, val fontSize: Float? = null,
+    /** RRGGBB; "" = sin relleno. */
+    val fill: String? = null,
+    val numberFormat: NumberFormatKind? = null,
+    /** left, center, right; "" = general. */
+    val align: String? = null,
+    val wrap: Boolean? = null,
+    val borders: BorderKind? = null,
+    /** +1 o -1 decimales. */
+    val decimals: Int? = null,
 )
 
 /** Formatos de número que ofrece la cinta de opciones. */
@@ -65,6 +103,12 @@ enum class NumberFormatKind(val label: String, val code: String?, val builtinId:
     PERCENT("Porcentaje", "0%", 9),
     PERCENT2("Porcentaje con 2 decimales", "0.00%", 10),
     DATE("Fecha", "dd/mm/yyyy", null),
+    LONG_DATE("Fecha larga", "[$-es-ES]dddd, d \\"de\\" mmmm \\"de\\" yyyy", null),
+    TIME("Hora", "hh:mm", null),
+    ACCOUNTING("Contabilidad (€)", "_-* #,##0.00 \\"€\\"_-;-* #,##0.00 \\"€\\"_-;_-* \\"-\\"?? \\"€\\"_-;_-@_-", null),
+    SCIENTIFIC("Científico", "0.00E+00", 11),
+    FRACTION("Fracción", "# ?/?", 12),
+    TEXT("Texto", "@", 49),
 }
 
 /**
@@ -120,13 +164,17 @@ enum class CfStyle(val label: String, val fill: String, val font: String) {
 
 class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     private val main = pkg.mainDocumentPart()
-    val sheets: List<Pair<String, String>>  // nombre, parte
+    var sheets: List<Pair<String, String>>  // nombre, parte
+        private set
     private val shared: List<String>
     private var styles: List<CellStyle>
     private val stylesPart: String?
     private val date1904: Boolean
 
-    private class CellStyle(val numFmt: Int, val formatCode: String?, val bold: Boolean, val fill: String?, val centered: Boolean = false)
+    private class CellStyle(val numFmt: Int, val formatCode: String?, val bold: Boolean, val fill: String?, val centered: Boolean = false,
+                            val italic: Boolean = false, val underline: Boolean = false, val strike: Boolean = false,
+                            val fontColor: String? = null, val sizePt: Float? = null, val align: String? = null,
+                            val wrap: Boolean = false, val borders: Int = 0)
     private class RawCell(val type: String, val value: String?, val formula: String?, val style: Int)
 
     companion object {
@@ -172,8 +220,21 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         val part = stylesPart ?: return emptyList()
         val root = pkg.xml(part).documentElement
         val fmts = root.descendants(SML, "numFmt").associate { it.getAttribute("numFmtId").toIntOrNull() to it.getAttribute("formatCode") }
-        val fonts = root.childElements().firstOrNull { it.localName == "fonts" }?.childElements()?.map { f ->
-            f.childElements().any { it.localName == "b" && it.getAttribute("val") != "0" && it.getAttribute("val") != "false" }
+        fun flag(f: Element, n: String) = f.childElements().any { it.localName == n && it.getAttribute("val") != "0" && it.getAttribute("val") != "false" && it.getAttribute("val") != "none" }
+        class F(val b: Boolean, val i: Boolean, val u: Boolean, val s: Boolean, val color: String?, val sz: Float?)
+        val fontList = root.childElements().firstOrNull { it.localName == "fonts" }?.childElements()?.map { f ->
+            F(flag(f, "b"), flag(f, "i"), flag(f, "u"), flag(f, "strike"),
+                f.childElements().firstOrNull { it.localName == "color" }?.getAttribute("rgb")?.takeIf { it.length == 8 }?.substring(2)?.takeIf { it != "000000" },
+                f.childElements().firstOrNull { it.localName == "sz" }?.getAttribute("val")?.toFloatOrNull())
+        }.orEmpty()
+        val fonts = fontList.map { it.b }
+        val borderList = root.childElements().firstOrNull { it.localName == "borders" }?.childElements()?.map { b ->
+            var m = 0
+            for ((n, bit) in listOf("left" to 1, "top" to 2, "right" to 4, "bottom" to 8)) {
+                val e = b.childElements().firstOrNull { it.localName == n }
+                if (e != null && e.getAttribute("style").isNotEmpty() && e.getAttribute("style") != "none") m = m or bit
+            }
+            m
         }.orEmpty()
         val fills = root.childElements().firstOrNull { it.localName == "fills" }?.childElements()?.map { f ->
             f.descendants(SML, "fgColor").firstOrNull()?.getAttribute("rgb")?.takeIf { it.length == 8 }?.substring(2)
@@ -181,9 +242,15 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         val xfs = root.childElements().firstOrNull { it.localName == "cellXfs" }?.childElements().orEmpty()
         return xfs.map { xf ->
             val id = xf.getAttribute("numFmtId").toIntOrNull() ?: 0
+            val font = fontList.getOrNull(xf.getAttribute("fontId").toIntOrNull() ?: 0)
+            val al = xf.childElements().firstOrNull { it.localName == "alignment" }
             CellStyle(id, fmts[id] ?: BUILTIN_CODES[id], fonts.getOrNull(xf.getAttribute("fontId").toIntOrNull() ?: 0) ?: false,
                 fills.getOrNull(xf.getAttribute("fillId").toIntOrNull() ?: 0),
-                xf.childElements().firstOrNull { it.localName == "alignment" }?.getAttribute("horizontal") == "center")
+                al?.getAttribute("horizontal") == "center",
+                font?.i == true, font?.u == true, font?.s == true, font?.color, font?.sz,
+                al?.getAttribute("horizontal")?.takeIf { it in setOf("left", "center", "right") },
+                al?.getAttribute("wrapText").let { it == "1" || it == "true" },
+                borderList.getOrNull(xf.getAttribute("borderId").toIntOrNull() ?: 0) ?: 0)
         }
     }
 
@@ -293,6 +360,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     fun readSheet(index: Int, maxRows: Int = 3000): SheetData {
         val (name, part) = sheets[index]
         val widths = HashMap<Int, Float>()
+        val hiddenCols = HashSet<Int>()
         // Anchos de columna (<cols> va antes de <sheetData>, así que paramos ahí)
         runCatching {
             saxParse(part, object : DefaultHandler() {
@@ -301,6 +369,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                         "col" -> {
                             val min = a.getValue("min")?.toIntOrNull() ?: return
                             val max = a.getValue("max")?.toIntOrNull() ?: min
+                            if (a.getValue("hidden") == "1" || a.getValue("hidden") == "true") for (c in min..minOf(max, min + 500)) hiddenCols += c - 1
                             val w = a.getValue("width")?.toFloatOrNull() ?: return
                             for (c in min..minOf(max, min + 200)) widths[c - 1] = w
                         }
@@ -321,8 +390,10 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                 val st = styles.getOrNull(rc.style)
                 val v = if (rc.formula != null) calc.value(index, col, r) else constant(rc)
                 val (txt, numeric) = display(v, st)
-                if (txt.isNotEmpty() || st?.fill != null || st?.bold == true) {
-                    cells[col] = Cell(txt, st?.bold == true, st?.fill, numeric, rc.formula != null, v is FValue.Err, centered = st?.centered == true)
+                if (txt.isNotEmpty() || st?.fill != null || st?.bold == true || (st?.borders ?: 0) != 0) {
+                    cells[col] = Cell(txt, st?.bold == true, st?.fill, numeric, rc.formula != null, v is FValue.Err, st?.fontColor,
+                        centered = st?.centered == true, italic = st?.italic == true, underline = st?.underline == true, strike = st?.strike == true,
+                        sizePt = st?.sizePt, align = st?.align, wrap = st?.wrap == true, borders = st?.borders ?: 0)
                     if (col + 1 > maxCol) maxCol = col + 1
                 }
             }
@@ -331,7 +402,9 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         val extras = runCatching { sheetExtras(index, rows) }.getOrNull()
         return SheetData(name, extras?.rows ?: rows, maxOf(maxCol, 1), truncated, widths,
             extras?.hidden.orEmpty(), extras?.merges.orEmpty(), extras?.freeze?.first ?: 0, extras?.freeze?.second ?: 0,
-            extras?.filter, runCatching { charts(index) }.getOrDefault(emptyList()))
+            extras?.filter, runCatching { charts(index) }.getOrDefault(emptyList()), hiddenCols,
+            runCatching { rowHeights(index) }.getOrDefault(emptyMap()), runCatching { links(index) }.getOrDefault(emptyMap()),
+            runCatching { isProtected(index) }.getOrDefault(false))
     }
 
     private class StopParsing : RuntimeException()
@@ -441,6 +514,12 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
      * los números como números y el resto como texto. El formato de la celda se conserva.
      */
     fun setCell(index: Int, col: Int, row: Int, input: String) {
+        writeInput(index, col, row, input)
+        afterEdit()
+    }
+
+    /** Escribe sin recalcular (para cambios de muchas celdas a la vez). */
+    private fun writeInput(index: Int, col: Int, row: Int, input: String) {
         val existing = findCell(index, col, row)
         if (existing == null && input.isEmpty()) return
         val f0 = existing?.childElements()?.firstOrNull { it.localName == "f" }
@@ -472,7 +551,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                 isEl.appendChild(t); c.appendChild(isEl)
             }
         }
-        afterEdit()
+        invalidate()
     }
 
     private fun numText(d: Double): String = if (abs(d) < 1e15 && d == floor(d)) d.toLong().toString() else d.toString()
@@ -1439,6 +1518,603 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
             n++
         }
         return n
+    }
+
+    // ================================================================== formato de rangos
+
+    private val FONT_ORDER = listOf("b", "i", "strike", "condense", "extend", "outline", "shadow", "u", "vertAlign", "sz", "color", "name", "family", "charset", "scheme")
+
+    private fun stylesRoot0(): Element = pkg.xml(stylesPart ?: throw DocxException("El libro no tiene hoja de estilos")).documentElement
+
+    private fun styleSection(root: Element, name: String, before: List<String>): Element = root.childElements().firstOrNull { it.localName == name } ?: run {
+        val e = root.ownerDocument.createElementNS(SML, name)
+        val anchor = root.childElements().firstOrNull { it.localName in before }
+        if (anchor != null) root.insertBefore(e, anchor) else root.appendChild(e)
+        e
+    }
+
+    /** Añade [el] a la lista (o reutiliza uno igual) y devuelve su índice. */
+    private fun addUnique(list: Element, el: Element): Int {
+        val i = list.childElements().indexOfFirst { it.isEqualNode(el) }
+        if (i >= 0) return i
+        list.appendChild(el)
+        list.setAttribute("count", list.childElements().size.toString())
+        return list.childElements().size - 1
+    }
+
+    private fun numFmtId(root: Element, code: String): Int {
+        BUILTIN_CODES.entries.firstOrNull { it.value == code }?.let { return it.key }
+        if (code == "General") return 0
+        if (code == "@") return 49
+        val numFmts = styleSection(root, "numFmts", listOf("fonts", "fills", "borders", "cellStyleXfs", "cellXfs"))
+        numFmts.childElements().firstOrNull { it.getAttribute("formatCode") == code }?.getAttribute("numFmtId")?.toIntOrNull()?.let { return it }
+        val newId = ((numFmts.childElements().mapNotNull { it.getAttribute("numFmtId").toIntOrNull() }.maxOrNull() ?: 163) + 1).coerceAtLeast(164)
+        val nf = root.ownerDocument.createElementNS(SML, "numFmt")
+        nf.setAttribute("numFmtId", newId.toString()); nf.setAttribute("formatCode", code)
+        numFmts.appendChild(nf); numFmts.setAttribute("count", numFmts.childElements().size.toString())
+        return newId
+    }
+
+    /** Formato de número con un decimal más o menos (como los botones de Excel). */
+    private fun withDecimals(code: String?, delta: Int): String {
+        val c = code?.takeIf { it.isNotBlank() && !it.equals("General", true) } ?: "0"
+        return c.split(';').joinToString(";") { sec ->
+            val m = Regex("""([#0,]*0)(\.(0+))?""").find(sec) ?: return@joinToString sec
+            val n = ((m.groupValues[3].length) + delta).coerceIn(0, 10)
+            sec.replaceRange(m.range, m.groupValues[1] + (if (n > 0) "." + "0".repeat(n) else ""))
+        }
+    }
+
+    /** Aplica [f] a todas las celdas del rango (negrita, colores, bordes, alineación, formato de número…). */
+    fun formatRange(index: Int, range: CellRange, f: CellFormat) {
+        val root = stylesRoot0()
+        val doc = root.ownerDocument
+        val cellXfs = styleSection(root, "cellXfs", listOf("cellStyles", "dxfs", "tableStyles", "colors", "extLst"))
+        val fonts = styleSection(root, "fonts", listOf("fills", "borders", "cellStyleXfs", "cellXfs"))
+        val fills = styleSection(root, "fills", listOf("borders", "cellStyleXfs", "cellXfs"))
+        val borders = styleSection(root, "borders", listOf("cellStyleXfs", "cellXfs"))
+        if (borders.childElements().isEmpty()) addUnique(borders, Xml.parse("""<border xmlns="$SML"><left/><right/><top/><bottom/><diagonal/></border>""".toByteArray()).documentElement.let { doc.importNode(it, true) as Element })
+        val memo = HashMap<Pair<Int, Int>, Int>()
+        val cells = (range.r2 - range.r1 + 1).toLong() * (range.c2 - range.c1 + 1)
+        if (cells > 60_000) throw DocxException("El rango es demasiado grande (más de 60.000 celdas)")
+        val rawMap = raw(index)
+        for (row in range.r1..range.r2) for (col in range.c1..range.c2) {
+            val current = rawMap[key(col, row)]?.style ?: (findCell(index, col, row)?.getAttribute("s")?.toIntOrNull() ?: 0)
+            val curBorders = styles.getOrNull(current)?.borders ?: 0
+            val sides = when (f.borders) {
+                null -> -1
+                BorderKind.ALL -> 15
+                BorderKind.NONE -> 0
+                BorderKind.OUTSIDE -> curBorders or (if (col == range.c1) 1 else 0) or (if (row == range.r1) 2 else 0) or
+                    (if (col == range.c2) 4 else 0) or (if (row == range.r2) 8 else 0)
+                BorderKind.BOTTOM -> curBorders or (if (row == range.r2) 8 else 0)
+            }
+            val newStyle = memo.getOrPut(current to sides) {
+                val base = cellXfs.childElements().getOrNull(current) ?: cellXfs.childElements().firstOrNull()
+                val xf = (base?.cloneNode(true) as Element?) ?: doc.createElementNS(SML, "xf").also {
+                    it.setAttribute("numFmtId", "0"); it.setAttribute("fontId", "0"); it.setAttribute("fillId", "0"); it.setAttribute("borderId", "0")
+                }
+                if (f.bold != null || f.italic != null || f.underline != null || f.strike != null || f.fontColor != null || f.fontSize != null) {
+                    val src = fonts.childElements().getOrNull(xf.getAttribute("fontId").toIntOrNull() ?: 0)
+                    val font = (src?.cloneNode(true) as Element?) ?: doc.createElementNS(SML, "font")
+                    fun toggle(name: String, on: Boolean?, attr: String? = null) {
+                        if (on == null) return
+                        font.childElements().filter { it.localName == name }.forEach { font.removeChild(it) }
+                        if (on) font.appendChild(doc.createElementNS(SML, name).also { e -> attr?.let { e.setAttribute("val", it) } })
+                    }
+                    toggle("b", f.bold); toggle("i", f.italic); toggle("strike", f.strike); toggle("u", f.underline)
+                    f.fontSize?.let { sz -> font.childElements().filter { it.localName == "sz" }.forEach { font.removeChild(it) }
+                        font.appendChild(doc.createElementNS(SML, "sz").also { it.setAttribute("val", if (sz == floor(sz)) sz.toInt().toString() else sz.toString()) }) }
+                    f.fontColor?.let { c -> font.childElements().filter { it.localName == "color" }.forEach { font.removeChild(it) }
+                        if (c.isNotEmpty()) font.appendChild(doc.createElementNS(SML, "color").also { it.setAttribute("rgb", "FF" + c.uppercase()) }) }
+                    // Orden que exige el formato
+                    val kids = font.childElements().sortedBy { FONT_ORDER.indexOf(it.localName).let { i -> if (i < 0) 99 else i } }
+                    kids.forEach { font.removeChild(it) }; kids.forEach { font.appendChild(it) }
+                    xf.setAttribute("fontId", addUnique(fonts, font).toString()); xf.setAttribute("applyFont", "1")
+                }
+                f.fill?.let { fill ->
+                    if (fill.isEmpty()) xf.setAttribute("fillId", "0") else {
+                        val el = Xml.parse("""<fill xmlns="$SML"><patternFill patternType="solid"><fgColor rgb="FF${fill.uppercase()}"/><bgColor indexed="64"/></patternFill></fill>""".toByteArray()).documentElement
+                        xf.setAttribute("fillId", addUnique(fills, doc.importNode(el, true) as Element).toString())
+                    }
+                    xf.setAttribute("applyFill", "1")
+                }
+                if (sides >= 0) {
+                    fun side(n: String, bit: Int) = if (sides and bit != 0) """<$n style="thin"><color indexed="64"/></$n>""" else "<$n/>"
+                    val el = Xml.parse("""<border xmlns="$SML">${side("left", 1)}${side("right", 4)}${side("top", 2)}${side("bottom", 8)}<diagonal/></border>""".toByteArray()).documentElement
+                    xf.setAttribute("borderId", addUnique(borders, doc.importNode(el, true) as Element).toString())
+                    xf.setAttribute("applyBorder", "1")
+                }
+                val code = when {
+                    f.numberFormat != null -> f.numberFormat.code ?: "General"
+                    f.decimals != null -> withDecimals(styles.getOrNull(current)?.formatCode, f.decimals)
+                    else -> null
+                }
+                if (code != null) {
+                    xf.setAttribute("numFmtId", (f.numberFormat?.builtinId ?: numFmtId(root, code)).toString())
+                    xf.setAttribute("applyNumberFormat", "1")
+                }
+                if (f.align != null || f.wrap != null) {
+                    val al = xf.childElements().firstOrNull { it.localName == "alignment" }
+                        ?: doc.createElementNS(SML, "alignment").also { xf.insertBefore(it, xf.firstChild) }
+                    f.align?.let { if (it.isEmpty()) al.removeAttribute("horizontal") else al.setAttribute("horizontal", it) }
+                    f.wrap?.let { if (it) al.setAttribute("wrapText", "1") else al.removeAttribute("wrapText") }
+                    if (al.attributes.length == 0) xf.removeChild(al)
+                    xf.setAttribute("applyAlignment", "1")
+                }
+                addUnique(cellXfs, xf)
+            }
+            val (_, c) = ensureCell(index, col, row)
+            if (newStyle == 0) c.removeAttribute("s") else c.setAttribute("s", newStyle.toString())
+        }
+        styles = readStyles()
+        invalidate()
+        modified = true
+    }
+
+    /** Formato actual de una celda (para que los botones de la cinta se vean activos). */
+    fun cellLook(index: Int, col: Int, row: Int): Cell {
+        val st = styles.getOrNull(raw(index)[key(col, row)]?.style ?: 0)
+        return Cell("", st?.bold == true, st?.fill, fontHex = st?.fontColor, italic = st?.italic == true, underline = st?.underline == true,
+            strike = st?.strike == true, sizePt = st?.sizePt, align = st?.align, wrap = st?.wrap == true, borders = st?.borders ?: 0)
+    }
+
+    // ================================================================== borrar, copiar, pegar y rellenar
+
+    fun clearRange(index: Int, range: CellRange, kind: ClearKind) {
+        expandSharedFormulas(index)
+        for (row in sheetData(index).childElements().toList()) {
+            val r = (row.getAttribute("r").toIntOrNull() ?: continue) - 1
+            if (r !in range.r1..range.r2) continue
+            for (c in row.childElements().toList()) {
+                if (c.localName != "c" || columnIndex(c.getAttribute("r")) !in range.c1..range.c2) continue
+                when (kind) {
+                    ClearKind.ALL -> row.removeChild(c)
+                    ClearKind.CONTENTS -> {
+                        c.childElements().filter { it.localName in setOf("f", "v", "is") }.forEach { c.removeChild(it) }
+                        c.removeAttribute("t")
+                        if (!c.hasAttribute("s")) row.removeChild(c)
+                    }
+                    ClearKind.FORMATS -> {
+                        c.removeAttribute("s")
+                        if (c.childElements().isEmpty()) row.removeChild(c)
+                    }
+                }
+            }
+        }
+        afterEdit()
+    }
+
+    /** Celdas copiadas (con su valor, fórmula y formato). */
+    class Clip internal constructor(internal val book: XlsxBook, val range: CellRange, internal val cells: List<Triple<Int, Int, Element>>, val cut: Boolean, internal val sheet: Int)
+
+    fun copy(index: Int, range: CellRange, cut: Boolean = false): Clip {
+        expandSharedFormulas(index)
+        val out = ArrayList<Triple<Int, Int, Element>>()
+        for (row in sheetData(index).childElements()) {
+            val r = (row.getAttribute("r").toIntOrNull() ?: continue) - 1
+            if (r !in range.r1..range.r2) continue
+            for (c in row.childElements()) {
+                if (c.localName != "c") continue
+                val col = columnIndex(c.getAttribute("r"))
+                if (col !in range.c1..range.c2) continue
+                val copy = c.cloneNode(true) as Element
+                // Textos compartidos: se copian como texto propio de la celda
+                if (copy.getAttribute("t") == "s") {
+                    val txt = shared.getOrNull(copy.childElements().firstOrNull { it.localName == "v" }?.textContent?.trim()?.toIntOrNull() ?: -1) ?: ""
+                    copy.childElements().filter { it.localName == "v" }.forEach { copy.removeChild(it) }
+                    copy.setAttribute("t", "inlineStr")
+                    val isEl = copy.ownerDocument.createElementNS(SML, "is"); val t = copy.ownerDocument.createElementNS(SML, "t")
+                    t.setAttributeNS(Ns.XML, "xml:space", "preserve"); t.textContent = txt; isEl.appendChild(t); copy.appendChild(isEl)
+                }
+                out += Triple(col - range.c1, r - range.r1, copy)
+            }
+        }
+        return Clip(this, range, out, cut, index)
+    }
+
+    /** Pega lo copiado con su esquina superior izquierda en (col, row); las fórmulas se ajustan como en Excel. */
+    fun paste(index: Int, col: Int, row: Int, clip: Clip) {
+        val sameBook = clip.book === this
+        if (clip.cut && sameBook) {
+            // Al cortar, la celda de origen se vacía (si no se pega encima de sí misma)
+            val dest = CellRange(col, row, col + clip.range.c2 - clip.range.c1, row + clip.range.r2 - clip.range.r1)
+            for ((dc, dr, _) in clip.cells) {
+                val sc = clip.range.c1 + dc; val sr = clip.range.r1 + dr
+                if (clip.sheet == index && sc in dest.c1..dest.c2 && sr in dest.r1..dest.r2) continue
+                findCell(clip.sheet, sc, sr)?.let { it.parentNode.removeChild(it) }
+            }
+        }
+        // Primero se vacía el destino
+        clearRangeNoCalc(index, CellRange(col, row, col + clip.range.c2 - clip.range.c1, row + clip.range.r2 - clip.range.r1))
+        for ((dc, dr, src) in clip.cells) {
+            val (_, c) = ensureCell(index, col + dc, row + dr)
+            val doc = c.ownerDocument
+            val ref = c.getAttribute("r")
+            for (i in c.attributes.length - 1 downTo 0) c.removeAttribute(c.attributes.item(i).nodeName)
+            c.childElements().forEach { c.removeChild(it) }
+            for (i in 0 until src.attributes.length) { val a = src.attributes.item(i); c.setAttribute(a.nodeName, a.nodeValue) }
+            c.setAttribute("r", ref)
+            if (!sameBook) c.removeAttribute("s")
+            for (k in src.childElements()) {
+                val n = doc.importNode(k, true) as Element
+                if (n.localName == "f") {
+                    n.removeAttribute("t"); n.removeAttribute("ref"); n.removeAttribute("si")
+                    if (!clip.cut) n.textContent = FormulaRefs.shift(n.textContent ?: "", col - clip.range.c1, row - clip.range.r1)
+                }
+                c.appendChild(n)
+            }
+        }
+        afterEdit()
+    }
+
+    private fun clearRangeNoCalc(index: Int, range: CellRange) {
+        for (row in sheetData(index).childElements().toList()) {
+            val r = (row.getAttribute("r").toIntOrNull() ?: continue) - 1
+            if (r !in range.r1..range.r2) continue
+            for (c in row.childElements().toList()) if (c.localName == "c" && columnIndex(c.getAttribute("r")) in range.c1..range.c2) row.removeChild(c)
+        }
+        invalidate()
+    }
+
+    private val MONTHS = listOf("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+    private val MONTHS3 = MONTHS.map { it.take(3) }
+    private val DAYS = listOf("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+    private val DAYS3 = listOf("lun", "mar", "mié", "jue", "vie", "sáb", "dom")
+
+    /** El valor k-ésimo de una serie que empieza por [seeds] (números, fechas, meses, días o "Texto 1"). */
+    private fun seriesValue(seeds: List<FValue>, k: Int): String? {
+        val first = seeds.firstOrNull() ?: return null
+        if (first is FValue.Num) {
+            val step = (seeds.getOrNull(1) as? FValue.Num)?.let { it.v - first.v } ?: 1.0
+            val v = first.v + step * k
+            return if (v == floor(v) && abs(v) < 1e15) v.toLong().toString() else v.toString().replace('.', ',')
+        }
+        val t = (first as? FValue.Str)?.v ?: return null
+        for (list in listOf(MONTHS, MONTHS3, DAYS, DAYS3)) {
+            val i = list.indexOfFirst { it.equals(t, ignoreCase = true) }
+            if (i >= 0) {
+                val i2 = (seeds.getOrNull(1) as? FValue.Str)?.v?.let { s2 -> list.indexOfFirst { it.equals(s2, ignoreCase = true) } }?.takeIf { it >= 0 }
+                val step = if (i2 != null) i2 - i else 1
+                val word = list[Math.floorMod(i + step * k, list.size)]
+                return when {
+                    t.all { !it.isLetter() || it.isUpperCase() } -> word.uppercase()
+                    t[0].isUpperCase() -> word.replaceFirstChar { it.uppercase() }
+                    else -> word
+                }
+            }
+        }
+        val m = Regex("""^(.*?)(\d+)$""").find(t) ?: return null
+        val n = m.groupValues[2].toLong()
+        val n2 = ((seeds.getOrNull(1) as? FValue.Str)?.v?.let { Regex("""(\d+)$""").find(it)?.value?.toLongOrNull() })
+        return m.groupValues[1] + (n + (if (n2 != null) n2 - n else 1) * k)
+    }
+
+    /**
+     * Rellenar: hacia abajo o a la derecha. Con [series] = false copia la primera fila/columna (como Ctrl+D);
+     * con true continúa la serie (1, 2, 3…, fechas, meses, días de la semana, "Tema 1, Tema 2…").
+     */
+    fun fill(index: Int, range: CellRange, down: Boolean, series: Boolean) {
+        expandSharedFormulas(index)
+        val calc = Calc()
+        val lines = if (down) range.c1..range.c2 else range.r1..range.r2
+        for (line in lines) {
+            fun at(k: Int) = if (down) line to (range.r1 + k) else (range.c1 + k) to line
+            val len = if (down) range.r2 - range.r1 + 1 else range.c2 - range.c1 + 1
+            // Semillas: las primeras celdas con valor (1 o 2)
+            val seeds = ArrayList<FValue>()
+            for (k in 0 until minOf(2, len)) { val (c, r) = at(k); val v = calc.value(index, c, r); if (v is FValue.Empty) break; seeds += v }
+            if (seeds.isEmpty()) continue
+            val (c0, r0) = at(0)
+            val srcEl = findCell(index, c0, r0)
+            val hasFormula = srcEl?.childElements()?.any { it.localName == "f" } == true
+            val nSeeds = if (series && !hasFormula && seeds.size == 2 && seriesValue(seeds, 1) != null) 2 else 1
+            for (k in nSeeds until len) {
+                val (c, r) = at(k)
+                if (!series || hasFormula || seriesValue(seeds, k) == null) {
+                    // Copia de la primera celda (con la fórmula ajustada)
+                    val clip = Clip(this, CellRange(c0, r0, c0, r0), listOfNotNull(srcEl?.let { Triple(0, 0, it.cloneNode(true) as Element) }), false, index)
+                    clearRangeNoCalc(index, CellRange(c, r, c, r))
+                    if (clip.cells.isNotEmpty()) {
+                        val (_, ce) = ensureCell(index, c, r)
+                        val src = clip.cells[0].third
+                        for (i in 0 until src.attributes.length) { val a = src.attributes.item(i); if (a.nodeName != "r") ce.setAttribute(a.nodeName, a.nodeValue) }
+                        for (kid in src.childElements()) {
+                            val n = kid.cloneNode(true) as Element
+                            if (n.localName == "f") { n.removeAttribute("t"); n.removeAttribute("ref"); n.removeAttribute("si"); n.textContent = FormulaRefs.shift(n.textContent ?: "", c - c0, r - r0) }
+                            ce.appendChild(n)
+                        }
+                    }
+                } else {
+                    writeInput(index, c, r, seriesValue(seeds, k)!!)
+                    srcEl?.getAttribute("s")?.takeIf { it.isNotEmpty() }?.let { s -> ensureCell(index, c, r).second.setAttribute("s", s) }
+                }
+            }
+        }
+        afterEdit()
+    }
+
+    /** Quita las filas repetidas del rango (comparando todas sus columnas) y devuelve cuántas quitó. */
+    fun removeDuplicates(index: Int, range: CellRange, hasHeader: Boolean): Int {
+        expandSharedFormulas(index)
+        val calc = Calc()
+        val first = range.r1 + if (hasHeader) 1 else 0
+        val seen = HashSet<List<String>>()
+        val keep = ArrayList<Int>()
+        for (r in first..range.r2) {
+            val k = (range.c1..range.c2).map { c -> textAt(index, calc, c, r).trim().lowercase() }
+            if (k.all { it.isEmpty() }) { keep += r; continue }
+            if (seen.add(k)) keep += r
+        }
+        val removed = (range.r2 - first + 1) - keep.size
+        if (removed == 0) return 0
+        val body = CellRange(range.c1, first, range.c2, range.r2)
+        val clip = copy(index, body)
+        clearRangeNoCalc(index, body)
+        keep.forEachIndexed { i, srcRow ->
+            for ((dc, dr, src) in clip.cells) {
+                if (range.r1 + (if (hasHeader) 1 else 0) + dr != srcRow) continue
+                val (_, c) = ensureCell(index, range.c1 + dc, first + i)
+                for (j in 0 until src.attributes.length) { val a = src.attributes.item(j); if (a.nodeName != "r") c.setAttribute(a.nodeName, a.nodeValue) }
+                for (kid in src.childElements()) {
+                    val n = c.ownerDocument.importNode(kid, true) as Element
+                    if (n.localName == "f") n.textContent = FormulaRefs.shift(n.textContent ?: "", 0, first + i - srcRow)
+                    c.appendChild(n)
+                }
+            }
+        }
+        afterEdit()
+        return removed
+    }
+
+    /** Texto en columnas: separa el texto de la columna [col] (filas r1..r2) por [delimiter] en columnas a la derecha. */
+    fun textToColumns(index: Int, col: Int, r1: Int, r2: Int, delimiter: String): Int {
+        val calc = Calc()
+        var maxParts = 0
+        for (r in r1..r2) {
+            val v = calc.value(index, col, r) as? FValue.Str ?: continue
+            val parts = if (delimiter == " ") v.v.trim().split(Regex(" +")) else v.v.split(delimiter)
+            if (parts.size < 2) continue
+            maxParts = maxOf(maxParts, parts.size)
+            parts.forEachIndexed { i, p -> writeInput(index, col + i, r, p.trim()) }
+        }
+        afterEdit()
+        return maxParts
+    }
+
+    // ================================================================== hojas
+
+    private val WS_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+    private val WS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+
+    private fun refreshSheets() {
+        val wb = pkg.xml(main).documentElement
+        val rels = pkg.rels(main)
+        sheets = wb.descendants(SML, "sheet").mapNotNull { s ->
+            val part = rels.byId(s.getAttributeNS(Ns.R, "id"))?.targetPart?.let { pkg.resolve(it) } ?: return@mapNotNull null
+            s.getAttribute("name") to part
+        }
+        invalidate()
+        modified = true
+    }
+
+    private fun validSheetName(name: String, except: Int = -1): String {
+        val clean = name.replace(Regex("""[\\/?*\[\]:]"""), "").trim().take(31).ifEmpty { "Hoja" }
+        if (sheets.withIndex().none { (i, s) -> i != except && s.first.equals(clean, true) }) return clean
+        var n = 2
+        while (sheets.withIndex().any { (i, s) -> i != except && s.first.equals("$clean ($n)".take(31), true) }) n++
+        return "$clean ($n)".take(31)
+    }
+
+    private fun addSheetPart(xml: String, name: String): Int = addSheetPart(Xml.parse(xml.toByteArray()), name)
+
+    private fun addSheetPart(sheetDoc: org.w3c.dom.Document, name: String): Int {
+        val part = pkg.uniqueName("xl/worksheets/sheet1.xml")
+        pkg.putXml(part, sheetDoc)
+        pkg.setOverride(part, WS_CT)
+        val rid = pkg.rels(main).addToPart(WS_REL, part)
+        val wb = pkg.xml(main).documentElement
+        val list = wb.childElements().first { it.localName == "sheets" }
+        val id = (list.childElements().mapNotNull { it.getAttribute("sheetId").toIntOrNull() }.maxOrNull() ?: 0) + 1
+        val el = wb.ownerDocument.createElementNS(SML, "sheet")
+        el.setAttribute("name", name); el.setAttribute("sheetId", id.toString()); el.setAttributeNS(Ns.R, "r:id", rid)
+        list.appendChild(el)
+        refreshSheets()
+        return sheets.size - 1
+    }
+
+    /** Inserta una hoja vacía al final y devuelve su número. */
+    fun addSheet(name: String? = null): Int {
+        val n = validSheetName(name ?: "Hoja${sheets.size + 1}")
+        return addSheetPart("""<worksheet xmlns="$SML" xmlns:r="${Ns.R}"><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>""", n)
+    }
+
+    /** Copia de la hoja (datos y formato; sin gráficos ni tablas, que pertenecen a la original). */
+    fun duplicateSheet(index: Int): Int {
+        expandSharedFormulas(index)
+        val bos = java.io.ByteArrayOutputStream()
+        Xml.serialize(pkg.xml(sheets[index].second), bos)
+        val copyDoc = Xml.parse(bos.toByteArray())
+        val root = copyDoc.documentElement
+        root.childElements().filter { it.localName in setOf("drawing", "legacyDrawing", "legacyDrawingHF", "tableParts", "hyperlinks", "picture", "oleObjects", "controls") }
+            .forEach { root.removeChild(it) }
+        root.descendants(SML, "sheetView").forEach { it.removeAttribute("tabSelected") }
+        return addSheetPart(copyDoc, validSheetName(sheets[index].first + " (2)"))
+    }
+
+    fun renameSheet(index: Int, newName: String) {
+        val old = sheets[index].first
+        val name = validSheetName(newName, except = index)
+        if (name == old) return
+        val wb = pkg.xml(main).documentElement
+        wb.descendants(SML, "sheet").getOrNull(index)?.setAttribute("name", name)
+        // Las fórmulas y los nombres que apuntan a la hoja usan el nombre nuevo
+        val oldRefs = listOf(quoteSheet(old) + "!", "'" + old.replace("'", "''") + "'!")
+        val newRef = quoteSheet(name) + "!"
+        fun fix(t: String) = oldRefs.fold(t) { acc, o -> acc.replace(o, newRef, ignoreCase = true) }
+        for (i in sheets.indices) for (row in sheetData(i).childElements()) for (c in row.childElements())
+            c.childElements().filter { it.localName == "f" }.forEach { it.textContent = fix(it.textContent ?: "") }
+        wb.descendants(SML, "definedName").forEach { it.textContent = fix(it.textContent ?: "") }
+        for (part in pkg.names().filter { it.contains("charts/chart") && it.endsWith(".xml") }) {
+            runCatching { pkg.xml(part).documentElement.descendants(CHART_NS, "f").forEach { it.textContent = fix(it.textContent ?: "") } }
+        }
+        refreshSheets()
+    }
+
+    fun deleteSheet(index: Int) {
+        if (sheets.size <= 1) throw DocxException("Un libro necesita al menos una hoja")
+        val wb = pkg.xml(main).documentElement
+        val el = wb.descendants(SML, "sheet")[index]
+        val rid = el.getAttributeNS(Ns.R, "id")
+        val part = sheets[index].second
+        el.parentNode.removeChild(el)
+        pkg.rels(main).remove(rid)
+        pkg.removeOverride(part)
+        pkg.deletePart(part)
+        // Nombres locales de la hoja borrada fuera; los de las hojas siguientes, un puesto antes
+        for (dn in wb.descendants(SML, "definedName").toList()) {
+            val l = dn.getAttribute("localSheetId").toIntOrNull() ?: continue
+            if (l == index) dn.parentNode.removeChild(dn) else if (l > index) dn.setAttribute("localSheetId", (l - 1).toString())
+        }
+        wb.descendants(SML, "workbookView").forEach { it.setAttribute("activeTab", "0"); it.removeAttribute("firstSheet") }
+        dropCalcChain()
+        refreshSheets()
+        afterEdit()
+    }
+
+    // ================================================================== filas y columnas: ocultar y alto
+
+    fun setRowsHidden(index: Int, r1: Int, r2: Int, hidden: Boolean) {
+        for (r in r1..r2) {
+            val row = ensureRow(index, r)
+            if (hidden) row.setAttribute("hidden", "1") else row.removeAttribute("hidden")
+        }
+        changed()
+    }
+
+    fun setRowHeight(index: Int, r1: Int, r2: Int, heightPt: Float?) {
+        for (r in r1..r2) {
+            val row = ensureRow(index, r)
+            if (heightPt == null) { row.removeAttribute("ht"); row.removeAttribute("customHeight") }
+            else { row.setAttribute("ht", "%.2f".format(Locale.ROOT, heightPt.coerceIn(2f, 409f))); row.setAttribute("customHeight", "1") }
+        }
+        changed()
+    }
+
+    private fun ensureRow(index: Int, r: Int): Element {
+        val sd = sheetData(index)
+        val rowNum = r + 1
+        val rows = sd.childElements().filter { it.localName == "row" }
+        return rows.firstOrNull { it.getAttribute("r").toIntOrNull() == rowNum } ?: sd.ownerDocument.createElementNS(SML, "row").also {
+            it.setAttribute("r", rowNum.toString())
+            val after = rows.lastOrNull { e -> (e.getAttribute("r").toIntOrNull() ?: 0) < rowNum }
+            if (after == null) sd.insertBefore(it, sd.firstChild) else sd.insertAfter(it, after)
+        }
+    }
+
+    private fun rowHeights(index: Int): Map<Int, Float> = sheetData(index).childElements()
+        .filter { it.getAttribute("customHeight") == "1" || it.getAttribute("customHeight") == "true" }
+        .mapNotNull { r -> val n = r.getAttribute("r").toIntOrNull() ?: return@mapNotNull null; r.getAttribute("ht").toFloatOrNull()?.let { (n - 1) to it } }
+        .toMap()
+
+    /** Cambia los elementos <col> de las columnas c1..c2 (separándolos de sus grupos si hace falta). */
+    private fun editCols(index: Int, c1: Int, c2: Int, change: (Element) -> Unit) {
+        val cols = sheetChild(index, "cols") ?: placeInSheet(sheetRoot(index), sheetRoot(index).ownerDocument.createElementNS(SML, "cols"))
+        val doc = cols.ownerDocument
+        for (n in (c1 + 1)..(c2 + 1)) {
+            var target: Element? = null
+            for (c in cols.childElements().toList()) {
+                val mn = c.getAttribute("min").toIntOrNull() ?: continue; val mx = c.getAttribute("max").toIntOrNull() ?: mn
+                if (n !in mn..mx) continue
+                if (mn < n) { val a = c.cloneNode(true) as Element; a.setAttribute("max", (n - 1).toString()); cols.insertBefore(a, c) }
+                if (mx > n) { val b = c.cloneNode(true) as Element; b.setAttribute("min", (n + 1).toString()); cols.insertBefore(b, c.nextSibling) }
+                c.setAttribute("min", n.toString()); c.setAttribute("max", n.toString())
+                target = c
+            }
+            val e = target ?: doc.createElementNS(SML, "col").also {
+                it.setAttribute("min", n.toString()); it.setAttribute("max", n.toString()); it.setAttribute("width", "8.43")
+                val after = cols.childElements().firstOrNull { x -> (x.getAttribute("min").toIntOrNull() ?: 0) > n }
+                if (after != null) cols.insertBefore(it, after) else cols.appendChild(it)
+            }
+            change(e)
+        }
+        changed()
+    }
+
+    fun setColsHidden(index: Int, c1: Int, c2: Int, hidden: Boolean) =
+        editCols(index, c1, c2) { if (hidden) it.setAttribute("hidden", "1") else it.removeAttribute("hidden") }
+
+    /** Autoajustar: el ancho de cada columna según su texto más largo. */
+    fun autoFitColumns(index: Int, c1: Int, c2: Int) {
+        val calc = Calc()
+        val rows = raw(index).keys.map { (it shr 16).toInt() }.distinct()
+        val widths = (c1..c2).associateWith { c -> (rows.maxOfOrNull { r -> textAt(index, calc, c, r).length } ?: 0) }
+        editCols(index, c1, c2) { e ->
+            val c = (e.getAttribute("min").toIntOrNull() ?: 1) - 1
+            e.setAttribute("width", "%.2f".format(Locale.ROOT, ((widths[c] ?: 0) * 1.1f + 2f).coerceIn(4f, 80f)))
+            e.setAttribute("customWidth", "1")
+        }
+    }
+
+    // ================================================================== hipervínculos
+
+    private val HL_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+
+    /** Pone un hipervínculo (web, correo o teléfono) en la celda; [text] vacío deja el texto que tenga. */
+    fun setHyperlink(index: Int, col: Int, row: Int, url: String, text: String?) {
+        val ref = columnName(col) + (row + 1)
+        removeHyperlinkInternal(index, ref)
+        val part = sheets[index].second
+        val target = url.trim().let { u -> if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(u)) u else if ('@' in u) "mailto:$u" else "https://$u" }
+        val rid = pkg.rels(part).add(HL_REL, target, external = true)
+        val hls = sheetChildOrNew(index, "hyperlinks")
+        val h = hls.ownerDocument.createElementNS(SML, "hyperlink")
+        h.setAttribute("ref", ref); h.setAttributeNS(Ns.R, "r:id", rid)
+        hls.appendChild(h)
+        writeInput(index, col, row, text?.takeIf { it.isNotEmpty() } ?: cellInput(index, col, row).ifEmpty { url })
+        formatRange(index, CellRange(col, row, col, row), CellFormat(underline = true, fontColor = "0563C1"))
+        afterEdit()
+    }
+
+    fun removeHyperlink(index: Int, col: Int, row: Int) {
+        removeHyperlinkInternal(index, columnName(col) + (row + 1))
+        formatRange(index, CellRange(col, row, col, row), CellFormat(underline = false, fontColor = ""))
+        changed()
+    }
+
+    private fun removeHyperlinkInternal(index: Int, ref: String) {
+        val hls = sheetChild(index, "hyperlinks") ?: return
+        for (h in hls.childElements().filter { it.getAttribute("ref") == ref }) {
+            h.getAttributeNS(Ns.R, "id").takeIf { it.isNotEmpty() }?.let { pkg.rels(sheets[index].second).remove(it) }
+            hls.removeChild(h)
+        }
+        if (hls.childElements().isEmpty()) hls.parentNode.removeChild(hls)
+    }
+
+    private fun links(index: Int): Map<Pair<Int, Int>, String> {
+        val hls = sheetChild(index, "hyperlinks") ?: return emptyMap()
+        val rels = pkg.rels(sheets[index].second)
+        return hls.childElements().mapNotNull { h ->
+            val r = CellRange.parse(h.getAttribute("ref")) ?: return@mapNotNull null
+            val url = h.getAttributeNS(Ns.R, "id").takeIf { it.isNotEmpty() }?.let { rels.byId(it)?.target }
+                ?: h.getAttribute("location").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            (r.c1 to r.r1) to url
+        }.toMap()
+    }
+
+    // ================================================================== proteger hoja
+
+    fun isProtected(index: Int): Boolean = sheetChild(index, "sheetProtection")?.getAttribute("sheet").let { it == "1" || it == "true" }
+
+    fun setProtected(index: Int, on: Boolean) {
+        val root = sheetRoot(index)
+        sheetChild(index, "sheetProtection")?.let { root.removeChild(it) }
+        if (on) {
+            val e = root.ownerDocument.createElementNS(SML, "sheetProtection")
+            e.setAttribute("sheet", "1"); e.setAttribute("objects", "1"); e.setAttribute("scenarios", "1")
+            placeInSheet(root, e)
+        }
+        changed()
     }
 
     // ------------------------------------------------------------------ guardar

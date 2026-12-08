@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.docufusion.app.ui.viewer
 
 import androidx.compose.material.icons.filled.Print
@@ -18,6 +20,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -184,6 +187,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import com.docufusion.core.office.CellFormat
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -298,7 +302,17 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     // Excel
     suspend fun cellInput(sheet: Int, col: Int, row: Int): String =
         withContext(Dispatchers.IO) { lock.withLock { book?.cellInput(sheet, col, row) ?: "" } }
-    fun setCell(sheet: Int, col: Int, row: Int, input: String) = edit { book?.setCell(sheet, col, row, input); sheets.remove(sheet) }
+    fun setCell(sheet: Int, col: Int, row: Int, input: String) {
+        if (blocked(sheet)) return
+        edit { book?.setCell(sheet, col, row, input); sheets.remove(sheet) }
+    }
+
+    /** ¿La hoja está protegida? Entonces no se cambia y se avisa. */
+    private fun blocked(sheet: Int): Boolean {
+        val p = runCatching { book?.isProtected(sheet) }.getOrNull() == true
+        if (p) message = "La hoja está protegida. Desprotégela en Revisar > Desproteger hoja."
+        return p
+    }
 
     // Excel: celda seleccionada y barra de fórmulas
     var selCol by mutableIntStateOf(0)
@@ -306,20 +320,116 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     var barText by mutableStateOf("")
 
     fun selectCell(sheet: Int, col: Int, row: Int) {
-        selCol = col; selRow = row
-        viewModelScope.launch { barText = cellInput(sheet, col, row) }
+        selCol = col; selRow = row; selRange = null
+        viewModelScope.launch { barText = cellInput(sheet, col, row); refreshLook(sheet) }
+    }
+
+    /** Rango seleccionado (null = solo la celda activa) y modo "seleccionar rango" (cada toque amplía). */
+    var selRange by mutableStateOf<CellRange?>(null)
+    var rangeMode by mutableStateOf(false)
+    val selection: CellRange get() = selRange ?: CellRange(selCol, selRow, selCol, selRow)
+    /** Formato de la celda activa (para marcar Negrita, Cursiva… en la cinta). */
+    var look by mutableStateOf(com.docufusion.core.office.Cell(""))
+    /** Herramienta pedida desde la cinta (la abre la lista de herramientas). */
+    var pendingTool by mutableStateOf<ExcelTool?>(null)
+
+    fun extendTo(col: Int, row: Int) {
+        selRange = CellRange(minOf(selCol, col), minOf(selRow, row), maxOf(selCol, col), maxOf(selRow, row))
+    }
+    fun selectRows(r1: Int, r2: Int, lastCol: Int) { selRow = r1; selCol = 0; selRange = CellRange(0, r1, lastCol, r2) }
+    fun selectCols(c1: Int, c2: Int, lastRow: Int) { selCol = c1; selRow = 0; selRange = CellRange(c1, 0, c2, lastRow) }
+
+    private suspend fun refreshLook(sheet: Int) {
+        look = withContext(Dispatchers.IO) { lock.withLock { runCatching { book?.cellLook(sheet, selCol, selRow) }.getOrNull() } } ?: com.docufusion.core.office.Cell("")
     }
 
     fun commitBar(sheet: Int) = setCell(sheet, selCol, selRow, barText)
 
-    private fun bookEdit(sheet: Int, block: (XlsxBook) -> Unit) {
+    private fun bookEdit(sheet: Int, allowProtected: Boolean = false, block: (XlsxBook) -> Unit) {
+        if (!allowProtected && blocked(sheet)) return
         edit { book?.let(block); sheets.evictAll() }
-        viewModelScope.launch { kotlinx.coroutines.delay(150); barText = cellInput(sheet, selCol, selRow) }
+        viewModelScope.launch { kotlinx.coroutines.delay(150); barText = cellInput(sheet, selCol, selRow); refreshLook(sheet) }
     }
 
-    fun toggleBold(sheet: Int) = bookEdit(sheet) { it.applyFormat(sheet, selCol, selRow, bold = !it.isBold(sheet, selCol, selRow)) }
-    fun fill(sheet: Int, hex: String) = bookEdit(sheet) { it.applyFormat(sheet, selCol, selRow, fillHex = hex) }
-    fun numberFormat(sheet: Int, kind: NumberFormatKind) = bookEdit(sheet) { it.applyFormat(sheet, selCol, selRow, numberFormat = kind) }
+    // ---- Inicio: formato del rango seleccionado
+    fun format(sheet: Int, f: com.docufusion.core.office.CellFormat) { val r = selection; bookEdit(sheet) { it.formatRange(sheet, r, f) } }
+    fun toggleBold(sheet: Int) = format(sheet, com.docufusion.core.office.CellFormat(bold = !look.bold))
+    fun toggleItalic(sheet: Int) = format(sheet, com.docufusion.core.office.CellFormat(italic = !look.italic))
+    fun toggleUnderline(sheet: Int) = format(sheet, com.docufusion.core.office.CellFormat(underline = !look.underline))
+    fun toggleStrike(sheet: Int) = format(sheet, com.docufusion.core.office.CellFormat(strike = !look.strike))
+    fun toggleWrap(sheet: Int) = format(sheet, com.docufusion.core.office.CellFormat(wrap = !look.wrap))
+    fun fill(sheet: Int, hex: String) = format(sheet, com.docufusion.core.office.CellFormat(fill = hex))
+    fun numberFormat(sheet: Int, kind: NumberFormatKind) = format(sheet, com.docufusion.core.office.CellFormat(numberFormat = kind))
+    fun clear(sheet: Int, kind: com.docufusion.core.office.ClearKind) { val r = selection; bookEdit(sheet) { it.clearRange(sheet, r, kind) } }
+
+    // ---- copiar, cortar y pegar celdas
+    fun copyCells(sheet: Int, cut: Boolean) {
+        if (cut && blocked(sheet)) return
+        val r = selection
+        viewModelScope.launch {
+            val c = withContext(Dispatchers.IO) { lock.withLock { runCatching { book?.copy(sheet, r, cut) }.getOrNull() } } ?: return@launch
+            CalcClipboard.clip = c
+            val n = (r.r2 - r.r1 + 1) * (r.c2 - r.c1 + 1)
+            message = (if (cut) "Cortado" else "Copiado") + ": ${r.ref} ($n ${if (n == 1) "celda" else "celdas"}). Elige dónde y toca Pegar"
+        }
+    }
+    fun pasteCells(sheet: Int) {
+        val c = CalcClipboard.clip ?: run { message = "Primero copia o corta unas celdas"; return }
+        bookEdit(sheet) { it.paste(sheet, selCol, selRow, c) }
+        if (c.cut) CalcClipboard.clip = null
+        selRange = CellRange(selCol, selRow, selCol + c.range.c2 - c.range.c1, selRow + c.range.r2 - c.range.r1)
+    }
+
+    // ---- Datos
+    fun fillCells(sheet: Int, down: Boolean, series: Boolean) {
+        val r = selRange ?: run { message = "Selecciona primero el rango a rellenar (la primera celda y hasta dónde)"; return }
+        bookEdit(sheet) { it.fill(sheet, r, down, series) }
+    }
+    fun removeDuplicates(sheet: Int, header: Boolean) {
+        if (blocked(sheet)) return
+        viewModelScope.launch {
+            val r = selRange ?: region(sheet)
+            try {
+                val n = withContext(Dispatchers.IO) { lock.withLock { book?.removeDuplicates(sheet, r, header) ?: 0 } }
+                sheets.evictAll(); changed()
+                message = if (n == 0) "No había filas repetidas en ${r.ref}" else "Se quitaron $n ${if (n == 1) "fila repetida" else "filas repetidas"}"
+            } catch (e: Exception) { error = e.message }
+        }
+    }
+    fun textToColumns(sheet: Int, delimiter: String) {
+        if (blocked(sheet)) return
+        val r = selRange ?: CellRange(selCol, selRow, selCol, selRow)
+        viewModelScope.launch {
+            try {
+                val n = withContext(Dispatchers.IO) { lock.withLock { book?.textToColumns(sheet, r.c1, r.r1, r.r2, delimiter) ?: 0 } }
+                sheets.evictAll(); changed()
+                message = if (n < 2) "No se encontró el separador en la selección" else "Texto separado en $n columnas"
+            } catch (e: Exception) { error = e.message }
+        }
+    }
+
+    // ---- hojas
+    fun addSheet() = bookEdit(sheetIndex, allowProtected = true) { b -> val i = b.addSheet(); viewModelScope.launch { sheetIndex = i; selectCell(i, 0, 0) } }
+    fun duplicateSheet(i: Int) = bookEdit(i, allowProtected = true) { b -> val n = b.duplicateSheet(i); viewModelScope.launch { sheetIndex = n; selectCell(n, 0, 0) } }
+    fun renameSheet(i: Int, name: String) = bookEdit(i, allowProtected = true) { it.renameSheet(i, name) }
+    fun deleteSheet(i: Int) = bookEdit(i, allowProtected = true) { b -> b.deleteSheet(i); viewModelScope.launch { sheetIndex = 0; selectCell(0, 0, 0) } }
+
+    // ---- filas y columnas
+    fun hideRows(sheet: Int, hidden: Boolean) { val r = selection; bookEdit(sheet) { it.setRowsHidden(sheet, r.r1, r.r2, hidden) } }
+    fun hideCols(sheet: Int, hidden: Boolean) { val r = selection; bookEdit(sheet) { it.setColsHidden(sheet, r.c1, r.c2, hidden) } }
+    fun showAll(sheet: Int, lastRow: Int, lastCol: Int) = bookEdit(sheet) {
+        it.setRowsHidden(sheet, 0, lastRow, false); it.setColsHidden(sheet, 0, lastCol, false)
+    }
+    fun rowHeight(sheet: Int, pt: Float?) { val r = selection; bookEdit(sheet) { it.setRowHeight(sheet, r.r1, r.r2, pt) } }
+    fun autoFit(sheet: Int) { val r = selection; bookEdit(sheet) { it.autoFitColumns(sheet, r.c1, r.c2) } }
+
+    // ---- hipervínculos y protección
+    fun setHyperlink(sheet: Int, url: String, text: String?) = bookEdit(sheet) { it.setHyperlink(sheet, selCol, selRow, url, text) }
+    fun removeHyperlink(sheet: Int) = bookEdit(sheet) { it.removeHyperlink(sheet, selCol, selRow) }
+    fun setProtected(sheet: Int, on: Boolean) {
+        bookEdit(sheet, allowProtected = true) { it.setProtected(sheet, on) }
+        message = if (on) "Hoja protegida: no se puede cambiar hasta que la desprotejas" else "Hoja desprotegida"
+    }
     fun sort(sheet: Int, ascending: Boolean) = bookEdit(sheet) { it.sortByColumn(sheet, selCol, ascending) }
     fun insertRow(sheet: Int, below: Boolean) = bookEdit(sheet) { it.insertRow(sheet, if (below) selRow + 1 else selRow) }
     fun deleteRow(sheet: Int) = bookEdit(sheet) { it.deleteRow(sheet, selRow) }
@@ -346,7 +456,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun listFor(sheet: Int, col: Int, row: Int): List<String>? =
         withContext(Dispatchers.IO) { lock.withLock { runCatching { book?.listValidation(sheet, col, row) }.getOrNull() } }
     fun freeze(sheet: Int, rows: Int, cols: Int) = bookEdit(sheet) { it.setFreeze(sheet, rows, cols) }
-    fun merge(sheet: Int, range: CellRange) = bookEdit(sheet) { it.mergeAndCenter(sheet, range) }
+    fun merge(sheet: Int, range: CellRange) = bookEdit(sheet) { it.mergeAndCenter(sheet, selRange ?: range) }
     fun unmerge(sheet: Int) = bookEdit(sheet) { it.unmerge(sheet, CellRange(selCol, selRow, selCol, selRow)) }
     fun insertColumn(sheet: Int, right: Boolean) = bookEdit(sheet) { it.insertColumn(sheet, if (right) selCol + 1 else selCol) }
     fun deleteColumn(sheet: Int) = bookEdit(sheet) { it.deleteColumn(sheet, selCol) }
@@ -719,6 +829,9 @@ private fun PresentMode(vm: ViewerViewModel, deck: PptxDeck, start: Int, onExit:
 
 private fun hex(h: String?): Color? = h?.takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
 
+/** Celdas copiadas (se pueden pegar en otra hoja del mismo libro o en otro libro). */
+object CalcClipboard { var clip by mutableStateOf<XlsxBook.Clip?>(null) }
+
 /** Dibuja una diapositiva escalando posiciones y tamaños de letra al ancho disponible. */
 @Composable
 private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null,
@@ -826,11 +939,38 @@ private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, p
 
 @Composable
 private fun SheetView(vm: ViewerViewModel, book: XlsxBook) {
+    var sheetMenu by remember { mutableStateOf<Int?>(null) }
+    var renaming by remember { mutableStateOf<Int?>(null) }
+    var deleting by remember { mutableStateOf<Int?>(null) }
     Column(Modifier.fillMaxSize()) {
-        if (book.sheets.size > 1) ScrollableTabRow(selectedTabIndex = vm.sheetIndex, edgePadding = 8.dp) {
-            book.sheets.forEachIndexed { i, (name, _) ->
-                Tab(selected = vm.sheetIndex == i, onClick = { vm.sheetIndex = i; vm.selectCell(i, 0, 0) }, text = { Text(name) })
+        // Pestañas de hojas: tocar para ver, mantener pulsada para cambiar nombre, duplicar o eliminar; "+" añade una hoja
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val names = if (vm.version >= 0) book.sheets.map { it.first } else emptyList()
+            ScrollableTabRow(selectedTabIndex = vm.sheetIndex.coerceIn(0, maxOf(0, names.size - 1)), edgePadding = 8.dp, modifier = Modifier.weight(1f)) {
+                names.forEachIndexed { i, name ->
+                    Box {
+                        Tab(selected = vm.sheetIndex == i, onClick = {}, text = {
+                            Text(name, Modifier.combinedClickable(onClick = { vm.sheetIndex = i; vm.selectCell(i, 0, 0) }, onLongClick = { sheetMenu = i }))
+                        })
+                        DropdownMenu(sheetMenu == i, { sheetMenu = null }) {
+                            DropdownMenuItem(text = { Text("Cambiar nombre") }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { sheetMenu = null; renaming = i })
+                            DropdownMenuItem(text = { Text("Duplicar hoja") }, leadingIcon = { Icon(Icons.Filled.ContentCopy, null) }, onClick = { sheetMenu = null; vm.duplicateSheet(i) })
+                            DropdownMenuItem(text = { Text("Eliminar hoja") }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, enabled = names.size > 1,
+                                onClick = { sheetMenu = null; deleting = i })
+                        }
+                    }
+                }
             }
+            IconButton(onClick = { vm.addSheet() }) { Icon(Icons.Filled.Add, "Hoja nueva", tint = DocType.XLSX.tone()) }
+        }
+        renaming?.let { i ->
+            ValueDialog("Cambiar nombre de la hoja", "Nombre", book.sheets.getOrNull(i)?.first ?: "", onDismiss = { renaming = null }) { n -> renaming = null; vm.renameSheet(i, n) }
+        }
+        deleting?.let { i ->
+            AlertDialog(onDismissRequest = { deleting = null }, title = { Text("¿Eliminar la hoja \"${book.sheets.getOrNull(i)?.first}\"?") },
+                text = { Text("Se borrará con todos sus datos. Puedes salir sin guardar si te arrepientes.") },
+                confirmButton = { Button(onClick = { deleting = null; vm.deleteSheet(i) }) { Text("Eliminar") } },
+                dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancelar") } })
         }
         val idx = vm.sheetIndex
         FormulaBar(vm, idx)
@@ -849,7 +989,8 @@ private fun FormulaBar(vm: ViewerViewModel, sheetIdx: Int) {
     var catalog by remember { mutableStateOf(false) }
     LaunchedEffect(sheetIdx, vm.book) { if (vm.book != null) vm.selectCell(sheetIdx, vm.selCol, vm.selRow) }
     Row(Modifier.fillMaxWidth().background(ac.card).padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("${XlsxBook.columnName(vm.selCol)}${vm.selRow + 1}", Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge,
+        Text(vm.selRange?.ref ?: "${XlsxBook.columnName(vm.selCol)}${vm.selRow + 1}", Modifier.width(if (vm.selRange != null) 76.dp else 52.dp),
+            style = MaterialTheme.typography.labelLarge, maxLines = 1,
             color = DocType.XLSX.tone(), fontWeight = FontWeight.SemiBold)
         Text("fx", Modifier.clip(RoundedCornerShape(8.dp)).clickable { catalog = true }.padding(horizontal = 8.dp, vertical = 4.dp),
             style = MaterialTheme.typography.titleSmall, color = DocType.XLSX.tone(), fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
@@ -892,31 +1033,62 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
     // Celdas combinadas: la primera ocupa todo el ancho; el resto se dibuja vacío
     val mergeStart = remember(sheet) { sheet.merges.associateBy { it.c1 to it.r1 } }
     val mergedInner = remember(sheet) { sheet.merges.flatMap { m -> (m.r1..m.r2).flatMap { r -> (m.c1..m.c2).map { c -> c to r } }.filter { it != (m.c1 to m.r1) } }.toSet() }
+    /** Alto de cada fila: el suyo propio (en puntos) o el normal. */
+    fun rowH(r: Int): androidx.compose.ui.unit.Dp = (sheet.rowHeights[r]?.let { (it * 2f).coerceIn(10f, 300f) } ?: 30f).dp * z
+    val shownCols = remember(sheet, colCount) { (0 until colCount).filter { it !in sheet.hiddenCols } }
 
     @Composable
     fun CellBox(c: Int, rowIndex: Int, w: androidx.compose.ui.unit.Dp) {
         if ((c to rowIndex) in mergedInner) {
             // Parte de una combinación: si es la fila de inicio ya la dibujó la primera celda
             val m = sheet.merges.first { (c to rowIndex) in it }
-            if (rowIndex != m.r1) Box(Modifier.width(w).height(30.dp * z).background(cellBg))
+            if (rowIndex != m.r1) Box(Modifier.width(w).height(rowH(rowIndex)).background(cellBg))
             return
         }
         val cell = byIndex[rowIndex]?.cells?.get(c)
         val merge = mergeStart[c to rowIndex]
         val width = if (merge != null) (merge.c1..merge.c2).fold(0.dp) { acc, k -> acc + (widths.getOrNull(k) ?: (82 * z).dp) } else w
         val selected = c == vm.selCol && rowIndex == vm.selRow
+        val inRange = vm.selRange?.let { c in it.c1..it.c2 && rowIndex in it.r1..it.r2 } == true
         val isFilterHeader = sheet.filter?.let { rowIndex == it.r1 && c in it.c1..it.c2 } == true
-        Box(Modifier.width(width).height(30.dp * z)
+        val tone = DocType.XLSX.tone()
+        val ink = if (ac.isDark) Color(0xFFE0E0E0) else Color(0xFF000000)
+        Box(Modifier.width(width).height(rowH(rowIndex))
             .background(hex(cell?.fillHex)?.let { if (ac.isDark) it.copy(alpha = 0.5f).compositeOver(ac.docPaper) else it } ?: cellBg)
-            .border(if (selected) 2.dp else 0.5.dp, if (selected) DocType.XLSX.tone() else line)
-            .clickable { vm.selectCell(sheetIdx, c, rowIndex) },
-            contentAlignment = when { cell?.centered == true || merge != null -> Alignment.Center; cell?.numeric == true -> Alignment.CenterEnd; else -> Alignment.CenterStart }) {
+            .border(if (selected) 2.dp else 0.5.dp, if (selected) tone else line)
+            .then(if (inRange && !selected) Modifier.background(tone.copy(alpha = 0.13f)) else Modifier)
+            .then(cell?.borders?.takeIf { it != 0 }?.let { b -> Modifier.drawBehind {
+                val w = 1.dp.toPx()
+                if (b and 1 != 0) drawLine(ink, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(0f, size.height), w)
+                if (b and 2 != 0) drawLine(ink, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f), w)
+                if (b and 4 != 0) drawLine(ink, androidx.compose.ui.geometry.Offset(size.width, 0f), androidx.compose.ui.geometry.Offset(size.width, size.height), w)
+                if (b and 8 != 0) drawLine(ink, androidx.compose.ui.geometry.Offset(0f, size.height), androidx.compose.ui.geometry.Offset(size.width, size.height), w)
+            } } ?: Modifier)
+            .combinedClickable(
+                onClick = { if (vm.rangeMode) vm.extendTo(c, rowIndex) else vm.selectCell(sheetIdx, c, rowIndex) },
+                onLongClick = { vm.extendTo(c, rowIndex) },
+            ),
+            contentAlignment = when {
+                cell?.align == "center" || cell?.centered == true || merge != null -> Alignment.Center
+                cell?.align == "right" -> Alignment.CenterEnd
+                cell?.align == "left" -> Alignment.CenterStart
+                cell?.numeric == true -> Alignment.CenterEnd
+                else -> Alignment.CenterStart
+            }) {
             cell?.bar?.let { f ->
                 Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(f).height(22.dp * z).padding(start = 2.dp)
                     .background(hex(cell.barHex)?.copy(alpha = 0.55f) ?: Color(0x88638EC6), RoundedCornerShape(2.dp)))
             }
             if (cell != null) Text(cell.text, Modifier.padding(horizontal = 4.dp).padding(end = if (isFilterHeader) 18.dp else 0.dp),
-                fontSize = (13 * z).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = (13 * z * ((cell.sizePt ?: 11f) / 11f).coerceIn(0.6f, 2.5f)).sp,
+                maxLines = if (cell.wrap) 6 else 1, overflow = TextOverflow.Ellipsis,
+                lineHeight = (15 * z * ((cell.sizePt ?: 11f) / 11f).coerceIn(0.6f, 2.5f)).sp,
+                textAlign = when (cell.align) { "center" -> androidx.compose.ui.text.style.TextAlign.Center; "right" -> androidx.compose.ui.text.style.TextAlign.End; else -> null },
+                fontStyle = if (cell.italic) FontStyle.Italic else FontStyle.Normal,
+                textDecoration = when {
+                    cell.underline && cell.strike -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                    cell.underline -> TextDecoration.Underline; cell.strike -> TextDecoration.LineThrough; else -> null
+                },
                 fontWeight = if (cell.bold) FontWeight.Bold else FontWeight.Normal,
                 color = when { cell.isError -> Color(0xFFD32F2F); cell.fontHex != null -> hex(cell.fontHex) ?: ac.docInk; else -> ac.docInk })
             if (isFilterHeader) {
@@ -932,12 +1104,13 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
     @Composable
     fun GridRow(rowIndex: Int) {
         Row {
-            Box(Modifier.width(44.dp).height(30.dp * z).background(if (rowIndex == vm.selRow) headerSel else header).border(0.5.dp, line),
+            Box(Modifier.width(44.dp).height(rowH(rowIndex)).background(if (rowIndex == vm.selRow) headerSel else header).border(0.5.dp, line)
+                .clickable { vm.selectRows(rowIndex, rowIndex, colCount - 1) },
                 contentAlignment = Alignment.Center) {
                 Text("${rowIndex + 1}", fontSize = (12 * z).sp, color = if (rowIndex == vm.selRow) DocType.XLSX.tone() else ac.muted)
             }
-            for (c in 0 until frozenCols) CellBox(c, rowIndex, widths[c])
-            Row(Modifier.horizontalScroll(hScroll)) { for (c in frozenCols until colCount) CellBox(c, rowIndex, widths[c]) }
+            for (c in shownCols) if (c < frozenCols) CellBox(c, rowIndex, widths[c])
+            Row(Modifier.horizontalScroll(hScroll)) { for (c in shownCols) if (c >= frozenCols) CellBox(c, rowIndex, widths[c]) }
         }
     }
 
@@ -945,11 +1118,12 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
         Row {
             Box(Modifier.width(44.dp).height(26.dp * z).background(header).border(0.5.dp, line))
             @Composable fun Head(c: Int) = Box(Modifier.width(widths[c]).height(26.dp * z).background(if (c == vm.selCol) headerSel else header)
-                .border(if (c == frozenCols - 1) 1.5.dp else 0.5.dp, line), contentAlignment = Alignment.Center) {
+                .border(if (c == frozenCols - 1) 1.5.dp else 0.5.dp, line)
+                .clickable { vm.selectCols(c, c, maxOf(lastRow, 0)) }, contentAlignment = Alignment.Center) {
                 Text(XlsxBook.columnName(c), fontSize = (12 * z).sp, color = if (c == vm.selCol) DocType.XLSX.tone() else ac.muted)
             }
-            for (c in 0 until frozenCols) Head(c)
-            Row(Modifier.horizontalScroll(hScroll)) { for (c in frozenCols until colCount) Head(c) }
+            for (c in shownCols) if (c < frozenCols) Head(c)
+            Row(Modifier.horizontalScroll(hScroll)) { for (c in shownCols) if (c >= frozenCols) Head(c) }
         }
         // Filas inmovilizadas: siempre visibles arriba
         for (r in 0 until frozenRows) if (r !in sheet.hiddenRows) GridRow(r)
@@ -961,10 +1135,16 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
                 Text("Se muestran las primeras ${sheet.rows.size} filas.", Modifier.padding(12.dp), color = AppTheme.colors.muted)
             }
         }
-        if (sheet.hiddenRows.isNotEmpty() || sheet.charts.isNotEmpty()) {
+        val link = sheet.links[vm.selCol to vm.selRow]
+        if (sheet.hiddenRows.isNotEmpty() || sheet.charts.isNotEmpty() || link != null) {
             HorizontalDivider(color = line)
             Row(Modifier.fillMaxWidth().background(ac.card).horizontalScroll(rememberScrollState()).padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (link != null) {
+                    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                    AssistChip(onClick = { runCatching { uriHandler.openUri(link) } }, label = { Text("Abrir vínculo: " + link.take(40)) },
+                        leadingIcon = { Icon(Icons.Filled.Link, null) })
+                }
                 if (sheet.hiddenRows.isNotEmpty()) AssistChip(onClick = { vm.clearFilter(sheetIdx) },
                     label = { Text("${sheet.hiddenRows.size} filas ocultas por el filtro. Quitar") },
                     leadingIcon = { Icon(Icons.Filled.FilterAltOff, null) })
@@ -983,9 +1163,10 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
 // ---------------------------------------------------------------------- cintas de opciones
 
 @Composable
-private fun RibbonButton(icon: ImageVector, label: String, tone: Color, onClick: () -> Unit) {
+private fun RibbonButton(icon: ImageVector, label: String, tone: Color, active: Boolean = false, onClick: () -> Unit) {
     Column(
-        Modifier.width(80.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 6.dp),
+        Modifier.width(80.dp).clip(RoundedCornerShape(12.dp)).background(if (active) tone.copy(alpha = 0.16f) else Color.Transparent)
+            .clickable(onClick = onClick).padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(icon, null, tint = tone)
@@ -1013,58 +1194,132 @@ private fun RibbonTabs(tabs: List<String>, selected: Int, tone: Color, onTools: 
 private val FILL_COLORS = listOf("" to "Sin relleno", "FFF2CC" to "Amarillo", "E2EFDA" to "Verde", "DDEBF7" to "Azul",
     "FCE4D6" to "Naranja", "F8CBAD" to "Rojo claro", "D9D9D9" to "Gris")
 
-/** Cinta de Excel: Inicio, Fórmulas e Insertar. */
+/** Cinta de Excel: Inicio, Insertar, Fórmulas, Datos, Revisar y Vista (como en Excel). */
 @Composable
 private fun XlsxRibbon(vm: ViewerViewModel) {
     val tone = DocType.XLSX.tone()
     val sheet = vm.sheetIndex
+    val I = Icons.Filled
     var tab by remember { mutableIntStateOf(0) }
-    var fillMenu by remember { mutableStateOf(false) }
-    var formatMenu by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf<String?>(null) }
+    var dialog by remember { mutableStateOf<String?>(null) }
     var catalog by remember { mutableStateOf(false) }
     var tools by remember { mutableStateOf(false) }
+    val data by produceState<SheetData?>(null, sheet, vm.version) { value = vm.sheet(sheet) }
+    val look = vm.look
+    val scope = rememberCoroutineScope()
+    @Composable fun B(icon: ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) = RibbonButton(icon, label, tone, active, onClick)
+    @Composable fun MenuB(icon: ImageVector, label: String, key: String, items: List<Pair<String, () -> Unit>>) = Box {
+        RibbonButton(icon, label, tone) { menu = key }
+        DropdownMenu(menu == key, { menu = null }) {
+            for ((t, act) in items) DropdownMenuItem(text = { Text(t) }, onClick = { menu = null; act() })
+        }
+    }
     Surface(color = AppTheme.colors.card, shadowElevation = 8.dp, modifier = Modifier.imePadding()) {
         // Pestañas arriba y botones debajo, por encima de los botones del teléfono
         Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = AppTheme.colors.line)
-            RibbonTabs(listOf("Inicio", "Fórmulas", "Insertar"), tab, tone, onTools = { tools = true }) { tab = it }
+            RibbonTabs(listOf("Inicio", "Insertar", "Fórmulas", "Datos", "Revisar", "Vista"), tab, tone, onTools = { tools = true }) { tab = it }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
                 when (tab) {
                     0 -> {
-                        RibbonButton(Icons.Filled.FormatBold, "Negrita", tone) { vm.toggleBold(sheet) }
-                        Box {
-                            RibbonButton(Icons.Filled.FormatColorFill, "Relleno", tone) { fillMenu = true }
-                            DropdownMenu(fillMenu, { fillMenu = false }) {
-                                for ((hexColor, name) in FILL_COLORS) DropdownMenuItem(
-                                    text = { Text(name) },
-                                    leadingIcon = { Box(Modifier.size(18.dp).background(hex(hexColor) ?: Color.Transparent, CircleShape).border(1.dp, AppTheme.colors.line, CircleShape)) },
-                                    onClick = { fillMenu = false; vm.fill(sheet, hexColor) })
-                            }
-                        }
-                        Box {
-                            RibbonButton(Icons.Filled.Numbers, "Formato de número", tone) { formatMenu = true }
-                            DropdownMenu(formatMenu, { formatMenu = false }) {
-                                for (k in NumberFormatKind.entries) DropdownMenuItem(text = { Text(k.label) }, onClick = { formatMenu = false; vm.numberFormat(sheet, k) })
-                            }
-                        }
-                        RibbonButton(Icons.Filled.ArrowUpward, "Ordenar A → Z", tone) { vm.sort(sheet, true) }
-                        RibbonButton(Icons.Filled.ArrowDownward, "Ordenar Z → A", tone) { vm.sort(sheet, false) }
+                        B(I.ContentPaste, "Pegar") { vm.pasteCells(sheet) }
+                        B(I.ContentCut, "Cortar") { vm.copyCells(sheet, cut = true) }
+                        B(I.ContentCopy, "Copiar") { vm.copyCells(sheet, cut = false) }
+                        B(I.FormatBold, "Negrita", look.bold) { vm.toggleBold(sheet) }
+                        B(I.FormatItalic, "Cursiva", look.italic) { vm.toggleItalic(sheet) }
+                        B(I.FormatUnderlined, "Subrayado", look.underline) { vm.toggleUnderline(sheet) }
+                        B(I.StrikethroughS, "Tachado", look.strike) { vm.toggleStrike(sheet) }
+                        MenuB(I.FormatSize, "Tamaño ${(look.sizePt ?: 11f).let { if (it % 1f == 0f) it.toInt().toString() else it.toString() }}", "size",
+                            FONT_SIZES.map { sz -> (if (sz % 1f == 0f) sz.toInt().toString() else sz.toString()) to { vm.format(sheet, CellFormat(fontSize = sz)) } })
+                        B(I.FormatColorText, "Color de letra") { dialog = "fontColor" }
+                        B(I.FormatColorFill, "Relleno") { dialog = "fill" }
+                        MenuB(I.BorderAll, "Bordes", "borders", com.docufusion.core.office.BorderKind.entries.map { k -> k.label to { vm.format(sheet, CellFormat(borders = k)) } })
+                        B(I.FormatAlignLeft, "Izquierda", look.align == "left") { vm.format(sheet, CellFormat(align = if (look.align == "left") "" else "left")) }
+                        B(I.FormatAlignCenter, "Centrar", look.align == "center") { vm.format(sheet, CellFormat(align = if (look.align == "center") "" else "center")) }
+                        B(I.FormatAlignRight, "Derecha", look.align == "right") { vm.format(sheet, CellFormat(align = if (look.align == "right") "" else "right")) }
+                        B(I.WrapText, "Ajustar texto", look.wrap) { vm.toggleWrap(sheet) }
+                        B(I.CallMerge, "Combinar y centrar") { scope.launch { val r = vm.region(sheet); vm.merge(sheet, CellRange(r.c1, vm.selRow, r.c2, vm.selRow)) } }
+                        MenuB(I.Numbers, "Formato de número", "numfmt", NumberFormatKind.entries.map { k -> k.label to { vm.numberFormat(sheet, k) } })
+                        B(I.Add, "Más decimales") { vm.format(sheet, CellFormat(decimals = 1)) }
+                        B(I.Remove, "Menos decimales") { vm.format(sheet, CellFormat(decimals = -1)) }
+                        MenuB(I.ClearAll, "Borrar", "clear", com.docufusion.core.office.ClearKind.entries.map { k -> k.label to { vm.clear(sheet, k) } })
                     }
                     1 -> {
-                        RibbonButton(Icons.Filled.Functions, "Autosuma", tone) { vm.quickFunction(sheet, "SUMA") }
-                        RibbonButton(Icons.Filled.Calculate, "Insertar función", tone) { catalog = true }
-                        RibbonButton(Icons.Filled.Functions, "Promedio", tone) { vm.quickFunction(sheet, "PROMEDIO") }
-                        RibbonButton(Icons.Filled.Functions, "Contar", tone) { vm.quickFunction(sheet, "CONTAR") }
-                        RibbonButton(Icons.Filled.Functions, "Máximo", tone) { vm.quickFunction(sheet, "MAX") }
-                        RibbonButton(Icons.Filled.Functions, "Mínimo", tone) { vm.quickFunction(sheet, "MIN") }
+                        B(I.BarChart, "Gráfico") { vm.pendingTool = ExcelTool.CHART }
+                        B(I.Link, "Vínculo") { dialog = "link" }
+                        B(I.PlaylistAdd, "Fila arriba") { vm.insertRow(sheet, below = false) }
+                        B(I.PlaylistAdd, "Fila abajo") { vm.insertRow(sheet, below = true) }
+                        B(I.ViewColumn, "Columna izquierda") { vm.insertColumn(sheet, right = false) }
+                        B(I.ViewColumn, "Columna derecha") { vm.insertColumn(sheet, right = true) }
+                        B(I.PlaylistRemove, "Eliminar fila") { vm.deleteRow(sheet) }
+                        B(I.Delete, "Eliminar columna") { vm.deleteColumn(sheet) }
+                        B(I.PostAdd, "Hoja nueva") { vm.addSheet() }
+                    }
+                    2 -> {
+                        B(I.Functions, "Autosuma") { vm.quickFunction(sheet, "SUMA") }
+                        B(I.Calculate, "Insertar función") { catalog = true }
+                        B(I.Functions, "Promedio") { vm.quickFunction(sheet, "PROMEDIO") }
+                        B(I.Functions, "Contar") { vm.quickFunction(sheet, "CONTAR") }
+                        B(I.Functions, "Máximo") { vm.quickFunction(sheet, "MAX") }
+                        B(I.Functions, "Mínimo") { vm.quickFunction(sheet, "MIN") }
+                        B(I.Search, "BUSCARX") { vm.insertFunction("BUSCARX") }
+                        B(I.Rule, "SI") { vm.insertFunction("SI") }
+                    }
+                    3 -> {
+                        B(I.ArrowUpward, "Ordenar A → Z") { vm.sort(sheet, true) }
+                        B(I.ArrowDownward, "Ordenar Z → A") { vm.sort(sheet, false) }
+                        B(I.FilterAlt, "Filtro") { vm.pendingTool = ExcelTool.FILTER }
+                        B(I.FilterAltOff, "Quitar filtro") { vm.clearFilter(sheet) }
+                        B(I.DeleteSweep, "Quitar duplicados") { dialog = "dups" }
+                        B(I.CallSplit, "Texto en columnas") { dialog = "split" }
+                        B(I.SouthEast, "Rellenar abajo") { vm.fillCells(sheet, down = true, series = false) }
+                        B(I.East, "Rellenar derecha") { vm.fillCells(sheet, down = false, series = false) }
+                        MenuB(I.FormatListNumbered, "Serie", "series", listOf(
+                            "Serie hacia abajo (1, 2, 3…, fechas, meses)" to { vm.fillCells(sheet, down = true, series = true) },
+                            "Serie a la derecha" to { vm.fillCells(sheet, down = false, series = true) }))
+                        B(I.ArrowDropDownCircle, "Lista desplegable") { vm.pendingTool = ExcelTool.LIST }
+                        B(I.FormatPaint, "Formato condicional") { vm.pendingTool = ExcelTool.CONDITIONAL }
+                    }
+                    4 -> {
+                        val prot = data?.protected == true
+                        B(if (prot) I.LockOpen else I.Lock, if (prot) "Desproteger hoja" else "Proteger hoja", prot) { vm.setProtected(sheet, !prot) }
+                        B(I.FindReplace, "Buscar y reemplazar") { vm.pendingTool = ExcelTool.FIND }
+                        B(I.Link, "Vínculo") { dialog = "link" }
                     }
                     else -> {
-                        RibbonButton(Icons.Filled.PlaylistAdd, "Fila arriba", tone) { vm.insertRow(sheet, below = false) }
-                        RibbonButton(Icons.Filled.PlaylistAdd, "Fila abajo", tone) { vm.insertRow(sheet, below = true) }
-                        RibbonButton(Icons.Filled.PlaylistRemove, "Eliminar fila", tone) { vm.deleteRow(sheet) }
+                        B(I.SelectAll, "Seleccionar rango", vm.rangeMode) { vm.rangeMode = !vm.rangeMode
+                            vm.message = if (vm.rangeMode) "Toca otra celda para ampliar la selección (o mantén pulsada una celda)" else null }
+                        B(I.ViewDay, "Inmovilizar fila superior") { vm.freeze(sheet, 1, 0) }
+                        B(I.ViewWeek, "Inmovilizar primera columna") { vm.freeze(sheet, 0, 1) }
+                        B(I.GridOn, "Inmovilizar paneles") { vm.freeze(sheet, vm.selRow, vm.selCol) }
+                        B(I.GridOff, "Movilizar paneles") { vm.freeze(sheet, 0, 0) }
+                        B(I.VisibilityOff, "Ocultar filas") { vm.hideRows(sheet, true) }
+                        B(I.VisibilityOff, "Ocultar columnas") { vm.hideCols(sheet, true) }
+                        B(I.Visibility, "Mostrar todo") { vm.showAll(sheet, (data?.rows?.lastOrNull()?.index ?: 0) + 50, (data?.columnCount ?: 1) + 30) }
+                        B(I.Height, "Alto de fila") { dialog = "height" }
+                        B(I.WidthNormal, "Ancho de columna") { vm.pendingTool = ExcelTool.WIDTH }
+                        B(I.FitScreen, "Autoajustar columnas") { vm.autoFit(sheet) }
                     }
                 }
             }
+        }
+    }
+    when (dialog) {
+        "fontColor" -> ColorPickerDialog("Color de letra", "Automático", onDismiss = { dialog = null }) { c -> dialog = null; vm.format(sheet, CellFormat(fontColor = c)) }
+        "fill" -> ColorPickerDialog("Color de relleno", "Sin relleno", onDismiss = { dialog = null }) { c -> dialog = null; vm.fill(sheet, c) }
+        "link" -> HyperlinkDialog(data?.links?.get(vm.selCol to vm.selRow), onDismiss = { dialog = null },
+            onRemove = if (data?.links?.containsKey(vm.selCol to vm.selRow) == true) ({ dialog = null; vm.removeHyperlink(sheet) }) else null) { u, t ->
+            dialog = null; vm.setHyperlink(sheet, u, t)
+        }
+        "split" -> TextToColumnsDialog(onDismiss = { dialog = null }) { d -> dialog = null; vm.textToColumns(sheet, d) }
+        "dups" -> {
+            val ref = vm.selRange?.ref ?: "la tabla de la celda activa"
+            RemoveDuplicatesDialog(ref, onDismiss = { dialog = null }) { h -> dialog = null; vm.removeDuplicates(sheet, h) }
+        }
+        "height" -> ValueDialog("Alto de fila", "Alto en puntos (15 es el normal)", data?.rowHeights?.get(vm.selRow)?.toString() ?: "15", number = true,
+            help = "Se aplica a las filas seleccionadas.", onDismiss = { dialog = null }) { v ->
+            dialog = null; v.replace(',', '.').toFloatOrNull()?.let { vm.rowHeight(sheet, it) }
         }
     }
     if (catalog) FunctionCatalogDialog(onDismiss = { catalog = false }) { catalog = false; vm.insertFunction(it) }
@@ -1088,6 +1343,8 @@ private fun ExcelToolsHost(vm: ViewerViewModel, showTools: Boolean, onCloseTools
             tool = t
         }
     }
+    // Herramientas pedidas desde la cinta de opciones
+    LaunchedEffect(vm.pendingTool) { vm.pendingTool?.let { t -> vm.pendingTool = null; open(t) } }
     if (showTools) {
         val I = Icons.Filled
         com.docufusion.app.ui.common.ToolsSheet("Herramientas de Docums Calcula", tone, listOf(
@@ -1124,7 +1381,7 @@ private fun ExcelToolsHost(vm: ViewerViewModel, showTools: Boolean, onCloseTools
             )),
             com.docufusion.app.ui.common.ToolSection("Fórmulas", listOf(
                 com.docufusion.app.ui.common.ToolItem(I.Functions, "Autosuma", "SUMA del rango contiguo") { vm.quickFunction(sheet, "SUMA") },
-                com.docufusion.app.ui.common.ToolItem(I.Calculate, "Insertar función", "Las 33 funciones") { onCatalog() },
+                com.docufusion.app.ui.common.ToolItem(I.Calculate, "Insertar función", "Más de 140 funciones") { onCatalog() },
                 com.docufusion.app.ui.common.ToolItem(I.Functions, "Promedio", "PROMEDIO") { vm.quickFunction(sheet, "PROMEDIO") },
                 com.docufusion.app.ui.common.ToolItem(I.Functions, "Contar", "CONTAR") { vm.quickFunction(sheet, "CONTAR") },
             )),

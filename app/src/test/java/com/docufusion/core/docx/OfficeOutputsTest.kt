@@ -220,6 +220,59 @@ class OfficeOutputsTest {
         }
         record("word_encabezado_pie.docx", a)
 
+        // Excel: formato de rangos, bordes, copiar/pegar, series, duplicados, texto en columnas, hojas, vínculos y protección
+        XlsxBook.open(res("X.xlsx")).use { bk ->
+            val R = com.docufusion.core.office.CellRange
+            val CF = com.docufusion.core.office.CellFormat
+            bk.formatRange(0, R(0, 0, 3, 0), CF(bold = true, italic = true, fontColor = "FFFFFF", fill = "4472C4", fontSize = 12f, align = "center"))
+            bk.formatRange(0, R(0, 0, 3, 2), CF(borders = com.docufusion.core.office.BorderKind.ALL))
+            bk.formatRange(0, R(1, 1, 1, 2), CF(decimals = 1))
+            bk.formatRange(0, R(1, 1, 1, 2), CF(decimals = 1))
+            bk.formatRange(0, R(0, 2, 0, 2), CF(wrap = true, underline = true, strike = true))
+            // Serie 1, 2, 3… y meses
+            bk.setCell(0, 5, 0, "1"); bk.setCell(0, 5, 1, "3"); bk.fill(0, R(5, 0, 5, 5), down = true, series = true)
+            bk.setCell(0, 6, 0, "enero"); bk.fill(0, R(6, 0, 6, 3), down = true, series = true)
+            // Copiar con fórmula y pegar más abajo
+            bk.setCell(0, 4, 1, "=B2*2")
+            val clip = bk.copy(0, R(4, 1, 4, 1))
+            bk.paste(0, 4, 2, clip)
+            // Duplicados y texto en columnas
+            listOf("Ana,Norte", "Luis,Sur", "Ana,Norte").forEachIndexed { i, t -> bk.setCell(0, 0, 20 + i, t) }
+            bk.textToColumns(0, 0, 20, 22, ",")
+            val removed = bk.removeDuplicates(0, R(0, 20, 1, 22), hasHeader = false)
+            check(removed == 1) { "duplicados quitados: $removed" }
+            bk.setHyperlink(0, 0, 25, "anthropic.com", "Sitio web")
+            bk.setRowsHidden(0, 15, 16, true)
+            bk.setColsHidden(0, 9, 9, true)
+            bk.setRowHeight(0, 0, 0, 24f)
+            bk.autoFitColumns(0, 0, 3)
+            val n = bk.addSheet("Resumen")
+            bk.setCell(n, 0, 0, "=SUMA(Ventas!B2:B3)")
+            val d = bk.duplicateSheet(0)
+            bk.renameSheet(0, "Ventas 2026")
+            bk.deleteSheet(d)
+            bk.setProtected(1, true)
+            bk.clearRange(0, R(6, 0, 6, 3), com.docufusion.core.office.ClearKind.FORMATS)
+            File(out, "excel_cinta_completa.xlsx").outputStream().use { bk.save(it) }
+        }
+        XlsxBook.open(File(out, "excel_cinta_completa.xlsx")).use { bk ->
+            val s0 = bk.readSheet(0)
+            val cells = s0.rows.associate { it.index to it.cells }
+            val head = cells[0]!![0]!!
+            check(head.bold && head.italic && head.align == "center" && head.fontHex == "FFFFFF" && head.borders == 15) { head.toString() }
+            check(cells[5]!![5]!!.text == "11") { "serie: " + cells[5]!![5] }
+            check(cells[3]!![6]!!.text == "abril") { "meses: " + cells[3]!![6] }
+            check(bk.cellInput(0, 4, 2) == "=B3*2") { bk.cellInput(0, 4, 2) }
+            check(cells[21]!![1]!!.text == "Sur" && cells[22] == null) { "duplicados: " + cells[21] + " / " + cells[22] }
+            check(s0.links[0 to 25]?.startsWith("https://anthropic.com") == true) { s0.links.toString() }
+            check(15 in s0.hiddenRows && 9 in s0.hiddenCols && s0.rowHeights[0] == 24f) { "ocultas/alto" }
+            check(bk.sheets.map { it.first } == listOf("Ventas 2026", "Notas", "Resumen")) { bk.sheets.toString() }
+            check(bk.cellInput(2, 0, 0) == "=SUMA('Ventas 2026'!B2:B3)") { bk.cellInput(2, 0, 0) }
+            check(bk.readSheet(1).protected)
+            check(cells[1]!![1]!!.text.contains(",")) { "decimales: " + cells[1]!![1] }
+        }
+        record("excel_cinta_completa.xlsx", x)
+
         File(out, "pares.txt").writeText(pairs.toString())
     }
 }
