@@ -8,6 +8,8 @@ import com.docufusion.core.office.SlideItem
 import com.docufusion.core.office.Transition
 import com.docufusion.core.office.TransitionType
 import com.docufusion.core.office.XlsxBook
+import com.docufusion.core.office.CellRange
+import com.docufusion.core.office.CellFormat
 import org.junit.Test
 import java.io.File
 import java.util.Base64
@@ -222,24 +224,22 @@ class OfficeOutputsTest {
 
         // Excel: formato de rangos, bordes, copiar/pegar, series, duplicados, texto en columnas, hojas, vínculos y protección
         XlsxBook.open(res("X.xlsx")).use { bk ->
-            val R = com.docufusion.core.office.CellRange
-            val CF = com.docufusion.core.office.CellFormat
-            bk.formatRange(0, R(0, 0, 3, 0), CF(bold = true, italic = true, fontColor = "FFFFFF", fill = "4472C4", fontSize = 12f, align = "center"))
-            bk.formatRange(0, R(0, 0, 3, 2), CF(borders = com.docufusion.core.office.BorderKind.ALL))
-            bk.formatRange(0, R(1, 1, 1, 2), CF(decimals = 1))
-            bk.formatRange(0, R(1, 1, 1, 2), CF(decimals = 1))
-            bk.formatRange(0, R(0, 2, 0, 2), CF(wrap = true, underline = true, strike = true))
+            bk.formatRange(0, CellRange(0, 0, 3, 0), CellFormat(bold = true, italic = true, fontColor = "FFFFFF", fill = "4472C4", fontSize = 12f, align = "center"))
+            bk.formatRange(0, CellRange(0, 0, 3, 2), CellFormat(borders = com.docufusion.core.office.BorderKind.ALL))
+            bk.formatRange(0, CellRange(1, 1, 1, 2), CellFormat(decimals = 1))
+            bk.formatRange(0, CellRange(1, 1, 1, 2), CellFormat(decimals = 1))
+            bk.formatRange(0, CellRange(0, 2, 0, 2), CellFormat(wrap = true, underline = true, strike = true))
             // Serie 1, 2, 3… y meses
-            bk.setCell(0, 5, 0, "1"); bk.setCell(0, 5, 1, "3"); bk.fill(0, R(5, 0, 5, 5), down = true, series = true)
-            bk.setCell(0, 6, 0, "enero"); bk.fill(0, R(6, 0, 6, 3), down = true, series = true)
+            bk.setCell(0, 5, 0, "1"); bk.setCell(0, 5, 1, "3"); bk.fill(0, CellRange(5, 0, 5, 5), down = true, series = true)
+            bk.setCell(0, 6, 0, "enero"); bk.fill(0, CellRange(6, 0, 6, 3), down = true, series = true)
             // Copiar con fórmula y pegar más abajo
             bk.setCell(0, 4, 1, "=B2*2")
-            val clip = bk.copy(0, R(4, 1, 4, 1))
+            val clip = bk.copy(0, CellRange(4, 1, 4, 1))
             bk.paste(0, 4, 2, clip)
             // Duplicados y texto en columnas
             listOf("Ana,Norte", "Luis,Sur", "Ana,Norte").forEachIndexed { i, t -> bk.setCell(0, 0, 20 + i, t) }
             bk.textToColumns(0, 0, 20, 22, ",")
-            val removed = bk.removeDuplicates(0, R(0, 20, 1, 22), hasHeader = false)
+            val removed = bk.removeDuplicates(0, CellRange(0, 20, 1, 22), hasHeader = false)
             check(removed == 1) { "duplicados quitados: $removed" }
             bk.setHyperlink(0, 0, 25, "anthropic.com", "Sitio web")
             bk.setRowsHidden(0, 15, 16, true)
@@ -252,7 +252,7 @@ class OfficeOutputsTest {
             bk.renameSheet(0, "Ventas 2026")
             bk.deleteSheet(d)
             bk.setProtected(1, true)
-            bk.clearRange(0, R(6, 0, 6, 3), com.docufusion.core.office.ClearKind.FORMATS)
+            bk.clearRange(0, CellRange(6, 0, 6, 3), com.docufusion.core.office.ClearKind.FORMATS)
             File(out, "excel_cinta_completa.xlsx").outputStream().use { bk.save(it) }
         }
         XlsxBook.open(File(out, "excel_cinta_completa.xlsx")).use { bk ->
