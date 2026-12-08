@@ -180,6 +180,43 @@ object Geometry {
         }
     }
 
+    /**
+     * Rectángulo del texto dentro de la forma (como define PowerPoint para cada forma: en una elipse,
+     * un rombo o una flecha el texto no llega a las puntas). Devuelve izquierda, arriba, derecha, abajo.
+     */
+    fun textRect(look: ShapeLook, w: Float, h: Float): FloatArray {
+        if (look.custom != null) return floatArrayOf(0f, 0f, w, h)
+        val ss = min(w, h)
+        fun a(i: Int, def: Float) = (look.adj.getOrNull(i) ?: def) / 100000f
+        return when (look.geom) {
+            "ellipse", "flowChartConnector", "donut", "cloud", "cloudCallout" -> floatArrayOf(w * 0.1464f, h * 0.1464f, w * 0.8536f, h * 0.8536f)
+            "roundRect", "flowChartAlternateProcess" -> { val i = ss * a(0, 16667f) * 0.29289f; floatArrayOf(i, i, w - i, h - i) }
+            "diamond", "flowChartDecision" -> floatArrayOf(w / 4, h / 4, w * 3 / 4, h * 3 / 4)
+            "triangle", "flowChartExtract" -> { val x1 = w * a(0, 50000f) / 2; floatArrayOf(x1, h / 2, x1 + w / 2, h) }
+            "rtTriangle" -> floatArrayOf(w / 12, h * 7 / 12, w * 7 / 12, h * 11 / 12)
+            "chevron" -> { val x1 = ss * a(0, 50000f); if (w - x1 > x1) floatArrayOf(x1, 0f, w - x1, h) else floatArrayOf(0f, 0f, w, h) }
+            "homePlate" -> { val x1 = w - ss * a(0, 50000f); floatArrayOf(0f, 0f, (x1 + w) / 2, h) }
+            "rightArrow" -> {
+                val dy1 = h * a(0, 50000f) / 2; val y1 = h / 2 - dy1; val dx2 = ss * a(1, 50000f)
+                floatArrayOf(0f, y1, w - dx2 + y1 * dx2 / (h / 2), h / 2 + dy1)
+            }
+            "leftArrow" -> {
+                val dy1 = h * a(0, 50000f) / 2; val y1 = h / 2 - dy1; val dx2 = ss * a(1, 50000f)
+                floatArrayOf(dx2 - y1 * dx2 / (h / 2), y1, w, h / 2 + dy1)
+            }
+            "upArrow", "downArrow" -> { val dx1 = w * a(0, 50000f) / 2; floatArrayOf(w / 2 - dx1, 0f, w / 2 + dx1, h) }
+            "star5" -> floatArrayOf(w * 0.31f, h * 0.38f, w * 0.69f, h * 0.73f)
+            "star4", "star6", "star8" -> floatArrayOf(w * 0.3f, h * 0.3f, w * 0.7f, h * 0.7f)
+            "pentagon" -> floatArrayOf(w * 0.2f, h * 0.27f, w * 0.8f, h)
+            "hexagon", "octagon" -> { val o = ss * a(0, if (look.geom == "hexagon") 25000f else 29289f) / 2; floatArrayOf(o, o * 0.6f, w - o, h - o * 0.6f) }
+            "parallelogram", "flowChartInputOutput", "trapezoid" -> { val o = ss * a(0, 25000f) * 0.67f; floatArrayOf(o, 0f, w - o, h) }
+            "plus", "mathPlus" -> { val o = ss * a(0, 25000f); floatArrayOf(0f, o, w, h - o) }
+            "flowChartTerminator" -> floatArrayOf(w * 0.047f, h * 0.146f, w * 0.953f, h * 0.854f)
+            "snip1Rect", "snip2SameRect", "round2SameRect" -> { val o = ss * a(0, 16667f) / 2; floatArrayOf(o, o, w - o, h) }
+            else -> floatArrayOf(0f, 0f, w, h)
+        }
+    }
+
     /** Arco de PowerPoint (arcTo) convertido en curvas: radio [wr]×[hr], ángulo inicial y barrido en grados. */
     fun arc(fromX: Float, fromY: Float, wr: Float, hr: Float, stDeg: Float, swDeg: Float): Pair<List<PathOp>, Pair<Float, Float>> {
         val st = stDeg * PI / 180; val sw = swDeg * PI / 180

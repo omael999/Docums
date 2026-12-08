@@ -55,9 +55,10 @@ bounds_desc() {
   adb shell cat /sdcard/ui.xml | grep -o "content-desc=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | tr '[],' '   '
 }
 tap_desc() {
-  read -r X1 Y1 X2 Y2 <<< "$(bounds_desc "$1")"
-  [ -z "$X1" ] && { echo "no encontrado: $1"; return 0; }
-  adb shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 ))
+  local A1 B1 A2 B2
+  read -r A1 B1 A2 B2 <<< "$(bounds_desc "$1")"
+  [ -z "$A1" ] && { echo "no encontrado: $1"; return 0; }
+  adb shell input tap $(( (A1 + A2) / 2 )) $(( (B1 + B2) / 2 ))
 }
 open_doc() {
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/$2" -t "$3"
@@ -159,7 +160,7 @@ new_features() {
   sleep 10
   read -r X1 Y1 X2 Y2 <<< "$(bounds_desc "Página 1")"
   if [ -n "$X1" ]; then
-    PW=$(( X2 - X1 )); PH=$(( Y2 - Y1 ))
+    PW=$(( X2 - X1 )); PH=$(( PW * 842 / 595 ))   # la página puede salir recortada por abajo
     px() { echo $(( X1 + PW * $1 / 1000 )); }; py() { echo $(( Y1 + PH * $1 / 1000 )); }
     adb shell input tap $(px 500) $(py 380); sleep 3; shot "${1}i1_pdf_imagen_seleccionada"
     adb shell input swipe $(px 899) $(py 570) $(px 760) $(py 480) 700; sleep 2; shot "${1}i2_pdf_imagen_escalada"

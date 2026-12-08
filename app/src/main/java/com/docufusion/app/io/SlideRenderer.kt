@@ -321,7 +321,11 @@ object SlideRenderer {
         drawGeometry(c, look, r, scale, images)
         if (item.paragraphs.isEmpty() || item.paragraphs.all { p -> p.runs.all { it.text.isEmpty() } }) return
         val ins = look.insets
-        val inner = RectF(r.left + ins[0] * scale, r.top + ins[1] * scale, r.right - ins[2] * scale, r.bottom - ins[3] * scale)
+        // El texto va en el rectángulo de texto de la forma (sin las puntas) y con sus márgenes
+        val tr = Geometry.textRect(look, r.width(), r.height())
+        val inner = RectF(r.left + tr[0] + ins[0] * scale, r.top + tr[1] + ins[1] * scale,
+            r.left + tr[2] - ins[2] * scale, r.top + tr[3] - ins[3] * scale)
+        if (inner.width() < 4f) { val cx = inner.centerX(); inner.left = cx - 2f; inner.right = cx + 2f }
         val widthPx = if (look.wrap) max(inner.width(), 4f) else max(inner.width(), 4000f)
         var fs = look.fontScale; var lr = look.lineReduce
         var (blocks, h) = layoutText(item, widthPx, scale, fs, lr)
