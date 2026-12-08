@@ -16,6 +16,12 @@ import com.docufusion.app.ui.theme.forDocument
 import com.docufusion.app.ui.theme.highlightFor
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.RectF
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import com.docufusion.app.io.SlideRenderer
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
@@ -718,7 +724,12 @@ private fun hex(h: String?): Color? = h?.takeIf { it.length == 6 }?.toLongOrNull
 private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null,
                         onSelect: ((SlideItem) -> Unit)? = null, onMedia: ((SlideItem.Media) -> Unit)? = null,
                         play: SlidePlayback? = null) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(hex(slide.backgroundHex) ?: Color.White)) {
+    // Imágenes de la diapositiva (fondo, fotos, rellenos) cargadas antes de dibujar
+    val imgs by produceState<Map<String, Bitmap?>>(emptyMap(), slide) { value = SlideRenderer.parts(slide).associateWith { vm.bitmap(it) } }
+    val images = SlideRenderer.Images { imgs[it] }
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().drawBehind {
+        drawIntoCanvas { SlideRenderer.drawBackground(it.nativeCanvas, slide, RectF(0f, 0f, size.width, size.height), images) }
+    }) {
         val density = LocalDensity.current
         val wPx = constraints.maxWidth.toFloat()
         val hPx = constraints.maxHeight.toFloat()
@@ -729,7 +740,7 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
                 .offset { IntOffset((f.x * wPx).roundToInt(), (f.y * hPx).roundToInt()) }
                 .size(with(density) { (f.w * wPx).toDp() }, with(density) { (f.h * hPx).toDp() })
             val ctl = play?.control(itemShapeId(item))
-            if (ctl == null) SlideItemView(vm, item, pos, pxPerPt, onEditText, onSelect, onMedia)
+            if (ctl == null) SlideItemView(vm, item, pos, pxPerPt, onEditText, onSelect, onMedia, images)
             else Box(pos) {
                 // Animación de la presentación: entrada/salida y énfasis (pulso, giro)
                 val scale = remember { androidx.compose.animation.core.Animatable(1f) }
@@ -745,7 +756,7 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
                 }
                 androidx.compose.animation.AnimatedVisibility(ctl.visible, Modifier.fillMaxSize(), enter = ctl.enter, exit = ctl.exit) {
                     Box(Modifier.fillMaxSize().graphicsLayer { scaleX = scale.value; scaleY = scale.value; rotationZ = rot.value }) {
-                        SlideItemView(vm, item, Modifier.fillMaxSize(), pxPerPt, onEditText, onSelect, onMedia)
+                        SlideItemView(vm, item, Modifier.fillMaxSize(), pxPerPt, onEditText, onSelect, onMedia, images)
                     }
                 }
             }
@@ -759,8 +770,17 @@ private fun itemShapeId(item: SlideItem): String? = when (item) {
 
 @Composable
 private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, pxPerPt: Float,
-                          onEditText: ((SlideItem.Text) -> Unit)?, onSelect: ((SlideItem) -> Unit)?, onMedia: ((SlideItem.Media) -> Unit)?) {
+                          onEditText: ((SlideItem.Text) -> Unit)?, onSelect: ((SlideItem) -> Unit)?, onMedia: ((SlideItem.Media) -> Unit)?,
+                          images: SlideRenderer.Images = SlideRenderer.Images { null }) {
     val density = LocalDensity.current
+    // Dibujo idéntico al de PowerPoint (el mismo que se usa al convertir a PDF)
+    fun Modifier.slideDraw(geometryOnly: Boolean = false) = drawBehind {
+        drawIntoCanvas {
+            val r = RectF(0f, 0f, size.width, size.height)
+            if (geometryOnly && item is SlideItem.Text) SlideRenderer.drawGeometryOf(it.nativeCanvas, item, r, pxPerPt, images)
+            else SlideRenderer.drawItem(it.nativeCanvas, item, r, pxPerPt, images)
+        }
+    }
     fun ptToSp(pt: Float) = with(density) { (pt * pxPerPt).toSp() }
     when (item) {
         is SlideItem.Media -> {
@@ -775,53 +795,26 @@ private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, p
             }
         }
         is SlideItem.Picture -> {
-            val bmp by produceState<Bitmap?>(null, item.part) { value = vm.bitmap(item.part) }
             val pm = if (onSelect != null && item.shapeId != null)
                 mod.pointerInput(item.shapeId) { detectTapGestures(onTap = { onSelect(item) }, onLongPress = { onSelect(item) }) } else mod
-            bmp?.let { Image(it.asImageBitmap(), null, pm, contentScale = ContentScale.FillBounds) }
+            Box(pm.slideDraw())
         }
         is SlideItem.Text -> {
             var m = mod
             if (onEditText != null && item.shapeId != null) m = m.pointerInput(item.shapeId, item.plainText) {
                 detectTapGestures(onTap = { onEditText(item) }, onLongPress = { onSelect?.invoke(item) })
             }
-            hex(item.fillHex)?.let { m = m.background(it) }
-            hex(item.lineHex)?.let { m = m.border(1.dp, it) }
             val art = item.wordArt
             if (art != null) {
                 WordArtText(art.text, ptToSp(art.sizePt), art.fillHex, art.fill2Hex, art.outlineHex,
-                    art.style?.outlineWidthPt ?: 0.75f, art.shadow, m)
+                    art.style?.outlineWidthPt ?: 0.75f, art.shadow, m.slideDraw(geometryOnly = true))
             } else if (item.hint != null) {
                 if (onEditText != null) Box(m.border(1.dp, Color(0x55808080)), contentAlignment = Alignment.Center) {
                     Text(item.hint, color = Color(0xFF8A8A8A), fontSize = ptToSp(18f))
                 }
-            } else Column(m.padding(horizontal = with(density) { (7f * pxPerPt).toDp() }),
-                verticalArrangement = when (item.anchor) { "ctr" -> Arrangement.Center; "b" -> Arrangement.Bottom; else -> Arrangement.Top }) {
-                for (p in item.paragraphs) {
-                    val text = buildAnnotatedString {
-                        p.bullet?.let { append("$it ") }
-                        for (r in p.runs) withStyle(SpanStyle(
-                            fontSize = ptToSp(r.sizePt),
-                            fontWeight = if (r.bold) FontWeight.Bold else FontWeight.Normal,
-                            fontStyle = if (r.italic) FontStyle.Italic else FontStyle.Normal,
-                            textDecoration = if (r.underline) TextDecoration.Underline else null,
-                            color = hex(r.colorHex) ?: Color.Black,
-                        )) { append(r.text) }
-                        if (p.runs.isEmpty()) append(" ")
-                    }
-                    val size = p.runs.firstOrNull()?.sizePt ?: 18f
-                    Text(text, Modifier.fillMaxWidth().padding(start = with(density) { (p.level * 24f * pxPerPt).toDp() }),
-                        fontSize = ptToSp(size), lineHeight = ptToSp(size * 1.15f),
-                        textAlign = when (p.align) { "ctr" -> TextAlign.Center; "r" -> TextAlign.End; "just" -> TextAlign.Justify; else -> TextAlign.Start })
-                }
-            }
+            } else Box(m.slideDraw())
         }
-        is SlideItem.Table -> Column(mod.border(1.dp, Color.Gray)) {
-            for (row in item.rows) Row(Modifier.fillMaxWidth().weight(1f)) {
-                for (cell in row) Text(cell, Modifier.weight(1f).fillMaxSize().border(0.5.dp, Color.Gray).padding(2.dp),
-                    fontSize = ptToSp(14f), overflow = TextOverflow.Clip)
-            }
-        }
+        is SlideItem.Table -> Box(mod.slideDraw())
         is SlideItem.Placeholder -> Box(mod.background(Color(0x11000000)).border(1.dp, Color(0x33000000)), contentAlignment = Alignment.Center) {
             Text(item.label, color = Color.Gray, fontSize = ptToSp(14f))
         }

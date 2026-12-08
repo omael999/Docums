@@ -117,8 +117,24 @@ class Preloader(context: Context) {
         }
         DocType.PPTX -> PptxDeck.open(file).use { deck ->
             val first = runCatching { deck.readSlide(0) }.getOrNull()
-            val pic = first?.items?.filterIsInstance<com.docufusion.core.office.SlideItem.Picture>()?.firstOrNull()
-            val thumb = pic?.let { runCatching { saveThumb(deck.readPart(it.part), File(cdir, "thumb.png")) }.getOrNull() }
+            // Miniatura: la primera diapositiva dibujada como en PowerPoint
+            val thumb = first?.let { sl ->
+                runCatching {
+                    val imgs = HashMap<String, Bitmap?>()
+                    val bmp = com.docufusion.app.io.SlideRenderer.bitmap(sl, deck.widthEmu / 12700f, deck.heightEmu / 12700f, 320) { part ->
+                        imgs.getOrPut(part) {
+                            runCatching {
+                                val bytes = deck.readPart(part)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 })
+                            }.getOrNull()
+                        }
+                    }
+                    imgs.values.forEach { it?.recycle() }
+                    val out = File(cdir, "thumb.png")
+                    out.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                    bmp.recycle(); out
+                }.getOrNull()
+            }
             Preview(deck.firstTitle(), deck.slideCount, thumb)
         }
         DocType.XLSX -> XlsxBook.open(file).use { b ->

@@ -19,23 +19,32 @@ private const val A = Ns.A
 /** Rectángulo en fracciones del tamaño de la diapositiva (0..1). */
 data class Frac(val x: Float, val y: Float, val w: Float, val h: Float)
 
-data class PRun(val text: String, val sizePt: Float, val bold: Boolean, val italic: Boolean, val underline: Boolean, val colorHex: String?)
-data class PPara(val runs: List<PRun>, val align: String, val bullet: String?, val level: Int)
+/** Trozo de texto. [argb]: color con transparencia (manda sobre [colorHex]); [font]: tipo de letra ya resuelto del tema. */
+data class PRun(val text: String, val sizePt: Float, val bold: Boolean, val italic: Boolean, val underline: Boolean, val colorHex: String?,
+                val font: String? = null, val argb: Int? = null, val strike: Boolean = false, val baseline: Int = 0)
+/** Párrafo: sangrías y espacios en puntos; [lineSpacing] múltiplo (1 = sencillo) o [lineExactPt]. */
+data class PPara(val runs: List<PRun>, val align: String, val bullet: String?, val level: Int,
+                 val marLPt: Float? = null, val indentPt: Float? = null, val spcBefPt: Float? = null, val spcAftPt: Float? = null,
+                 val lineSpacing: Float? = null, val lineExactPt: Float? = null, val bulletArgb: Int? = null, val bulletFont: String? = null)
+
+/** Celda de una tabla de PowerPoint con su relleno y su letra. */
+data class PCell(val text: String, val fill: Int?, val color: Int?, val bold: Boolean, val sizePt: Float, val align: String, val span: Int = 1, val merged: Boolean = false)
 
 sealed class SlideItem(val frame: Frac) {
     class Text(frame: Frac, val paragraphs: List<PPara>, val fillHex: String?, val lineHex: String?, val anchor: String,
-               val shapeId: String?, val hint: String? = null, val wordArt: WordArtInfo? = null) : SlideItem(frame) {
+               val shapeId: String?, val hint: String? = null, val wordArt: WordArtInfo? = null,
+               val look: ShapeLook = ShapeLook()) : SlideItem(frame) {
         val plainText: String get() = paragraphs.joinToString("\n") { p -> p.runs.joinToString("") { it.text } }
     }
-    class Picture(frame: Frac, val part: String, val shapeId: String? = null) : SlideItem(frame)
+    class Picture(frame: Frac, val part: String, val shapeId: String? = null, val look: ShapeLook = ShapeLook(), val crop: FloatArray? = null) : SlideItem(frame)
     /** Vídeo o audio incrustado: [poster] es la imagen que se ve, [media] el archivo. */
     class Media(frame: Frac, val poster: String?, val media: String, val video: Boolean, val shapeId: String?) : SlideItem(frame)
-    class Table(frame: Frac, val rows: List<List<String>>) : SlideItem(frame)
+    class Table(frame: Frac, val rows: List<List<String>>, val cells: List<List<PCell>>? = null, val colWidths: List<Float>? = null) : SlideItem(frame)
     class Placeholder(frame: Frac, val label: String) : SlideItem(frame)
 }
 
 class Slide(val index: Int, val items: List<SlideItem>, val backgroundHex: String?, val notes: String, val transition: Transition? = null,
-            val animations: List<Animation> = emptyList())
+            val animations: List<Animation> = emptyList(), val background: PFill? = null)
 
 /** Efectos de animación de PowerPoint (los más usados de cada grupo). */
 enum class AnimEffect(val label: String, val cls: String, val presetId: Int, val subtype: Int) {
@@ -138,9 +147,10 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         val masterPart = layoutPart?.let { related(it, "slideMaster") }
         val layout = layoutPart?.let { pkg.xml(it).documentElement }
         val master = masterPart?.let { pkg.xml(it).documentElement }
-        val colors: Map<String, String> = masterPart?.let { related(it, "theme") }?.let { t ->
+        val theme = masterPart?.let { related(it, "theme") }?.let { pkg.xml(it).documentElement }
+        val colors: Map<String, String> = theme?.let { t ->
             val m = HashMap<String, String>()
-            pkg.xml(t).documentElement.descendants(A, "clrScheme").firstOrNull()?.childElements()?.forEach { c ->
+            t.descendants(A, "clrScheme").firstOrNull()?.childElements()?.forEach { c ->
                 val v = c.childElements().firstOrNull()?.let {
                     if (it.localName == "sysClr") it.getAttribute("lastClr").ifEmpty { if (it.getAttribute("val") == "window") "FFFFFF" else "000000" }
                     else it.getAttribute("val")
@@ -149,21 +159,100 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             }
             m
         } ?: emptyMap()
-
-        fun color(el: Element?): String? {
-            if (el == null) return null
-            val c = el.childElements().firstOrNull { it.namespaceURI == A } ?: return null
-            return when (c.localName) {
-                "srgbClr" -> c.getAttribute("val")
-                "schemeClr" -> {
-                    val key = when (val v = c.getAttribute("val")) { "tx1" -> "dk1"; "bg1" -> "lt1"; "tx2" -> "dk2"; "bg2" -> "lt2"; else -> v }
-                    colors[key]
+        /** Mapa de colores del patrón (tx1 → dk1 o lt1 en los temas oscuros), con el de la diapositiva o el diseño si lo cambian. */
+        val clrMap: Map<String, String> = run {
+            val m = HashMap<String, String>()
+            master?.childElements()?.firstOrNull { it.localName == "clrMap" }?.let { cm ->
+                for (i in 0 until cm.attributes.length) { val a = cm.attributes.item(i); m[a.nodeName] = a.nodeValue }
+            }
+            for (root in listOfNotNull(layout, pkg.xml(slidePart).documentElement)) {
+                root.childElements().firstOrNull { it.localName == "clrMapOvr" }?.childElements()?.firstOrNull { it.localName == "overrideClrMapping" }?.let { o ->
+                    for (i in 0 until o.attributes.length) { val a = o.attributes.item(i); m[a.nodeName] = a.nodeValue }
                 }
-                "sysClr" -> c.getAttribute("lastClr").ifEmpty { null }
-                "prstClr" -> PRESET[c.getAttribute("val")]
-                else -> null
-            }?.takeIf { it.length == 6 }
+            }
+            m
         }
+        private val fontScheme = theme?.descendants(A, "fontScheme")?.firstOrNull()
+        val majorFont = fontScheme?.childElements()?.firstOrNull { it.localName == "majorFont" }?.childElements()?.firstOrNull { it.localName == "latin" }?.getAttribute("typeface")?.ifEmpty { null } ?: "Calibri Light"
+        val minorFont = fontScheme?.childElements()?.firstOrNull { it.localName == "minorFont" }?.childElements()?.firstOrNull { it.localName == "latin" }?.getAttribute("typeface")?.ifEmpty { null } ?: "Calibri"
+        private val fmt = theme?.descendants(A, "fmtScheme")?.firstOrNull()
+        fun themeStyle(list: String, idx: Int): Element? = fmt?.childElements()?.firstOrNull { it.localName == list }?.childElements()?.getOrNull(idx)
+
+        fun font(name: String?): String? = when {
+            name.isNullOrEmpty() -> null
+            name.startsWith("+mj") -> majorFont
+            name.startsWith("+mn") -> minorFont
+            else -> name
+        }
+
+        /** Color (ARGB) de un elemento de color (srgbClr, schemeClr…) con sus modificadores. [ph]: color de "phClr". */
+        fun argbOf(c: Element, ph: Int? = null): Int? {
+            val base: Int = when (c.localName) {
+                "srgbClr" -> c.getAttribute("val").toLongOrNull(16)?.toInt()
+                "schemeClr" -> {
+                    val v = c.getAttribute("val")
+                    if (v == "phClr") ph?.and(0xFFFFFF)
+                    else {
+                        val key = when (v) { "tx1", "bg1", "tx2", "bg2" -> clrMap[v] ?: when (v) { "tx1" -> "dk1"; "bg1" -> "lt1"; "tx2" -> "dk2"; else -> "lt2" }; else -> v }
+                        colors[key]?.toLongOrNull(16)?.toInt()
+                    }
+                }
+                "sysClr" -> c.getAttribute("lastClr").ifEmpty { if (c.getAttribute("val") == "window") "FFFFFF" else "000000" }.toLongOrNull(16)?.toInt()
+                "prstClr" -> PRESET[c.getAttribute("val")]?.toLongOrNull(16)?.toInt()
+                "scrgbClr" -> {
+                    fun ch(n: String) = ((c.getAttribute(n).toIntOrNull() ?: 0) / 100000f * 255).toInt().coerceIn(0, 255)
+                    (ch("r") shl 16) or (ch("g") shl 8) or ch("b")
+                }
+                else -> null
+            } ?: return null
+            val mods = c.childElements().mapNotNull { m -> m.getAttribute("val").toFloatOrNull()?.let { m.localName to it } }
+            return PColor.modify(base, mods)
+        }
+
+        /** Primer color dentro de un elemento (p. ej. solidFill). */
+        fun colorIn(el: Element?, ph: Int? = null): Int? =
+            el?.childElements()?.firstOrNull { it.namespaceURI == A && it.localName.endsWith("Clr") }?.let { argbOf(it, ph) }
+
+        fun color(el: Element?): String? = colorIn(el)?.let { PColor.hex(it) }
+
+        /**
+         * Relleno indicado en [container] (spPr, bgPr…). Devuelve null si no indica ninguno; [NONE] si dice
+         * "sin relleno". [part]: la parte donde está (para encontrar las imágenes).
+         */
+        fun fillIn(container: Element?, part: String, ph: Int? = null): PFill? {
+            val f = container?.childElements()?.firstOrNull { it.localName in FILL_NAMES } ?: return null
+            return fillOf(f, part, ph)
+        }
+
+        fun fillOf(f: Element, part: String, ph: Int? = null): PFill? = when (f.localName) {
+            "noFill" -> NONE
+            "solidFill" -> colorIn(f, ph)?.let { PFill.Solid(it) }
+            "gradFill" -> {
+                val stops = f.childElements().firstOrNull { it.localName == "gsLst" }?.childElements()?.mapNotNull { gs ->
+                    colorIn(gs, ph)?.let { (gs.getAttribute("pos").toFloatOrNull() ?: 0f) / 100000f to it }
+                }.orEmpty().sortedBy { it.first }
+                val lin = f.childElements().firstOrNull { it.localName == "lin" }
+                val path = f.childElements().firstOrNull { it.localName == "path" }
+                when {
+                    stops.isEmpty() -> null
+                    stops.size == 1 -> PFill.Solid(stops[0].second)
+                    else -> PFill.Gradient(stops, (lin?.getAttribute("ang")?.toFloatOrNull() ?: 5400000f) / 60000f, path != null)
+                }
+            }
+            "blipFill" -> {
+                val rid = f.descendants(A, "blip").firstOrNull()?.getAttributeNS(Ns.R, "embed")
+                val img = rid?.let { pkg.rels(part).byId(it) }?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) }
+                img?.let { PFill.Picture(it, cropOf(f), f.childElements().any { c -> c.localName == "tile" }) }
+            }
+            "pattFill" -> colorIn(f.childElements().firstOrNull { it.localName == "fgClr" }, ph)?.let { PFill.Solid(it) }
+            "grpFill" -> null
+            else -> null
+        }
+    }
+
+    private fun cropOf(blipFill: Element): FloatArray? = blipFill.childElements().firstOrNull { it.localName == "srcRect" }?.let { r ->
+        fun v(n: String) = (r.getAttribute(n).toFloatOrNull() ?: 0f) / 100000f
+        floatArrayOf(v("l"), v("t"), v("r"), v("b")).takeIf { a -> a.any { it != 0f } }
     }
 
     // ------------------------------------------------------------------ lectura de diapositivas
@@ -173,17 +262,45 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         val ctx = Ctx(part)
         val root = pkg.xml(part).documentElement
         val items = ArrayList<SlideItem>()
+        // Formas fijas del patrón y del diseño (logotipos, franjas, dibujos), detrás del contenido
+        val showMaster = root.getAttribute("showMasterSp") != "0"
+        if (showMaster) {
+            if (ctx.layout?.getAttribute("showMasterSp") != "0") ctx.master?.descendants(PML, "spTree")?.firstOrNull()?.let { t ->
+                runCatching { collect(t, ctx, ctx.masterPart!!, Transform.IDENTITY, items, decor = true) }
+            }
+            ctx.layout?.descendants(PML, "spTree")?.firstOrNull()?.let { t ->
+                runCatching { collect(t, ctx, ctx.layoutPart!!, Transform.IDENTITY, items, decor = true) }
+            }
+        }
         val tree = root.descendants(PML, "spTree").firstOrNull()
         if (tree != null) collect(tree, ctx, part, Transform.IDENTITY, items)
-        val bg = listOfNotNull(root, ctx.layout, ctx.master).firstNotNullOfOrNull { r ->
-            r.descendants(PML, "bgPr").firstOrNull()?.childElements()?.firstOrNull { it.localName == "solidFill" }?.let { ctx.color(it) }
+        // Fondo: el de la diapositiva, el del diseño o el del patrón (color, degradado o imagen)
+        var background: PFill? = null
+        for ((r, rp) in listOf(root to part, ctx.layout to ctx.layoutPart, ctx.master to ctx.masterPart)) {
+            if (r == null || rp == null) continue
+            val bg = r.childElements().firstOrNull { it.localName == "cSld" }?.childElements()?.firstOrNull { it.localName == "bg" } ?: continue
+            val bgPr = bg.childElements().firstOrNull { it.localName == "bgPr" }
+            val bgRef = bg.childElements().firstOrNull { it.localName == "bgRef" }
+            background = when {
+                bgPr != null -> ctx.fillIn(bgPr, rp)
+                bgRef != null -> {
+                    val idx = bgRef.getAttribute("idx").toIntOrNull() ?: 0
+                    val ph = ctx.colorIn(bgRef)
+                    val st = if (idx >= 1001) ctx.themeStyle("bgFillStyleLst", idx - 1001) else if (idx > 0) ctx.themeStyle("fillStyleLst", idx - 1) else null
+                    st?.let { ctx.fillOf(it, ctx.masterPart ?: rp, ph) } ?: ph?.let { PFill.Solid(it) }
+                }
+                else -> null
+            }
+            if (background != null) break
         }
+        if (background === NONE) background = null
+        val bg = (background as? PFill.Solid)?.let { PColor.hex(it.argb) }
         val notes = related(part, "notesSlide")?.let { n ->
             pkg.xml(n).documentElement.descendants(PML, "sp").filter { sp ->
                 sp.descendants(PML, "ph").firstOrNull()?.getAttribute("type") == "body"
             }.joinToString("\n") { sp -> sp.descendants(A, "p").joinToString("\n") { p -> p.descendants(A, "t").joinToString("") { it.textContent ?: "" } } }
         } ?: ""
-        return Slide(index, items, bg, notes.trim(), readTransition(root), runCatching { readAnimations(root) }.getOrDefault(emptyList()))
+        return Slide(index, items, bg, notes.trim(), readTransition(root), runCatching { readAnimations(root) }.getOrDefault(emptyList()), background)
     }
 
     /** Texto de la primera diapositiva (para vistas previas). */
@@ -227,16 +344,18 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         return listOfNotNull(find(ctx.layout), find(ctx.master))
     }
 
-    private fun collect(container: Element, ctx: Ctx, part: String, t: Transform, out: MutableList<SlideItem>) {
+    /** [decor]: formas del patrón o del diseño (sin marcadores de posición; no se editan desde la diapositiva). */
+    private fun collect(container: Element, ctx: Ctx, part: String, t: Transform, out: MutableList<SlideItem>, decor: Boolean = false) {
         for (c in container.childElements()) {
             if (c.namespaceURI != PML) {
                 if (c.localName == "AlternateContent") {
-                    c.childElements().firstOrNull { it.localName == "Fallback" }?.let { collect(it, ctx, part, t, out) }
+                    c.childElements().firstOrNull { it.localName == "Fallback" }?.let { collect(it, ctx, part, t, out, decor) }
                 }
                 continue
             }
+            if (decor && c.descendants(PML, "ph").isNotEmpty() && c.localName != "grpSp") continue
             when (c.localName) {
-                "sp" -> shape(c, ctx, part, t)?.let { out.add(it) }
+                "sp" -> shape(c, ctx, part, t, decor)?.let { out.add(it) }
                 "pic" -> {
                     val box = xfrmOf(c.childElements().firstOrNull { it.localName == "spPr" }) ?: continue
                     val mediaInfo = mediaOf(c, part)
@@ -251,7 +370,10 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                     val img = pkg.rels(part).byId(rid)?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) } ?: continue
                     val pid = c.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id")
                     // Solo los objetos sueltos (no dentro de un grupo) se pueden mover desde la app
-                    out.add(SlideItem.Picture(frac(t, box), img, if (container.localName == "spTree") pid else null))
+                    val spPr = c.childElements().firstOrNull { it.localName == "spPr" }
+                    val blipFill = c.childElements().firstOrNull { it.localName == "blipFill" }
+                    out.add(SlideItem.Picture(frac(t, box), img, if (container.localName == "spTree" && !decor) pid else null,
+                        geometryLook(spPr, ctx, part, null), blipFill?.let { cropOf(it) }))
                 }
                 "graphicFrame" -> {
                     val x = c.childElements().firstOrNull { it.localName == "xfrm" } ?: continue
@@ -266,7 +388,8 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                                 tc.descendants(A, "p").joinToString("\n") { p -> p.descendants(A, "t").joinToString("") { it.textContent ?: "" } }
                             }
                         }
-                        out.add(SlideItem.Table(frac(t, box), rows))
+                        out.add(SlideItem.Table(frac(t, box), rows, runCatching { tableCells(tbl, ctx) }.getOrNull(),
+                            tbl.childElements().firstOrNull { it.localName == "tblGrid" }?.childElements()?.map { (it.getAttribute("w").toFloatOrNull() ?: 0f) / 12700f }))
                     } else {
                         val uri = c.descendants(A, "graphicData").firstOrNull()?.getAttribute("uri") ?: ""
                         out.add(SlideItem.Placeholder(frac(t, box), if ("chart" in uri) "Gráfico" else if ("diagram" in uri) "SmartArt" else "Objeto"))
@@ -283,35 +406,148 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                         // punto hijo p -> off + (p - chOff) * s, compuesto con la transformación padre
                         Transform(t.sx * sx, t.sy * sy, t.dx + t.sx * (ox - cx * sx), t.dy + t.sy * (oy - cy * sy))
                     } else t
-                    collect(c, ctx, part, inner, out)
+                    collect(c, ctx, part, inner, out, decor)
                 }
             }
         }
     }
 
-    private fun shape(sp: Element, ctx: Ctx, part: String, t: Transform): SlideItem? {
+    private fun shape(sp: Element, ctx: Ctx, part: String, t: Transform, decor: Boolean = false): SlideItem? {
         val spPr = sp.childElements().firstOrNull { it.localName == "spPr" }
-        val inherited = inheritedPlaceholders(sp, ctx)
-        val box = xfrmOf(spPr) ?: inherited.firstNotNullOfOrNull { xfrmOf(it.childElements().firstOrNull { e -> e.localName == "spPr" }) } ?: return null
-        val fill = spPr?.childElements()?.firstOrNull { it.localName == "solidFill" }?.let { ctx.color(it) }
-        val line = spPr?.childElements()?.firstOrNull { it.localName == "ln" }?.childElements()?.firstOrNull { it.localName == "solidFill" }?.let { ctx.color(it) }
+        val inherited = if (decor) emptyList() else inheritedPlaceholders(sp, ctx)
+        val inhSpPr = inherited.mapNotNull { it.childElements().firstOrNull { e -> e.localName == "spPr" } }
+        val box = xfrmOf(spPr) ?: inhSpPr.firstNotNullOfOrNull { xfrmOf(it) } ?: return null
+        val style = sp.childElements().firstOrNull { it.localName == "style" }
+        val look0 = geometryLook(spPr, ctx, part, style, inhSpPr)
         val txBody = sp.childElements().firstOrNull { it.localName == "txBody" }
+        // Márgenes, anclaje y ajuste automático del texto (de la forma o de su marcador heredado)
+        val bodyPrs = (listOfNotNull(txBody) + inherited.mapNotNull { it.childElements().firstOrNull { e -> e.localName == "txBody" } })
+            .mapNotNull { it.childElements().firstOrNull { e -> e.localName == "bodyPr" } }
+        fun bp(name: String) = bodyPrs.firstNotNullOfOrNull { it.getAttribute(name).ifEmpty { null } }
+        val autofit = bodyPrs.firstNotNullOfOrNull { b -> b.childElements().firstOrNull { it.localName in setOf("normAutofit", "spAutoFit", "noAutofit") } }
+        val look = look0.copy(
+            insets = floatArrayOf((bp("lIns")?.toFloatOrNull() ?: 91440f) / 12700f, (bp("tIns")?.toFloatOrNull() ?: 45720f) / 12700f,
+                (bp("rIns")?.toFloatOrNull() ?: 91440f) / 12700f, (bp("bIns")?.toFloatOrNull() ?: 45720f) / 12700f),
+            fontScale = if (autofit?.localName == "normAutofit") (autofit.getAttribute("fontScale").toFloatOrNull() ?: 100000f) / 100000f else 1f,
+            lineReduce = if (autofit?.localName == "normAutofit") (autofit.getAttribute("lnSpcReduction").toFloatOrNull() ?: 0f) / 100000f else 0f,
+            shrinkToFit = autofit?.localName == "normAutofit",
+            wrap = bp("wrap") != "none",
+        )
+        val fill = (look.fill as? PFill.Solid)?.let { PColor.hex(it.argb) }
+        val line = look.line?.let { PColor.hex(it.argb) }
+        val fontRefColor = style?.childElements()?.firstOrNull { it.localName == "fontRef" }?.let { ctx.colorIn(it) }
         val ph = sp.descendants(PML, "ph").firstOrNull()?.getAttribute("type")?.ifEmpty { "body" }
             ?: if (sp.descendants(PML, "ph").isNotEmpty()) "body" else null
         val isTitle = ph == "title" || ph == "ctrTitle"
         val anchor = (listOfNotNull(txBody) + inherited.mapNotNull { it.childElements().firstOrNull { e -> e.localName == "txBody" } })
             .firstNotNullOfOrNull { it.childElements().firstOrNull { e -> e.localName == "bodyPr" }?.getAttribute("anchor")?.ifEmpty { null } }
             ?: if (isTitle) "ctr" else "t"
-        val paragraphs = txBody?.childElements()?.filter { it.localName == "p" }?.map { p -> paragraph(p, ph, isTitle, inherited, ctx) }.orEmpty()
+        val lst = txBody?.childElements()?.firstOrNull { it.localName == "lstStyle" }
+        val paragraphs = txBody?.childElements()?.filter { it.localName == "p" }?.map { p -> paragraph(p, ph, isTitle, listOfNotNull(lst) + inherited, ctx, fontRefColor) }.orEmpty()
         val id = sp.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id")
         val empty = paragraphs.all { p -> p.runs.all { it.text.isBlank() } }
-        if (empty && fill == null && line == null) {
+        if (empty && look.fill == null && look.line == null && look.custom == null) {
             // Marcador de posición vacío: en edición se muestra "Toca para agregar…", al presentar no se ve.
-            if (ph == null || ph in setOf("dt", "ftr", "sldNum", "hdr")) return null
+            if (decor || ph == null || ph in setOf("dt", "ftr", "sldNum", "hdr")) return null
             val hint = when (ph) { "title", "ctrTitle" -> "Toca para agregar un título"; "subTitle" -> "Toca para agregar un subtítulo"; else -> "Toca para agregar texto" }
-            return SlideItem.Text(frac(t, box), emptyList(), null, null, anchor, id, hint)
+            return SlideItem.Text(frac(t, box), emptyList(), null, null, anchor, id, hint, look = look)
         }
-        return SlideItem.Text(frac(t, box), paragraphs, fill, line, anchor, id, wordArt = txBody?.let { readWordArt(it, paragraphs) })
+        return SlideItem.Text(frac(t, box), paragraphs, fill, line, anchor, if (decor) null else id,
+            wordArt = txBody?.let { readWordArt(it, paragraphs) }, look = look)
+    }
+
+    /** Geometría, relleno, línea y giro de una forma (con el estilo del tema si no los indica). */
+    private fun geometryLook(spPr: Element?, ctx: Ctx, part: String, style: Element?, inherited: List<Element> = emptyList()): ShapeLook {
+        val xfrm = spPr?.childElements()?.firstOrNull { it.localName == "xfrm" }
+        val prst = spPr?.childElements()?.firstOrNull { it.localName == "prstGeom" }
+        val cust = spPr?.childElements()?.firstOrNull { it.localName == "custGeom" }
+        val adj = prst?.descendants(A, "gd")?.mapNotNull { g -> g.getAttribute("fmla").removePrefix("val ").trim().toFloatOrNull() }.orEmpty()
+        // Relleno: el de la forma, el de su marcador heredado o el del estilo del tema
+        var fill: PFill? = ctx.fillIn(spPr, part) ?: inherited.firstNotNullOfOrNull { ctx.fillIn(it, part) }
+        if (fill == null) style?.childElements()?.firstOrNull { it.localName == "fillRef" }?.let { ref ->
+            val idx = ref.getAttribute("idx").toIntOrNull() ?: 0
+            val ph = ctx.colorIn(ref)
+            if (idx > 0) fill = ctx.themeStyle("fillStyleLst", idx - 1)?.let { ctx.fillOf(it, part, ph) } ?: ph?.let { PFill.Solid(it) }
+        }
+        if (fill === NONE) fill = null
+        // Línea
+        val ln = spPr?.childElements()?.firstOrNull { it.localName == "ln" } ?: inherited.firstNotNullOfOrNull { s -> s.childElements().firstOrNull { it.localName == "ln" } }
+        val lnRef = style?.childElements()?.firstOrNull { it.localName == "lnRef" }
+        val refIdx = lnRef?.getAttribute("idx")?.toIntOrNull() ?: 0
+        val themeLn = if (refIdx > 0) ctx.themeStyle("lnStyleLst", refIdx - 1) else null
+        val lnFill = ln?.childElements()?.firstOrNull { it.localName in FILL_NAMES }
+        val lineColor: Int? = when {
+            lnFill?.localName == "noFill" -> null
+            lnFill != null -> (ctx.fillOf(lnFill, part) as? PFill.Solid)?.argb ?: (ctx.fillOf(lnFill, part) as? PFill.Gradient)?.stops?.first()?.second
+            lnRef != null && refIdx > 0 -> ctx.colorIn(lnRef) ?: themeLn?.let { ctx.colorIn(it.childElements().firstOrNull { c -> c.localName == "solidFill" }) }
+            else -> null
+        }
+        val widthEmu = ln?.getAttribute("w")?.toFloatOrNull() ?: themeLn?.getAttribute("w")?.toFloatOrNull() ?: 9525f
+        val dash = (ln ?: themeLn)?.childElements()?.firstOrNull { it.localName == "prstDash" }?.getAttribute("val")?.let { it != "solid" } == true
+        return ShapeLook(
+            geom = prst?.getAttribute("prst")?.ifEmpty { null } ?: "rect", adj = adj,
+            custom = cust?.let { runCatching { customPaths(it) }.getOrNull() },
+            fill = fill, line = lineColor?.let { PLine(it, widthEmu / 12700f, dash) },
+            rotation = (xfrm?.getAttribute("rot")?.toFloatOrNull() ?: 0f) / 60000f,
+            flipH = xfrm?.getAttribute("flipH") == "1", flipV = xfrm?.getAttribute("flipV") == "1",
+        )
+    }
+
+    /** Formas libres (custGeom): sus trazados con líneas, curvas y arcos. */
+    private fun customPaths(cust: Element): List<FreePath> {
+        val list = cust.childElements().firstOrNull { it.localName == "pathLst" } ?: return emptyList()
+        return list.childElements().filter { it.localName == "path" }.map { p ->
+            val w = p.getAttribute("w").toFloatOrNull() ?: 0f; val h = p.getAttribute("h").toFloatOrNull() ?: 0f
+            val ops = ArrayList<PathOp>()
+            var cx = 0f; var cy = 0f
+            fun pts(e: Element) = e.childElements().filter { it.localName == "pt" }.map { (it.getAttribute("x").toFloatOrNull() ?: 0f) to (it.getAttribute("y").toFloatOrNull() ?: 0f) }
+            for (c in p.childElements()) when (c.localName) {
+                "moveTo" -> pts(c).firstOrNull()?.let { ops += PathOp.Move(it.first, it.second); cx = it.first; cy = it.second }
+                "lnTo" -> pts(c).firstOrNull()?.let { ops += PathOp.Line(it.first, it.second); cx = it.first; cy = it.second }
+                "cubicBezTo" -> pts(c).takeIf { it.size == 3 }?.let { q -> ops += PathOp.Cubic(q[0].first, q[0].second, q[1].first, q[1].second, q[2].first, q[2].second); cx = q[2].first; cy = q[2].second }
+                "quadBezTo" -> pts(c).takeIf { it.size == 2 }?.let { q -> ops += PathOp.Quad(q[0].first, q[0].second, q[1].first, q[1].second); cx = q[1].first; cy = q[1].second }
+                "arcTo" -> {
+                    val (arc, end) = Geometry.arc(cx, cy, c.getAttribute("wR").toFloatOrNull() ?: 0f, c.getAttribute("hR").toFloatOrNull() ?: 0f,
+                        (c.getAttribute("stAng").toFloatOrNull() ?: 0f) / 60000f, (c.getAttribute("swAng").toFloatOrNull() ?: 0f) / 60000f)
+                    ops += arc; cx = end.first; cy = end.second
+                }
+                "close" -> ops += PathOp.Close
+            }
+            FreePath(w, h, ops, p.getAttribute("fill") != "none", p.getAttribute("stroke") != "0" && p.getAttribute("stroke") != "false")
+        }
+    }
+
+    /** Celdas de una tabla con su relleno y letra; si no indican color se usa el estilo de tabla habitual de Office. */
+    private fun tableCells(tbl: Element, ctx: Ctx): List<List<PCell>> {
+        val tblPr = tbl.childElements().firstOrNull { it.localName == "tblPr" }
+        val firstRow = tblPr?.getAttribute("firstRow") == "1"
+        val band = tblPr?.getAttribute("bandRow") == "1"
+        val styled = tblPr?.childElements()?.any { it.localName == "tableStyleId" } == true || firstRow || band
+        val accent = ctx.colors["accent1"]?.toLongOrNull(16)?.toInt() ?: 0x4472C4
+        val rows = tbl.childElements().filter { it.localName == "tr" }
+        return rows.mapIndexed { ri, tr ->
+            tr.childElements().filter { it.localName == "tc" }.map { tc ->
+                val tcPr = tc.childElements().firstOrNull { it.localName == "tcPr" }
+                val explicit = ctx.fillIn(tcPr, "")
+                val rPr = tc.descendants(A, "rPr").firstOrNull()
+                val header = styled && firstRow && ri == 0
+                val fill = when {
+                    explicit === NONE -> null
+                    explicit is PFill.Solid -> explicit.argb
+                    header -> PColor.modify(accent, emptyList())
+                    styled && band -> PColor.modify(accent, listOf("tint" to if ((ri - if (firstRow) 1 else 0) % 2 == 0) 40000f else 20000f))
+                    else -> null
+                }
+                val color = rPr?.childElements()?.firstOrNull { it.localName == "solidFill" }?.let { ctx.colorIn(it) }
+                    ?: if (header) 0xFFFFFFFF.toInt() else null
+                PCell(
+                    tc.descendants(A, "p").joinToString("\n") { p -> p.descendants(A, "t").joinToString("") { it.textContent ?: "" } },
+                    fill, color, rPr?.getAttribute("b") == "1" || header, (rPr?.getAttribute("sz")?.toFloatOrNull() ?: 1800f) / 100f,
+                    tc.descendants(A, "pPr").firstOrNull()?.getAttribute("algn")?.ifEmpty { null } ?: "l",
+                    tc.getAttribute("gridSpan").toIntOrNull() ?: 1, tc.getAttribute("hMerge") == "1" || tc.getAttribute("vMerge") == "1",
+                )
+            }
+        }
     }
 
     /** Un cuadro de texto es WordArt si sus letras tienen degradado, contorno o sombra. */
@@ -333,7 +569,7 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         return WordArtInfo(text, size, style, f1, f2, outline, shadow)
     }
 
-    private fun paragraph(p: Element, ph: String?, isTitle: Boolean, inherited: List<Element>, ctx: Ctx): PPara {
+    private fun paragraph(p: Element, ph: String?, isTitle: Boolean, inherited: List<Element>, ctx: Ctx, fontRefColor: Int? = null): PPara {
         val pPr = p.childElements().firstOrNull { it.localName == "pPr" }
         val lvl = pPr?.getAttribute("lvl")?.toIntOrNull() ?: 0
         val lvlName = "lvl${lvl + 1}pPr"
@@ -342,7 +578,8 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         for (e in inherited) e.descendants(A, lvlName).firstOrNull()?.let { defaults.add(it) }
         val txStyles = ctx.master?.descendants(PML, "txStyles")?.firstOrNull()
         val styleName = when { isTitle -> "titleStyle"; ph != null -> "bodyStyle"; else -> "otherStyle" }
-        txStyles?.childElements()?.firstOrNull { it.localName == styleName }?.childElements()?.firstOrNull { it.localName == lvlName }?.let { defaults.add(it) }
+        val masterLvl = txStyles?.childElements()?.firstOrNull { it.localName == styleName }?.childElements()?.firstOrNull { it.localName == lvlName }
+        masterLvl?.let { defaults.add(it) }
         val defRPr = defaults.mapNotNull { d -> d.childElements().firstOrNull { it.localName == "defRPr" } }
 
         fun size(r: Element?): Float {
@@ -351,19 +588,45 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         }
         fun flag(r: Element?, name: String): Boolean =
             (r?.getAttribute(name)?.ifEmpty { null } ?: defRPr.firstNotNullOfOrNull { it.getAttribute(name).ifEmpty { null } }).let { it == "1" || it == "true" }
-        fun colorOf(r: Element?): String? =
-            r?.childElements()?.firstOrNull { it.localName == "solidFill" }?.let { ctx.color(it) }
-                ?: defRPr.firstNotNullOfOrNull { d -> d.childElements().firstOrNull { it.localName == "solidFill" }?.let { ctx.color(it) } }
-                ?: ctx.colors["dk1"]
+        // Color: el del trozo, el de los estilos heredados, el del estilo de la forma o el del texto del tema
+        val inheritedDefs = defaults.filter { it !== masterLvl }.mapNotNull { d -> d.childElements().firstOrNull { it.localName == "defRPr" } }
+        val masterDef = masterLvl?.childElements()?.firstOrNull { it.localName == "defRPr" }
+        fun argbOf(r: Element?): Int =
+            r?.childElements()?.firstOrNull { it.localName == "solidFill" }?.let { ctx.colorIn(it) }
+                ?: inheritedDefs.firstNotNullOfOrNull { d -> d.childElements().firstOrNull { it.localName == "solidFill" }?.let { ctx.colorIn(it) } }
+                ?: fontRefColor
+                ?: masterDef?.childElements()?.firstOrNull { it.localName == "solidFill" }?.let { ctx.colorIn(it) }
+                ?: ctx.argbOf(p.ownerDocument.createElementNS(A, "a:schemeClr").apply { setAttribute("val", "tx1") })
+                ?: 0xFF000000.toInt()
+        fun fontOf(r: Element?): String =
+            ctx.font(r?.childElements()?.firstOrNull { it.localName == "latin" }?.getAttribute("typeface"))
+                ?: defRPr.firstNotNullOfOrNull { d -> ctx.font(d.childElements().firstOrNull { it.localName == "latin" }?.getAttribute("typeface")) }
+                ?: if (isTitle) ctx.majorFont else ctx.minorFont
 
         val runs = p.childElements().filter { it.localName == "r" || it.localName == "fld" || it.localName == "br" }.map { r ->
             if (r.localName == "br") PRun("\n", size(null), false, false, false, null)
             else {
                 val rPr = r.childElements().firstOrNull { it.localName == "rPr" }
+                val c = argbOf(rPr)
                 PRun(r.childElements().firstOrNull { it.localName == "t" }?.textContent ?: "", size(rPr), flag(rPr, "b"), flag(rPr, "i"),
-                    (rPr?.getAttribute("u") ?: "").let { it.isNotEmpty() && it != "none" }, colorOf(rPr))
+                    (rPr?.getAttribute("u") ?: "").let { it.isNotEmpty() && it != "none" }, PColor.hex(c),
+                    fontOf(rPr), c, (rPr?.getAttribute("strike") ?: "").let { it.isNotEmpty() && it != "noStrike" },
+                    (rPr?.getAttribute("baseline")?.toIntOrNull() ?: 0) / 1000)
             }
         }
+        // Espacios, interlineado y sangrías (del párrafo o heredados)
+        val chain = listOfNotNull(pPr) + defaults
+        fun spc(name: String): Pair<Float?, Float?> {
+            val e = chain.firstNotNullOfOrNull { c -> c.childElements().firstOrNull { it.localName == name } } ?: return null to null
+            val pts = e.childElements().firstOrNull { it.localName == "spcPts" }?.getAttribute("val")?.toFloatOrNull()?.div(100f)
+            val pct = e.childElements().firstOrNull { it.localName == "spcPct" }?.getAttribute("val")?.toFloatOrNull()?.div(100000f)
+            return pts to pct
+        }
+        val firstSize = runs.firstOrNull()?.sizePt ?: size(null)
+        val (befPts, befPct) = spc("spcBef"); val (aftPts, aftPct) = spc("spcAft"); val (lnPts, lnPct) = spc("lnSpc")
+        fun emuAttr(name: String) = chain.firstNotNullOfOrNull { it.getAttribute(name).toFloatOrNull() }?.div(12700f)
+        val buClr = chain.firstNotNullOfOrNull { c -> c.childElements().firstOrNull { it.localName == "buClr" } }?.let { ctx.colorIn(it) }
+        val buFont = chain.firstNotNullOfOrNull { c -> c.childElements().firstOrNull { it.localName == "buFont" }?.getAttribute("typeface")?.ifEmpty { null } }
         val algn = pPr?.getAttribute("algn")?.ifEmpty { null } ?: defaults.firstNotNullOfOrNull { it.getAttribute("algn").ifEmpty { null } }
             ?: "l"
         val noBullet = pPr?.childElements()?.any { it.localName == "buNone" } == true
@@ -371,7 +634,10 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             ?: if (pPr?.childElements()?.any { it.localName == "buAutoNum" } == true) "•"
             else defaults.firstNotNullOfOrNull { d -> d.childElements().firstOrNull { it.localName == "buChar" }?.getAttribute("char") }
         val bullet = if (noBullet || isTitle || runs.isEmpty() || ph == "ctrTitle" || ph == "subTitle") null else bulletChar?.let { mapBullet(it) }
-        return PPara(runs, algn, bullet, lvl)
+        return PPara(runs, algn, bullet, lvl,
+            marLPt = emuAttr("marL"), indentPt = emuAttr("indent"),
+            spcBefPt = befPts ?: befPct?.let { it * firstSize * 1.2f }, spcAftPt = aftPts ?: aftPct?.let { it * firstSize * 1.2f },
+            lineSpacing = lnPct, lineExactPt = lnPts, bulletArgb = buClr, bulletFont = buFont)
     }
 
     private fun mapBullet(c: String): String = when {
@@ -1019,6 +1285,10 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
 
     override fun close() = pkg.close()
 }
+
+/** "Sin relleno" indicado expresamente (distinto de no indicar nada). */
+private val NONE = PFill.Solid(0)
+private val FILL_NAMES = setOf("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill")
 
 private val PRESET = mapOf("black" to "000000", "white" to "FFFFFF", "red" to "FF0000", "blue" to "0000FF", "green" to "008000",
     "yellow" to "FFFF00", "gray" to "808080", "orange" to "FFA500")

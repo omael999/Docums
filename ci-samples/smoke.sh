@@ -143,6 +143,11 @@ new_features() {
   tap_text "Aceptar"; sleep 2; shot "${1}n6_pdf_como_escribe_b"
   adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 250; sleep 2; shot "${1}n7_pdf_como_escribe_c"
   adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
+  # Presenta: diapositivas con tema, degradados, formas, viñetas y tabla (como en PowerPoint)
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Tema.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation
+  sleep 10; shot "${1}p1_tema"
+  for k in 2 3 4; do adb shell input swipe $(( W / 2 )) $(( H * 75 / 100 )) $(( W / 2 )) $(( H * 45 / 100 )) 400; sleep 3; shot "${1}p${k}_tema"; done
   # Convertir a PDF desde la lista: presentación, hoja de cálculo y documento
   for d in P.pptx F.xlsx A.docx; do
     adb shell am force-stop $PKG
@@ -184,6 +189,7 @@ else
   adb shell am force-stop $PKG; adb shell am start -W -n $PKG/.app.MainActivity; sleep 6; shot "3h_inicio"
   open_doc "3h_escribe" A.docx application/vnd.openxmlformats-officedocument.wordprocessingml.document
   open_doc "3h_presenta" P.pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
+  open_doc "3h_tema" Tema.pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
   open_doc "3h_calcula" F.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
   adb shell settings put system user_rotation 0
   sleep 2

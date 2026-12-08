@@ -88,100 +88,14 @@ object OfficePdf {
                 val slide = deck.readSlide(i)
                 val page = pdf.startPage(PdfDocument.PageInfo.Builder(w.toInt(), h.toInt(), i + 1).create())
                 val c = page.canvas
-                val bg = color(slide.backgroundHex, 0xFFFFFFFF.toInt())
-                c.drawColor(bg)
-                for (item in slide.items) {
-                    val r = RectF(item.frame.x * w, item.frame.y * h, (item.frame.x + item.frame.w) * w, (item.frame.y + item.frame.h) * h)
-                    runCatching { drawSlideItem(c, item, r, bg, deck) }
-                }
+                // Mismo dibujo que en pantalla (fondos, formas, degradados, letras y sangrías de PowerPoint)
+                val cache = HashMap<String, Bitmap?>()
+                SlideRenderer.drawSlide(c, slide, w, h, w, h) { part -> cache.getOrPut(part) { runCatching { decode(deck.readPart(part)) }.getOrNull() } }
+                cache.values.forEach { it?.recycle() }
                 pdf.finishPage(page)
             }
             pdf.writeTo(out)
         } finally { pdf.close() }
-    }
-
-    private fun drawSlideItem(c: Canvas, item: SlideItem, r: RectF, bg: Int, deck: PptxDeck) {
-        when (item) {
-            is SlideItem.Picture -> decode(deck.readPart(item.part))?.let { b ->
-                c.drawBitmap(b, null, r, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)); b.recycle()
-            }
-            is SlideItem.Media -> {
-                val poster = item.poster?.let { runCatching { decode(deck.readPart(it)) }.getOrNull() }
-                if (poster != null) { c.drawBitmap(poster, null, r, Paint(Paint.FILTER_BITMAP_FLAG)); poster.recycle() }
-                else c.drawRect(r, Paint().apply { color = 0xFF263238.toInt() })
-                // Símbolo de reproducir
-                val s = min(r.width(), r.height()) * 0.18f
-                val p = Path().apply { moveTo(r.centerX() - s / 2, r.centerY() - s * 0.6f); lineTo(r.centerX() + s * 0.6f, r.centerY()); lineTo(r.centerX() - s / 2, r.centerY() + s * 0.6f); close() }
-                c.drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xDDFFFFFF.toInt() })
-            }
-            is SlideItem.Table -> {
-                val rows = item.rows.size.coerceAtLeast(1); val cols = item.rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
-                val cw = r.width() / cols; val rh = r.height() / rows
-                val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.75f; color = 0xFF7F7F7F.toInt() }
-                val head = Paint().apply { color = 0xFFDDE5F1.toInt() }
-                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = (rh * 0.45f).coerceIn(6f, 18f); color = 0xFF000000.toInt() }
-                item.rows.forEachIndexed { ri, row ->
-                    for (ci in 0 until cols) {
-                        val cell = RectF(r.left + ci * cw, r.top + ri * rh, r.left + (ci + 1) * cw, r.top + (ri + 1) * rh)
-                        if (ri == 0) c.drawRect(cell, head)
-                        c.drawRect(cell, line)
-                        val t = row.getOrNull(ci).orEmpty()
-                        if (t.isNotEmpty()) {
-                            tp.typeface = if (ri == 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                            val l = DocPaginator.staticLayout(t, tp, (cw - 6).toInt().coerceAtLeast(4), Layout.Alignment.ALIGN_NORMAL, 1f, false)
-                            c.save(); c.clipRect(cell); c.translate(cell.left + 3, cell.top + (rh - l.height) / 2); l.draw(c); c.restore()
-                        }
-                    }
-                }
-            }
-            is SlideItem.Text -> {
-                item.fillHex?.let { c.drawRect(r, Paint().apply { color = color(it, 0) }) }
-                item.lineHex?.let { c.drawRect(r, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f; color = color(it, 0xFF000000.toInt()) }) }
-                val boxBg = item.fillHex?.let { color(it, bg) } ?: bg
-                val defColor = if (isDark(boxBg)) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
-                val art = item.wordArt
-                val sb = SpannableStringBuilder()
-                if (art != null) {
-                    sb.append(art.text)
-                    sb.setSpan(AbsoluteSizeSpan(art.sizePt.toInt().coerceIn(4, 400)), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(StyleSpan(Typeface.BOLD), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(ForegroundColorSpan(color(art.fillHex, 0xFF2B579A.toInt())), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    sb.setSpan(AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                } else for ((pi, p) in item.paragraphs.withIndex()) {
-                    if (pi > 0) sb.append('\n')
-                    val start = sb.length
-                    val bullet = p.bullet
-                    if (bullet != null) sb.append(bullet).append("  ")
-                    for (run in p.runs) {
-                        val s = sb.length
-                        sb.append(run.text)
-                        val e = sb.length
-                        if (e > s) {
-                            sb.setSpan(AbsoluteSizeSpan(run.sizePt.toInt().coerceIn(4, 400)), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (run.bold && run.italic) sb.setSpan(StyleSpan(Typeface.BOLD_ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            else if (run.bold) sb.setSpan(StyleSpan(Typeface.BOLD), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            else if (run.italic) sb.setSpan(StyleSpan(Typeface.ITALIC), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            if (run.underline) sb.setSpan(UnderlineSpan(), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                            sb.setSpan(ForegroundColorSpan(color(run.colorHex, defColor)), s, e, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        }
-                    }
-                    if (sb.length == start) sb.append(' ')
-                    val size = p.runs.firstOrNull()?.sizePt ?: 18f
-                    if (bullet != null && p.runs.isEmpty()) sb.setSpan(AbsoluteSizeSpan(size.toInt()), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    val align = when (p.align) { "ctr" -> Layout.Alignment.ALIGN_CENTER; "r" -> Layout.Alignment.ALIGN_OPPOSITE; else -> Layout.Alignment.ALIGN_NORMAL }
-                    sb.setSpan(AlignmentSpan.Standard(align), start, sb.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
-                    if (p.level > 0) sb.setSpan(LeadingMarginSpan.Standard((p.level * size * 1.5f).toInt()), start, sb.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
-                }
-                if (sb.isBlank()) return
-                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 18f; color = defColor }
-                val padX = 7.2f; val padY = 3.6f
-                val layout = DocPaginator.staticLayout(sb, tp, (r.width() - 2 * padX).toInt().coerceAtLeast(8), Layout.Alignment.ALIGN_NORMAL, 0.95f, false)
-                val free = r.height() - 2 * padY - layout.height
-                val top = when (item.anchor) { "ctr" -> r.top + padY + free / 2; "b" -> r.top + padY + free; else -> r.top + padY }
-                c.save(); c.translate(r.left + padX, top); layout.draw(c); c.restore()
-            }
-            is SlideItem.Placeholder -> {}   // los marcadores vacíos no se imprimen
-        }
     }
 
     // ================================================================== Calcula
