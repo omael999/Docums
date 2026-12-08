@@ -49,6 +49,16 @@ long_text() {
   X=$(( ($1 + $3) / 2 )); Y=$(( ($2 + $4) / 2 ))
   adb shell input swipe $X $Y $X $Y 900
 }
+# Límites (x1 y1 x2 y2) del elemento con esa descripción
+bounds_desc() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  adb shell cat /sdcard/ui.xml | grep -o "content-desc=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | tr '[],' '   '
+}
+tap_desc() {
+  read -r X1 Y1 X2 Y2 <<< "$(bounds_desc "$1")"
+  [ -z "$X1" ] && { echo "no encontrado: $1"; return 0; }
+  adb shell input tap $(( (X1 + X2) / 2 )) $(( (Y1 + Y2) / 2 ))
+}
 open_doc() {
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/$2" -t "$3"
   sleep 9; shot "$1"; adb shell input keyevent 4; sleep 2
@@ -143,6 +153,22 @@ new_features() {
   tap_text "Aceptar"; sleep 2; shot "${1}n6_pdf_como_escribe_b"
   adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 250; sleep 2; shot "${1}n7_pdf_como_escribe_c"
   adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
+  # PDF: tocar una imagen la selecciona con controladores (mover, escalar, girar) en lugar de abrir un texto
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Imagen.pdf" -t application/pdf
+  sleep 10
+  read -r X1 Y1 X2 Y2 <<< "$(bounds_desc "Página 1")"
+  if [ -n "$X1" ]; then
+    PW=$(( X2 - X1 )); PH=$(( Y2 - Y1 ))
+    px() { echo $(( X1 + PW * $1 / 1000 )); }; py() { echo $(( Y1 + PH * $1 / 1000 )); }
+    adb shell input tap $(px 500) $(py 380); sleep 3; shot "${1}i1_pdf_imagen_seleccionada"
+    adb shell input swipe $(px 899) $(py 570) $(px 760) $(py 480) 700; sleep 2; shot "${1}i2_pdf_imagen_escalada"
+    adb shell input swipe $(px 430) $(py 330) $(px 480) $(py 520) 700; sleep 2; shot "${1}i3_pdf_imagen_movida"
+    tap_desc "Girar 90°"; sleep 2; shot "${1}i4_pdf_imagen_girada"
+    tap_desc "Listo"; sleep 2; shot "${1}i5_pdf_imagen_lista"
+    adb shell input tap $(px 300) $(py 95); sleep 3; shot "${1}i6_pdf_texto_sobre_imagen"
+    tap_desc "Guardar"; sleep 8; shot "${1}i7_pdf_imagen_guardada"
+  fi
   # Presenta: diapositivas con tema, degradados, formas, viñetas y tabla (como en PowerPoint)
   adb shell am force-stop $PKG
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Tema.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation

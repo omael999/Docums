@@ -59,7 +59,9 @@ sealed class PdfEdit(val page: Int) {
     class Text(page: Int, val x: Float, val y: Float, val text: String, val sizePt: Float = 12f, val rgb: Int = 0x1A1A1A,
                val group: String? = null, val bold: Boolean = false, val italic: Boolean = false, val serif: Boolean = false) : PdfEdit(page)
     /** Imagen: [w] y [h] en fracciones del ancho y alto de la página ([h] null = mantener la proporción). */
-    class Image(page: Int, val x: Float, val y: Float, val w: Float, val file: File, val h: Float? = null) : PdfEdit(page)
+    class Image(page: Int, val x: Float, val y: Float, val w: Float, val file: File, val h: Float? = null, val rot: Float = 0f) : PdfEdit(page)
+    /** Imagen del propio PDF movida, escalada o girada ([geom] en puntos; null = borrada). */
+    class MoveImage(page: Int, val image: PdfPageImage, val geom: ImgGeom?) : PdfEdit(page)
     /** WordArt: texto decorado con el estilo de la galería, esquina superior izquierda en (x, y). */
     class WordArt(page: Int, val x: Float, val y: Float, val text: String, val style: com.docufusion.core.office.WordArtStyle,
                   val sizePt: Float) : PdfEdit(page)
@@ -381,6 +383,13 @@ class PdfTools(private val tempDir: File) {
     fun textLines(input: File, password: String?, pageIndex: Int): List<PdfTextLine> =
         load(input, password).use { doc -> PdfTextEditor.lines(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1)) }
 
+    /** Imágenes del propio PDF en una página (para seleccionarlas, moverlas, escalarlas o girarlas). */
+    fun pageImages(input: File, password: String?, pageIndex: Int): List<PdfPageImage> =
+        load(input, password).use { doc -> PdfImages.list(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1)) }
+
+    fun imageBitmap(input: File, password: String?, pageIndex: Int, id: Int): Bitmap? =
+        load(input, password).use { doc -> PdfImages.bitmap(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1), id) }
+
     /** Aplica todas las ediciones en una sola pasada y guarda el resultado en [output]. */
     fun applyEdits(input: File, password: String?, output: File, edits: List<PdfEdit>) = editAndSave(input, password, output) { doc ->
         val font by lazy { loadFont(doc) }
@@ -393,8 +402,11 @@ class PdfTools(private val tempDir: File) {
             if (replaced.isNotEmpty()) PdfTextEditor.replace(
                 doc, pi, replaced.associate { it.line.id to it.text }, replaced.associate { it.line.id to it.line.text },
             ) { font }
+            // Imágenes del PDF movidas o borradas (solo cuenta el último cambio de cada una)
+            val moves = list.filterIsInstance<PdfEdit.MoveImage>().associateBy { it.image.id }.values
+            if (moves.isNotEmpty()) PdfImages.apply(doc, pi, moves.map { PdfImages.Change(it.image.id, it.image.key, it.geom) })
             val notes = list.filterIsInstance<PdfEdit.Note>()
-            val drawn = list.filter { it !is PdfEdit.Note && it !is PdfEdit.ReplaceText }
+            val drawn = list.filter { it !is PdfEdit.Note && it !is PdfEdit.ReplaceText && it !is PdfEdit.MoveImage }
             if (drawn.isNotEmpty()) PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
                 for (e in drawn) {
                     cs.saveGraphicsState()
@@ -426,7 +438,13 @@ class PdfTools(private val tempDir: File) {
                             bmp.recycle()
                             val iw = e.w * w
                             val ih = e.h?.let { it * h } ?: (iw * img.height / img.width)
-                            cs.drawImage(img, e.x * w, h - e.y * h - ih, iw, ih)
+                            if (e.rot != 0f) {
+                                // Girada alrededor de su centro (en el sentido de las agujas del reloj, como se ve)
+                                val cx = e.x * w + iw / 2; val cy = h - e.y * h - ih / 2
+                                cs.transform(Matrix.getTranslateInstance(cx, cy))
+                                cs.transform(Matrix.getRotateInstance(Math.toRadians(-e.rot.toDouble()), 0f, 0f))
+                                cs.drawImage(img, -iw / 2, -ih / 2, iw, ih)
+                            } else cs.drawImage(img, e.x * w, h - e.y * h - ih, iw, ih)
                         }
                         is PdfEdit.WordArt -> drawWordArt(cs, doc, e, w, h) { font }
                         is PdfEdit.Stamp -> {
@@ -441,7 +459,7 @@ class PdfTools(private val tempDir: File) {
                             cs.beginText(); cs.setFont(font, size); cs.newLineAtOffset(bx + size * 0.6f, top - size * 1.32f)
                             cs.showText(text); cs.endText()
                         }
-                        is PdfEdit.Note, is PdfEdit.ReplaceText -> {}
+                        is PdfEdit.Note, is PdfEdit.ReplaceText, is PdfEdit.MoveImage -> {}
                     }
                     cs.restoreGraphicsState()
                 }

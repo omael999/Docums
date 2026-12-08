@@ -126,6 +126,10 @@ import com.docufusion.app.ui.theme.AppTheme
 import com.docufusion.app.ui.theme.bar
 import com.docufusion.app.ui.theme.tone
 import com.docufusion.core.pdf.PdfEdit
+import com.docufusion.core.pdf.ImgGeom
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.key
+import com.docufusion.core.pdf.PdfPageImage
 import com.docufusion.core.pdf.PdfTextLine
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.text.font.FontFamily
@@ -142,14 +146,20 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class SignTool(val label: String, val hint: String) {
-    EDIT("Escribir", "Toca el texto y escribe directamente, como en Escribe. Toca un espacio vacío para añadir texto nuevo."),
+    EDIT("Escribir", "Toca el texto y escribe directamente, como en Escribe. Toca una imagen para moverla, cambiar su tamaño o girarla, y un espacio vacío para añadir texto nuevo."),
     TEXT("Texto nuevo", "Toca donde quieras escribir y escribe directamente"),
     SIGN("Firma", "Toca donde quieras poner tu firma"),
     HIGHLIGHT("Resaltar", "Arrastra el dedo sobre lo que quieras resaltar"),
     NOTE("Nota", "Toca donde quieras dejar un comentario"),
     STAMP("Sello", "Toca donde quieras poner el sello"),
-    IMAGE("Imagen", "Toca donde quieras poner una imagen; tócala después para ajustar tamaño y posición"),
+    IMAGE("Imagen", "Toca una imagen para moverla, cambiar su tamaño o girarla; toca un espacio vacío para insertar una nueva"),
     WORDART("ArteLetra", "Toca donde quieras poner el ArteLetra; tócalo después para moverlo"),
+}
+
+/** Imagen seleccionada: una del propio PDF o una añadida en la app. */
+sealed class ImageSel(val page: Int) {
+    class Own(val img: PdfPageImage) : ImageSel(img.page)
+    class Added(val edit: PdfEdit.Image) : ImageSel(edit.page)
 }
 
 class FillSignViewModel(app: Application) : AndroidViewModel(app) {
@@ -217,7 +227,73 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         if (i >= 0) edits[i] = new
     }
 
+    // ------------------------------------------------------------------ imágenes
+
+    /** Imágenes del propio PDF en cada página. */
+    val images = mutableStateMapOf<Int, List<PdfPageImage>>()
+    private val loadingImages = HashSet<Int>()
+    var selImage by mutableStateOf<ImageSel?>(null)
+    private val ownBitmaps = HashMap<String, Bitmap?>()
+
+    fun loadImages(page: Int) {
+        val f = file ?: return
+        if (images.containsKey(page) || !loadingImages.add(page)) return
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.IO) { runCatching { tools.pageImages(f, password, page) }.getOrDefault(emptyList()) }
+            if (file == f) images[page] = list
+            loadingImages.remove(page)
+        }
+    }
+
+    suspend fun ownBitmap(img: PdfPageImage): Bitmap? {
+        val k = "${img.page}:${img.id}:${file?.absolutePath}"
+        if (ownBitmaps.containsKey(k)) return ownBitmaps[k]
+        val f = file ?: return null
+        val b = withContext(Dispatchers.IO) { runCatching { tools.imageBitmap(f, password, img.page, img.id) }.getOrNull() }
+        ownBitmaps[k] = b
+        return b
+    }
+
+    /** Último cambio de una imagen del PDF (null = sin cambios). */
+    fun ownChange(img: PdfPageImage): PdfEdit.MoveImage? =
+        edits.lastOrNull { it is PdfEdit.MoveImage && it.page == img.page && it.image.id == img.id } as PdfEdit.MoveImage?
+
+    /** Dónde está ahora una imagen del PDF (null = borrada). */
+    fun ownGeom(img: PdfPageImage): ImgGeom? = ownChange(img).let { if (it == null) img.geom else it.geom }
+
+    fun moveOwn(img: PdfPageImage, g: ImgGeom?) {
+        if (g != null && g == ownGeom(img)) return
+        edits.add(PdfEdit.MoveImage(img.page, img, g))
+        if (g == null) selImage = null
+    }
+
+    /** Geometría (en puntos) de una imagen añadida en la app. */
+    fun addedGeom(e: PdfEdit.Image, pageW: Float, pageH: Float, aspect: Float?): ImgGeom {
+        val w = e.w * pageW
+        val h = e.h?.let { it * pageH } ?: (w / (aspect ?: 1f))
+        return ImgGeom(e.x * pageW + w / 2, e.y * pageH + h / 2, w, h, e.rot)
+    }
+
+    fun moveAdded(e: PdfEdit.Image, g: ImgGeom, pageW: Float, pageH: Float) {
+        val n = PdfEdit.Image(e.page, (g.cx - g.w / 2) / pageW, (g.cy - g.h / 2) / pageH, g.w / pageW, e.file, g.h / pageH, g.rot)
+        replaceEdit(e, n)
+        if ((selImage as? ImageSel.Added)?.edit === e) selImage = ImageSel.Added(n)
+    }
+
+    /** Selecciona la imagen del PDF que hay bajo el dedo ([pos] en fracciones de la página). */
+    fun selectImageAt(page: Int, pos: Offset, pageSize: Pair<Float, Float>): Boolean {
+        val x = pos.x * pageSize.first; val y = pos.y * pageSize.second
+        val hit = images[page].orEmpty().mapNotNull { img -> ownGeom(img)?.let { img to it } }
+            .filter { (_, g) -> g.contains(x, y, 2f) }
+            .minByOrNull { (_, g) -> g.w * g.h }
+            ?: return false
+        commitActive()
+        selImage = ImageSel.Own(hit.first)
+        return true
+    }
+
     fun loadLines(page: Int) {
+        loadImages(page)
         val f = file ?: return
         if (lines.containsKey(page) || !loadingLines.add(page)) return
         viewModelScope.launch {
@@ -257,6 +333,8 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
             activeHeight = p.bottom - p.y
             return
         }
+        // Una imagen: se selecciona (con sus controladores) en lugar de abrir un texto nuevo encima
+        if (tool == SignTool.EDIT && selectImageAt(page, pos, pageSize)) return
         // ¿Un texto nuevo que ya se había escrito? Se vuelve a editar
         val existing = edits.lastOrNull { e ->
             e is PdfEdit.Text && e.page == page && e.group?.startsWith("t") == true && run {
@@ -286,6 +364,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
     /** Deshace el último cambio (todo un párrafo escrito cuenta como uno). */
     fun undo() {
         if (active != null) { active = null; return }
+        selImage = null
         val last = edits.lastOrNull() ?: return
         val g = groupOf(last)
         if (g != null) { edits.removeAll { groupOf(it) == g }; paraText.remove(g) } else edits.removeAt(edits.size - 1)
@@ -318,7 +397,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
                 val wroteOriginal = target != null && runCatching { files.exportTo(out, target) }.isSuccess
                 onDone(out)
                 if (wroteOriginal) {
-                    edits.clear(); paraText.clear(); paraCache.clear(); active = null
+                    edits.clear(); paraText.clear(); paraCache.clear(); active = null; selImage = null; images.clear(); ownBitmaps.clear()
                     file = out; loaded = out.absolutePath
                     open(null)
                     saved = "Guardado en \"$name\""
@@ -353,7 +432,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { files.tryPersistPermission(target) }
                     uri = target; name = files.displayName(target)
                     onDone(out)
-                    edits.clear(); paraText.clear(); paraCache.clear(); active = null
+                    edits.clear(); paraText.clear(); paraCache.clear(); active = null; selImage = null; images.clear(); ownBitmaps.clear()
                     file = out; loaded = out.absolutePath
                     open(null)
                     saved = "Guardado en \"$name\""
@@ -554,8 +633,8 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
             val n = PdfEdit.WordArt(e.page, e.x, e.y, t, st, sz); vm.replaceEdit(e, n); placing = n; restyle = false
         } else PdfPlaceDialog(e, pw, ph,
             onDismiss = { placing = null },
-            onApply = { n -> vm.replaceEdit(e, n); placing = null },
-            onDelete = { vm.edits.remove(e); placing = null },
+            onApply = { n -> vm.replaceEdit(e, n); placing = null; vm.selImage = null },
+            onDelete = { vm.edits.remove(e); placing = null; vm.selImage = null },
             onRestyle = if (e is PdfEdit.WordArt) ({ restyle = true }) else null)
     }
     if (vm.needsPassword) PasswordDialog(vm.name, onConfirm = { vm.open(it) }, onDismiss = { vm.needsPassword = false; app.back() })
@@ -616,6 +695,11 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragNow by remember { mutableStateOf<Offset?>(null) }
     if (vm.tool == SignTool.EDIT) LaunchedEffect(index, vm.thumbs) { vm.loadLines(index) }
+    LaunchedEffect(index, vm.thumbs) { vm.loadImages(index) }
+    // Posición de la imagen seleccionada mientras se arrastra
+    var live by remember { mutableStateOf<ImgGeom?>(null) }
+    val sel = vm.selImage?.takeIf { it.page == index }
+    LaunchedEffect(sel) { live = null }
     val pageSize = sizePt ?: (595f to 842f)
     val signatureBmp by produceState<Bitmap?>(null, vm.signature) {
         value = vm.signature?.let { f -> withContext(Dispatchers.IO) { BitmapFactory.decodeFile(f.absolutePath) } }
@@ -642,6 +726,9 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                         )
                     } else detectTapGestures { p ->
                         val o = Offset(p.x / size.width, p.y / size.height)
+                        // Con una imagen seleccionada, tocar fuera solo la deselecciona (como en Word)
+                        if (vm.selImage != null) { vm.selImage = null; return@detectTapGestures }
+                        if (vm.tool == SignTool.IMAGE && vm.selectImageAt(index, o, sizePt ?: (595f to 842f))) return@detectTapGestures
                         if (vm.tool == SignTool.EDIT || vm.tool == SignTool.TEXT) vm.tapToWrite(index, o, sizePt ?: (595f to 842f)) else onTap(o)
                     }
                 },
@@ -650,6 +737,27 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
             val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
             val ptToPx = sizePt?.let { wPx / it.first } ?: (wPx / 595f)
             bmp?.let { Image(it.asImageBitmap(), "Página ${index + 1}", Modifier.fillMaxSize()) }
+            // Imágenes del PDF movidas, giradas o borradas: se tapa su sitio original y se dibujan en el nuevo
+            for (img in vm.images[index].orEmpty()) key(img.id) {
+                val selected = (sel as? ImageSel.Own)?.img?.id == img.id
+                val now = if (selected && live != null) live else vm.ownGeom(img)
+                val changed = vm.ownChange(img) != null || (selected && live != null)
+                if (changed) {
+                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                    val cs = img.geom.corners()
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(cs[0].first * ptToPx, cs[0].second * ptToPx)
+                        for (i in 1..3) lineTo(cs[i].first * ptToPx, cs[i].second * ptToPx)
+                        close()
+                    }
+                    drawPath(path, Color.White)
+                }
+                if (now != null) {
+                    val ib by produceState<Bitmap?>(null, img.id, vm.file) { value = vm.ownBitmap(img) }
+                    ib?.let { PlacedBitmap(it, now, ptToPx, "Imagen movida") }
+                }
+                }
+            }
             // Coincidencias de "Buscar"
             for (l in vm.searchHits[index].orEmpty()) {
                 Box(Modifier.offset { IntOffset((l.x * wPx).roundToInt() - 2, (l.y * hPx).roundToInt() - 2) }
@@ -697,15 +805,15 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                             else withContext(Dispatchers.IO) { runCatching { decodePreview(e.file) }.getOrNull() }
                         }
                         img?.let { s ->
-                            val wDp = with(density) { (e.w * wPx).toDp() }
-                            val hDp = with(density) { (e.h?.let { it * hPx } ?: (e.w * wPx * s.height / s.width)).toDp() }
-                            Image(s.asImageBitmap(), if (e.file == vm.signature) "Firma" else "Imagen",
-                                Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }.size(wDp, hDp)
-                                    .clickable { onPlace(e) }, contentScale = androidx.compose.ui.layout.ContentScale.FillBounds)
+                            val selected = (sel as? ImageSel.Added)?.edit === e
+                            val g = if (selected && live != null) live!! else vm.addedGeom(e, pageSize.first, pageSize.second, s.width.toFloat() / s.height)
+                            PlacedBitmap(s, g, ptToPx, if (e.file == vm.signature) "Firma" else "Imagen",
+                                Modifier.clickable { vm.commitActive(); vm.selImage = ImageSel.Added(e) })
                         }
                     }
                     is PdfEdit.WordArt -> com.docufusion.app.ui.common.WordArtText(e.text, with(density) { (e.sizePt * ptToPx).toSp() }, e.style,
                         Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }.clickable { onPlace(e) })
+                    is PdfEdit.MoveImage -> {}   // se dibuja con las imágenes del PDF
                     is PdfEdit.Note -> Box(Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }
                         .size(with(density) { (24 * ptToPx).toDp() }).background(Color(0xFFFFD84D), RoundedCornerShape(4.dp)),
                         contentAlignment = Alignment.Center) { Icon(Icons.Filled.StickyNote2, e.text, tint = Color(0xFF6B4E00)) }
@@ -745,11 +853,47 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                 )
                 LaunchedEffect(act.group) { runCatching { focus.requestFocus() } }
             }
+            // Imagen seleccionada: controladores para mover, escalar y girar
+            when (val s = sel) {
+                is ImageSel.Own -> vm.ownGeom(s.img)?.let { g0 ->
+                    ImageHandles(live ?: g0, ptToPx, wPx,
+                        onLive = { live = it },
+                        onCommit = { vm.moveOwn(s.img, it); live = null },
+                        onDelete = { vm.moveOwn(s.img, null) },
+                        onDone = { vm.selImage = null })
+                }
+                is ImageSel.Added -> {
+                    val e = s.edit
+                    val ib by produceState<Bitmap?>(null, e.file) {
+                        value = withContext(Dispatchers.IO) { runCatching { decodePreview(e.file) }.getOrNull() }
+                    }
+                    val aspect = ib?.let { it.width.toFloat() / it.height }
+                    if (e.h != null || aspect != null) ImageHandles(live ?: vm.addedGeom(e, pageSize.first, pageSize.second, aspect), ptToPx, wPx,
+                        onLive = { live = it },
+                        onCommit = { vm.moveAdded(e, it, pageSize.first, pageSize.second); live = null },
+                        onDelete = { vm.edits.remove(e); vm.selImage = null },
+                        onDone = { vm.selImage = null },
+                        onMore = { onPlace(e) })
+                }
+                null -> {}
+            }
             val a = dragStart; val b = dragNow
             if (a != null && b != null) Box(Modifier.offset { IntOffset(minOf(a.x, b.x).roundToInt(), minOf(a.y, b.y).roundToInt()) }
                 .size(with(density) { abs(a.x - b.x).toDp() }, with(density) { abs(a.y - b.y).toDp() }).background(Color(0x61FFE34D)))
         }
     }
+}
+
+/** Imagen colocada con su centro, tamaño y giro (en puntos de la página). */
+@Composable
+private fun PlacedBitmap(b: Bitmap, g: ImgGeom, ptToPx: Float, description: String, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    Image(b.asImageBitmap(), description,
+        Modifier.offset { IntOffset(((g.cx - g.w / 2) * ptToPx).roundToInt(), ((g.cy - g.h / 2) * ptToPx).roundToInt()) }
+            .size(with(density) { (g.w * ptToPx).toDp() }, with(density) { (g.h * ptToPx).toDp() })
+            .graphicsLayer { rotationZ = g.rot; if (g.flip) scaleY = -1f }
+            .then(modifier),
+        contentScale = androidx.compose.ui.layout.ContentScale.FillBounds)
 }
 
 /** La línea que hay bajo el dedo (con un poco de margen para que sea fácil acertar). */
@@ -907,7 +1051,7 @@ private fun PdfPlaceDialog(e: PdfEdit, pageWPt: Float, pageHPt: Float, onDismiss
         return when {
             img != null -> {
                 val wv = parse(w)?.takeIf { it > 0.1 } ?: return null; val hv = parse(h)?.takeIf { it > 0.1 } ?: return null
-                PdfEdit.Image(img.page, fx, fy, (wv / wCm).toFloat(), img.file, (hv / hCm).toFloat())
+                PdfEdit.Image(img.page, fx, fy, (wv / wCm).toFloat(), img.file, (hv / hCm).toFloat(), img.rot)
             }
             art != null -> PdfEdit.WordArt(art.page, fx, fy, art.text, art.style, art.sizePt)
             else -> null
