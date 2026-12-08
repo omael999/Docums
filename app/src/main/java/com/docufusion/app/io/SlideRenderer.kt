@@ -101,6 +101,13 @@ object SlideRenderer {
                 if (poster != null) c.drawBitmap(poster, null, r, Paint(Paint.FILTER_BITMAP_FLAG))
                 else c.drawRect(r, Paint().apply { color = 0xFF263238.toInt() })
             }
+            is SlideItem.Chart -> {
+                // El gráfico se dibuja en puntos y se escala al tamaño de la vista
+                c.save(); c.translate(r.left, r.top); c.scale(scale, scale)
+                c.drawRect(0f, 0f, r.width() / scale, r.height() / scale, Paint().apply { color = 0xFFFFFFFF.toInt() })
+                OfficePdf.drawChart(c, item.info, RectF(0f, 0f, r.width() / scale, r.height() / scale))
+                c.restore()
+            }
             is SlideItem.Placeholder -> if (showHints) {
                 c.drawRect(r, Paint().apply { color = 0x11000000 })
             }

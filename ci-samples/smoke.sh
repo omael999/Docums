@@ -174,7 +174,7 @@ new_features() {
   adb shell am force-stop $PKG
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Tema.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation
   sleep 10; shot "${1}p1_tema"
-  for k in 2 3 4; do adb shell input swipe $(( W / 2 )) $(( H * 75 / 100 )) $(( W / 2 )) $(( H * 45 / 100 )) 400; sleep 3; shot "${1}p${k}_tema"; done
+  for k in 2 3 4 5; do adb shell input swipe $(( W / 2 )) $(( H * 75 / 100 )) $(( W / 2 )) $(( H * 45 / 100 )) 400; sleep 3; shot "${1}p${k}_tema"; done
   # Convertir a PDF desde la lista: presentación, hoja de cálculo y documento
   for d in P.pptx F.xlsx A.docx; do
     adb shell am force-stop $PKG

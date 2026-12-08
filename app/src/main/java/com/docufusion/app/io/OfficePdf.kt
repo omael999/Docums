@@ -225,7 +225,7 @@ object OfficePdf {
     private val PALETTE = intArrayOf(0xFF4472C4.toInt(), 0xFFED7D31.toInt(), 0xFFA5A5A5.toInt(), 0xFFFFC000.toInt(), 0xFF5B9BD5.toInt(), 0xFF70AD47.toInt())
 
     /** Gráfico sencillo (columnas, barras, líneas, área o circular) con título y leyenda. */
-    private fun drawChart(c: Canvas, ch: ChartInfo, box: RectF) {
+    internal fun drawChart(c: Canvas, ch: ChartInfo, box: RectF) {
         val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f; typeface = Typeface.DEFAULT_BOLD; color = 0xFF404040.toInt() }
         val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 8f; color = 0xFF595959.toInt() }
         c.drawRect(box, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.5f; color = 0xFFD9D9D9.toInt() })

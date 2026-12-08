@@ -815,6 +815,7 @@ private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, p
             } else Box(m.slideDraw())
         }
         is SlideItem.Table -> Box(mod.slideDraw())
+        is SlideItem.Chart -> Box(mod.slideDraw())
         is SlideItem.Placeholder -> Box(mod.background(Color(0x11000000)).border(1.dp, Color(0x33000000)), contentAlignment = Alignment.Center) {
             Text(item.label, color = Color.Gray, fontSize = ptToSp(14f))
         }

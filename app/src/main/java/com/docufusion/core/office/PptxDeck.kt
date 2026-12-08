@@ -31,6 +31,8 @@ data class PPara(val runs: List<PRun>, val align: String, val bullet: String?, v
 data class PCell(val text: String, val fill: Int?, val color: Int?, val bold: Boolean, val sizePt: Float, val align: String, val span: Int = 1, val merged: Boolean = false)
 
 sealed class SlideItem(val frame: Frac) {
+    /** Gráfico (con los valores guardados en el archivo). */
+    class Chart(frame: Frac, val info: ChartInfo) : SlideItem(frame)
     class Text(frame: Frac, val paragraphs: List<PPara>, val fillHex: String?, val lineHex: String?, val anchor: String,
                val shapeId: String?, val hint: String? = null, val wordArt: WordArtInfo? = null,
                val look: ShapeLook = ShapeLook()) : SlideItem(frame) {
@@ -392,7 +394,13 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                             tbl.childElements().firstOrNull { it.localName == "tblGrid" }?.childElements()?.map { (it.getAttribute("w").toFloatOrNull() ?: 0f) / 12700f }))
                     } else {
                         val uri = c.descendants(A, "graphicData").firstOrNull()?.getAttribute("uri") ?: ""
-                        out.add(SlideItem.Placeholder(frac(t, box), if ("chart" in uri) "Gráfico" else if ("diagram" in uri) "SmartArt" else "Objeto"))
+                        val drawn = when {
+                            "chart" in uri -> runCatching { slideChart(c, part) }.getOrNull()?.let { out.add(SlideItem.Chart(frac(t, box), it)); true } ?: false
+                            // SmartArt: PowerPoint guarda también su dibujo (formas ya colocadas), que se dibuja tal cual
+                            "diagram" in uri -> runCatching { smartArt(c, ctx, part, Transform(t.sx, t.sy, t.dx + t.sx * box[0], t.dy + t.sy * box[1]), out) }.getOrDefault(false)
+                            else -> false
+                        }
+                        if (!drawn) out.add(SlideItem.Placeholder(frac(t, box), if ("chart" in uri) "Gráfico" else if ("diagram" in uri) "SmartArt" else "Objeto"))
                     }
                 }
                 "grpSp" -> {
@@ -410,6 +418,50 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                 }
             }
         }
+    }
+
+    /** Gráfico de una diapositiva, con los valores que guarda el propio gráfico. */
+    private fun slideChart(frame: Element, part: String): ChartInfo? {
+        val rid = frame.descendants(CHART, "chart").firstOrNull()?.getAttributeNS(Ns.R, "id") ?: return null
+        val chartPart = pkg.rels(part).byId(rid)?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) } ?: return null
+        val cs = pkg.xml(chartPart).documentElement
+        val plot = cs.descendants(CHART, "plotArea").firstOrNull() ?: return null
+        val group = plot.childElements().firstOrNull { it.localName.endsWith("Chart") } ?: return null
+        val kind = when (group.localName) {
+            "barChart", "bar3DChart" -> if (group.descendants(CHART, "barDir").firstOrNull()?.getAttribute("val") == "bar") ChartKind.BAR else ChartKind.COLUMN
+            "lineChart", "line3DChart", "scatterChart", "stockChart", "radarChart" -> ChartKind.LINE
+            "pieChart", "pie3DChart", "doughnutChart", "ofPieChart" -> ChartKind.PIE
+            else -> ChartKind.AREA
+        }
+        fun cache(el: Element?, name: String): List<String> = el?.childElements()?.firstOrNull { it.localName == name }
+            ?.descendants(CHART, "pt")?.map { it.textContent.trim() }.orEmpty()
+        val sers = group.childElements().filter { it.localName == "ser" }
+        val series = sers.map { s -> ChartSeries(cache(s, "tx").firstOrNull() ?: "", cache(s, "val").map { it.toDoubleOrNull() }) }
+        val cats = cache(sers.firstOrNull(), "cat")
+        val title = cs.descendants(CHART, "title").firstOrNull()?.descendants(A, "t")?.joinToString("") { it.textContent } ?: ""
+        return ChartInfo(chartPart, kind, title, cats, series, 0, 0)
+    }
+
+    /** Dibujo de un SmartArt (ppt/diagrams/drawingN.xml): sus formas, colocadas respecto al marco. */
+    private fun smartArt(frame: Element, ctx: Ctx, part: String, t: Transform, out: MutableList<SlideItem>): Boolean {
+        val rels = pkg.rels(part)
+        val dmId = frame.descendants(DGM, "relIds").firstOrNull()?.getAttributeNS(Ns.R, "dm")
+        // El modelo de datos indica qué dibujo le corresponde; si no, el único dibujo de la diapositiva
+        val drawingId = dmId?.let { rels.byId(it) }?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) }?.let { dm ->
+            runCatching { pkg.xml(dm).documentElement.descendants(DSP, "dataModelExt").firstOrNull()?.getAttribute("relId") }.getOrNull()
+        }
+        val drawingPart = (drawingId?.let { rels.byId(it) } ?: rels.all().singleOrNull { it.type.endsWith("/diagramDrawing") })
+            ?.takeIf { !it.external }?.let { pkg.resolve(it.targetPart) } ?: return false
+        val tree = pkg.xml(drawingPart).documentElement.descendants(DSP, "spTree").firstOrNull() ?: return false
+        val before = out.size
+        fun walk(el: Element, tr: Transform) {
+            for (c in el.childElements()) when (c.localName) {
+                "sp" -> runCatching { shape(c, ctx, drawingPart, tr, decor = true) }.getOrNull()?.let { out.add(it) }
+                "grpSp" -> walk(c, tr)
+            }
+        }
+        walk(tree, t)
+        return out.size > before
     }
 
     private fun shape(sp: Element, ctx: Ctx, part: String, t: Transform, decor: Boolean = false): SlideItem? {
@@ -1285,6 +1337,10 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
 
     override fun close() = pkg.close()
 }
+
+private const val CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+private const val DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+private const val DSP = "http://schemas.microsoft.com/office/drawingml/2008/diagram"
 
 /** "Sin relleno" indicado expresamente (distinto de no indicar nada). */
 private val NONE = PFill.Solid(0)
