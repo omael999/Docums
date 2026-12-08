@@ -175,6 +175,25 @@ new_features() {
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Tema.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation
   sleep 10; shot "${1}p1_tema"
   for k in 2 3 4 5; do adb shell input swipe $(( W / 2 )) $(( H * 75 / 100 )) $(( W / 2 )) $(( H * 45 / 100 )) 400; sleep 3; shot "${1}p${k}_tema"; done
+  # Calcula: seleccionar un rango y darle formato; pestañas Datos y Vista
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/X.xlsx" -t application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  sleep 9; tap_text "Producto"; sleep 1; long_text "Margen"; sleep 2; shot "${1}x1_calcula_rango"
+  tap_text "Negrita"; sleep 2; tap_text "Cursiva"; sleep 2; tap_text "Bordes"; sleep 1; tap_text "Todos los bordes"; sleep 2
+  tap_text "Relleno"; sleep 1; tap_desc "Azul pálido"; sleep 3; shot "${1}x2_calcula_formato"
+  tap_text "Datos"; sleep 2; shot "${1}x3_calcula_datos"
+  tap_text "Vista"; sleep 2; shot "${1}x4_calcula_vista"
+  tap_text "Fórmulas"; sleep 1; tap_text "Insertar función"; sleep 2; adb shell input text "BUSCARX"; sleep 2; shot "${1}x5_calcula_funciones"
+  adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 1
+  # Presenta: insertar una forma, darle formato, cambiar el tema y la vista del moderador
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Tema.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation
+  sleep 10; tap_text "Insertar"; sleep 2; tap_text "Formas"; sleep 1; tap_text "Estrella"; sleep 4; shot "${1}y1_presenta_forma"
+  tap_text "Relleno de forma"; sleep 1; tap_desc "Verde"; sleep 3; tap_text "Girar 90°"; sleep 3; shot "${1}y2_presenta_formato"
+  tap_text "Quitar selección"; sleep 2; tap_text "Diseño"; sleep 2; tap_text "Temas"; sleep 2; tap_desc "Tema Verde"; sleep 4; shot "${1}y3_presenta_tema"
+  tap_text "Presentación"; sleep 2; tap_text "Vista del moderador"; sleep 6; shot "${1}y4_presenta_moderador"
+  tap_desc "Puntero láser"; sleep 1; adb shell input swipe $(( W / 2 )) $(( H / 4 )) $(( W * 2 / 3 )) $(( H / 3 )) 1500 & sleep 1; shot "${1}y5_presenta_laser"; wait
+  adb shell input keyevent 4; sleep 2
   # Convertir a PDF desde la lista: presentación, hoja de cálculo y documento
   for d in P.pptx F.xlsx A.docx; do
     adb shell am force-stop $PKG
