@@ -1,0 +1,197 @@
+package com.docufusion.app.ui.viewer
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.docufusion.app.io.DocType
+import com.docufusion.app.ui.theme.AppTheme
+import com.docufusion.app.ui.theme.tone
+import com.docufusion.core.office.ChartKind
+import com.docufusion.core.office.ChartSeries
+import com.docufusion.core.office.ThemePreset
+
+/** Editar el texto de las celdas de una tabla de la diapositiva. */
+@Composable
+internal fun TableEditDialog(vm: ViewerViewModel, slide: Int, id: String, onDismiss: () -> Unit) {
+    val cells = remember { mutableStateListOf<MutableList<String>>() }
+    var loaded by remember { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        val t = vm.tableText(slide, id)
+        cells.clear(); cells.addAll(t.split('\n').map { it.split('\t').toMutableList() }); loaded = true
+    }
+    var version by remember { mutableIntStateOf(0) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar tabla") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                if (version >= 0 && loaded) for ((r, row) in cells.withIndex()) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for ((c, v) in row.withIndex()) OutlinedTextField(v, { nv -> cells[r][c] = nv; version++ }, Modifier.width(130.dp).padding(bottom = 6.dp),
+                            singleLine = true, label = { Text(if (r == 0) "Encabezado ${c + 1}" else "Fila $r, col. ${c + 1}") })
+                    }
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { vm.setTableText(slide, id, cells.joinToString("\n") { it.joinToString("\t") }); onDismiss() }, enabled = loaded) { Text("Aplicar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+/** Insertar > Tabla: número de filas y columnas. */
+@Composable
+internal fun InsertTableDialog(onDismiss: () -> Unit, onOk: (Int, Int) -> Unit) {
+    var rows by remember { mutableIntStateOf(4) }
+    var cols by remember { mutableIntStateOf(3) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Insertar tabla") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                @Composable fun Stepper(label: String, v: Int, set: (Int) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, Modifier.weight(1f))
+                    TextButton(onClick = { set((v - 1).coerceAtLeast(1)) }) { Text("−") }
+                    Text("$v", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { set((v + 1).coerceAtMost(20)) }) { Text("+") }
+                }
+                Stepper("Filas", rows) { rows = it }
+                Stepper("Columnas", cols) { cols = it }
+                // Vista previa de la cuadrícula
+                Column(Modifier.border(1.dp, AppTheme.colors.line)) {
+                    repeat(minOf(rows, 8)) { r -> Row { repeat(minOf(cols, 8)) {
+                        Box(Modifier.size(22.dp).background(if (r == 0) DocType.PPTX.tone() else if (r % 2 == 1) Color(0xFFCFD5EA) else Color(0xFFE9EBF5)).border(0.5.dp, Color.White))
+                    } } }
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { onOk(rows, cols) }) { Text("Insertar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+/** Insertar > Gráfico: tipo, título y datos (una fila por categoría: "Norte; 120; 135"). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun InsertSlideChartDialog(onDismiss: () -> Unit, onOk: (ChartKind, String, List<String>, List<ChartSeries>) -> Unit) {
+    var kind by remember { mutableStateOf(ChartKind.COLUMN) }
+    var title by remember { mutableStateOf("Ventas") }
+    var series by remember { mutableStateOf("2025; 2026") }
+    var data by remember { mutableStateOf("Norte; 1100; 1200\nCentro; 820; 950\nSur; 700; 780") }
+    fun parse(): Triple<List<String>, List<ChartSeries>, Boolean> {
+        val names = series.split(';', ',').map { it.trim() }.filter { it.isNotEmpty() }
+        val rows = data.lines().map { l -> l.split(';').map { it.trim() } }.filter { it.size >= 2 && it[0].isNotEmpty() }
+        val cats = rows.map { it[0] }
+        val n = maxOf(1, rows.maxOfOrNull { it.size - 1 } ?: 1)
+        val ser = (0 until n).map { k -> ChartSeries(names.getOrNull(k) ?: "Serie ${k + 1}", rows.map { it.getOrNull(k + 1)?.replace(',', '.')?.toDoubleOrNull() }) }
+        return Triple(cats, ser, cats.isNotEmpty() && ser.any { s -> s.values.any { it != null } })
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Insertar gráfico") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (k in ChartKind.entries) FilterChip(kind == k, onClick = { kind = k }, label = { Text(k.label) })
+                }
+                OutlinedTextField(title, { title = it }, label = { Text("Título") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(series, { series = it }, label = { Text("Nombres de las series (separados por ;)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(data, { data = it }, label = { Text("Datos: categoría; valor; valor…") }, minLines = 4, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            val (cats, ser, ok) = parse()
+            Button(onClick = { onOk(kind, title, cats, ser) }, enabled = ok) { Text("Insertar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+/** Insertar > Encabezado y pie de página. */
+@Composable
+internal fun SlideFooterDialog(onDismiss: () -> Unit, onOk: (String?, Boolean, Boolean) -> Unit) {
+    var footer by remember { mutableStateOf(true) }
+    var text by remember { mutableStateOf("") }
+    var number by remember { mutableStateOf(true) }
+    var date by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Encabezado y pie de página") },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(date, { date = it }); Text("Fecha (hoy)") }
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(number, { number = it }); Text("Número de diapositiva") }
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(footer, { footer = it }); Text("Pie de página") }
+                if (footer) OutlinedTextField(text, { text = it }, label = { Text("Texto del pie") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Se aplica a todas las diapositivas.", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
+            }
+        },
+        confirmButton = { Button(onClick = { onOk(if (footer) text else null, number, date) }) { Text("Aplicar a todas") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+/** Diseño > Temas: cada tema con sus colores de énfasis y su letra. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ThemeDialog(onDismiss: () -> Unit, onPick: (ThemePreset) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Temas") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (t in ThemePreset.entries) {
+                    val bg = Color(0xFF000000 or t.colors[1].toLong(16))
+                    val ink = Color(0xFF000000 or t.colors[0].toLong(16))
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(bg).border(1.dp, AppTheme.colors.line, RoundedCornerShape(12.dp))
+                        .semantics { contentDescription = "Tema ${t.label}" }.clickable { onPick(t) }.padding(12.dp)) {
+                        Text("Aa  ${t.label}", color = ink, style = MaterialTheme.typography.titleMedium)
+                        Text(t.major, color = ink.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (c in t.colors.drop(4)) Box(Modifier.size(width = 34.dp, height = 12.dp).background(Color(0xFF000000 or c.toLong(16))))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
+    )
+}

@@ -32,7 +32,7 @@ data class PCell(val text: String, val fill: Int?, val color: Int?, val bold: Bo
 
 sealed class SlideItem(val frame: Frac) {
     /** Gráfico (con los valores guardados en el archivo). */
-    class Chart(frame: Frac, val info: ChartInfo) : SlideItem(frame)
+    class Chart(frame: Frac, val info: ChartInfo, val shapeId: String? = null) : SlideItem(frame)
     class Text(frame: Frac, val paragraphs: List<PPara>, val fillHex: String?, val lineHex: String?, val anchor: String,
                val shapeId: String?, val hint: String? = null, val wordArt: WordArtInfo? = null,
                val look: ShapeLook = ShapeLook()) : SlideItem(frame) {
@@ -41,12 +41,47 @@ sealed class SlideItem(val frame: Frac) {
     class Picture(frame: Frac, val part: String, val shapeId: String? = null, val look: ShapeLook = ShapeLook(), val crop: FloatArray? = null) : SlideItem(frame)
     /** Vídeo o audio incrustado: [poster] es la imagen que se ve, [media] el archivo. */
     class Media(frame: Frac, val poster: String?, val media: String, val video: Boolean, val shapeId: String?) : SlideItem(frame)
-    class Table(frame: Frac, val rows: List<List<String>>, val cells: List<List<PCell>>? = null, val colWidths: List<Float>? = null) : SlideItem(frame)
+    class Table(frame: Frac, val rows: List<List<String>>, val cells: List<List<PCell>>? = null, val colWidths: List<Float>? = null,
+                val shapeId: String? = null) : SlideItem(frame)
     class Placeholder(frame: Frac, val label: String) : SlideItem(frame)
 }
 
 class Slide(val index: Int, val items: List<SlideItem>, val backgroundHex: String?, val notes: String, val transition: Transition? = null,
-            val animations: List<Animation> = emptyList(), val background: PFill? = null)
+            val animations: List<Animation> = emptyList(), val background: PFill? = null, val hidden: Boolean = false)
+
+/** Cambios de formato del texto de una forma; lo que es null no se toca. */
+data class TextFormat(
+    val bold: Boolean? = null, val italic: Boolean? = null, val underline: Boolean? = null, val strike: Boolean? = null,
+    val sizePt: Float? = null, val colorHex: String? = null, val font: String? = null,
+    /** l, ctr, r, just */
+    val align: String? = null,
+    val bullets: BulletKind? = null,
+    /** Cambia el tamaño en pasos (+1 agrandar, -1 reducir). */
+    val grow: Int? = null,
+)
+
+enum class BulletKind(val label: String) { NONE("Sin viñetas"), BULLET("Viñetas"), NUMBER("Numeración") }
+
+/** Formas de Insertar > Formas. */
+enum class ShapeKind(val label: String, val prst: String) {
+    RECT("Rectángulo", "rect"), ROUND_RECT("Rectángulo redondeado", "roundRect"), ELLIPSE("Elipse", "ellipse"),
+    TRIANGLE("Triángulo", "triangle"), DIAMOND("Rombo", "diamond"), PENTAGON("Pentágono", "pentagon"), HEXAGON("Hexágono", "hexagon"),
+    RIGHT_ARROW("Flecha derecha", "rightArrow"), LEFT_ARROW("Flecha izquierda", "leftArrow"), UP_ARROW("Flecha arriba", "upArrow"),
+    DOWN_ARROW("Flecha abajo", "downArrow"), CHEVRON("Cheurón", "chevron"), HOME_PLATE("Pentágono (flecha)", "homePlate"),
+    STAR5("Estrella", "star5"), PLUS("Más", "plus"), CALLOUT("Bocadillo", "wedgeRoundRectCallout"), LINE("Línea", "line"),
+}
+
+/** Temas de Diseño: colores (dk1, lt1, dk2, lt2, accent1..6) y letras (títulos, texto). */
+enum class ThemePreset(val label: String, val colors: List<String>, val major: String, val minor: String) {
+    OFFICE("Office", listOf("000000", "FFFFFF", "44546A", "E7E6E6", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47"), "Calibri Light", "Calibri"),
+    AZUL("Azul", listOf("17406D", "FFFFFF", "0F6FC6", "DBEFF9", "0F6FC6", "009DD9", "0BD0D9", "10CF9B", "7CCA62", "A5C249"), "Calibri", "Calibri"),
+    VERDE("Verde", listOf("1E3A1E", "FFFFFF", "455F51", "E3DED1", "549E39", "8AB833", "C0CF3A", "029676", "4AB5C4", "0989B1"), "Georgia", "Calibri"),
+    NARANJA("Naranja", listOf("3B2A1E", "FFFFFF", "637052", "CCDDEA", "E48312", "BD582C", "865640", "9B8357", "C2BC80", "94A088"), "Gill Sans MT", "Gill Sans MT"),
+    VIOLETA("Violeta", listOf("2E1A47", "FFFFFF", "373545", "DCD8DC", "AD84C6", "8784C7", "5D739A", "6997AF", "84ACB6", "6F8183"), "Century Gothic", "Century Gothic"),
+    ROJO("Rojo", listOf("3A1E1E", "FFFFFF", "323232", "E3DED1", "C00000", "E46C0A", "FFC000", "7F7F7F", "1F497D", "4BACC6"), "Times New Roman", "Arial"),
+    OSCURO("Oscuro", listOf("FFFFFF", "1E2229", "E7E6E6", "2B313A", "4FC3F7", "FFB74D", "81C784", "E57373", "BA68C8", "FFD54F"), "Segoe UI Light", "Segoe UI"),
+    GRIS("Gris", listOf("000000", "FFFFFF", "262626", "EDEDED", "595959", "A5A5A5", "7F7F7F", "3F3F3F", "BFBFBF", "D9D9D9"), "Arial", "Arial"),
+}
 
 /** Efectos de animación de PowerPoint (los más usados de cada grupo). */
 enum class AnimEffect(val label: String, val cls: String, val presetId: Int, val subtype: Int) {
@@ -302,7 +337,8 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                 sp.descendants(PML, "ph").firstOrNull()?.getAttribute("type") == "body"
             }.joinToString("\n") { sp -> sp.descendants(A, "p").joinToString("\n") { p -> p.descendants(A, "t").joinToString("") { it.textContent ?: "" } } }
         } ?: ""
-        return Slide(index, items, bg, notes.trim(), readTransition(root), runCatching { readAnimations(root) }.getOrDefault(emptyList()), background)
+        return Slide(index, items, bg, notes.trim(), readTransition(root), runCatching { readAnimations(root) }.getOrDefault(emptyList()), background,
+            root.getAttribute("show") == "0" || root.getAttribute("show") == "false")
     }
 
     /** Texto de la primera diapositiva (para vistas previas). */
@@ -357,7 +393,7 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             }
             if (decor && c.descendants(PML, "ph").isNotEmpty() && c.localName != "grpSp") continue
             when (c.localName) {
-                "sp" -> shape(c, ctx, part, t, decor)?.let { out.add(it) }
+                "sp", "cxnSp" -> shape(c, ctx, part, t, decor)?.let { out.add(it) }
                 "pic" -> {
                     val box = xfrmOf(c.childElements().firstOrNull { it.localName == "spPr" }) ?: continue
                     val mediaInfo = mediaOf(c, part)
@@ -390,12 +426,16 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
                                 tc.descendants(A, "p").joinToString("\n") { p -> p.descendants(A, "t").joinToString("") { it.textContent ?: "" } }
                             }
                         }
+                        val fid = if (container.localName == "spTree" && !decor) c.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id") else null
                         out.add(SlideItem.Table(frac(t, box), rows, runCatching { tableCells(tbl, ctx) }.getOrNull(),
-                            tbl.childElements().firstOrNull { it.localName == "tblGrid" }?.childElements()?.map { (it.getAttribute("w").toFloatOrNull() ?: 0f) / 12700f }))
+                            tbl.childElements().firstOrNull { it.localName == "tblGrid" }?.childElements()?.map { (it.getAttribute("w").toFloatOrNull() ?: 0f) / 12700f }, fid))
                     } else {
                         val uri = c.descendants(A, "graphicData").firstOrNull()?.getAttribute("uri") ?: ""
                         val drawn = when {
-                            "chart" in uri -> runCatching { slideChart(c, part) }.getOrNull()?.let { out.add(SlideItem.Chart(frac(t, box), it)); true } ?: false
+                            "chart" in uri -> runCatching { slideChart(c, part) }.getOrNull()?.let {
+                                val fid = if (container.localName == "spTree" && !decor) c.descendants(PML, "cNvPr").firstOrNull()?.getAttribute("id") else null
+                                out.add(SlideItem.Chart(frac(t, box), it, fid)); true
+                            } ?: false
                             // SmartArt: PowerPoint guarda también su dibujo (formas ya colocadas), que se dibuja tal cual
                             "diagram" in uri -> runCatching { smartArt(c, ctx, part, Transform(t.sx, t.sy, t.dx + t.sx * box[0], t.dy + t.sy * box[1]), out) }.getOrDefault(false)
                             else -> false
@@ -1331,6 +1371,457 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             cSld.insertBefore(bg, cSld.firstChild)
         }
         modified = true
+    }
+
+    // ================================================================== formato del texto y de las formas
+
+    private fun escapeXml(t: String) = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+    /** Aplica [f] a todo el texto de la forma (como seleccionar el cuadro y pulsar Negrita, tamaño, color…). */
+    fun setTextFormat(slideIndex: Int, shapeId: String, f: TextFormat) {
+        val sh = shapeById(slideIndex, shapeId) ?: throw DocxException("No se encontró la forma")
+        val doc = sh.ownerDocument
+        val txBody = sh.childElements().firstOrNull { it.localName == "txBody" } ?: return
+        val current = readSlide(slideIndex).items.filterIsInstance<SlideItem.Text>().firstOrNull { it.shapeId == shapeId }
+        val paras = txBody.childElements().filter { it.localName == "p" }
+        paras.forEachIndexed { pi, p ->
+            val pPr = p.childElements().firstOrNull { it.localName == "pPr" } ?: doc.createElementNS(A, "a:pPr").also { p.insertBefore(it, p.firstChild) }
+            f.align?.let { pPr.setAttribute("algn", it) }
+            f.bullets?.let { b ->
+                pPr.childElements().filter { it.localName in setOf("buNone", "buChar", "buAutoNum", "buFont", "buClr", "buSzPct", "buBlip") }.forEach { pPr.removeChild(it) }
+                // Los hijos de pPr tienen un orden: lnSpc, spcBef, spcAft, buClr…, buFont, buNone/buChar/buAutoNum, tabLst, defRPr
+                val before = pPr.childElements().firstOrNull { it.localName in setOf("tabLst", "defRPr", "extLst") }
+                fun add(e: Element) { if (before != null) pPr.insertBefore(e, before) else pPr.appendChild(e) }
+                when (b) {
+                    BulletKind.NONE -> { add(doc.createElementNS(A, "a:buNone")); pPr.setAttribute("marL", "0"); pPr.setAttribute("indent", "0") }
+                    BulletKind.BULLET -> {
+                        add(doc.createElementNS(A, "a:buFont").also { it.setAttribute("typeface", "Arial") })
+                        add(doc.createElementNS(A, "a:buChar").also { it.setAttribute("char", "•") })
+                        pPr.setAttribute("marL", "285750"); pPr.setAttribute("indent", "-285750")
+                    }
+                    BulletKind.NUMBER -> {
+                        add(doc.createElementNS(A, "a:buFont").also { it.setAttribute("typeface", "+mj-lt") })
+                        add(doc.createElementNS(A, "a:buAutoNum").also { it.setAttribute("type", "arabicPeriod") })
+                        pPr.setAttribute("marL", "342900"); pPr.setAttribute("indent", "-342900")
+                    }
+                }
+            }
+            val runs = p.childElements().filter { it.localName == "r" || it.localName == "fld" }
+            val endPr = p.childElements().firstOrNull { it.localName == "endParaRPr" }
+            for ((ri, r) in (runs + listOfNotNull(endPr)).withIndex()) {
+                val rPr = if (r.localName == "endParaRPr") r else (r.childElements().firstOrNull { it.localName == "rPr" }
+                    ?: doc.createElementNS(A, "a:rPr").also { it.setAttribute("lang", "es-ES"); r.insertBefore(it, r.firstChild) })
+                f.bold?.let { rPr.setAttribute("b", if (it) "1" else "0") }
+                f.italic?.let { rPr.setAttribute("i", if (it) "1" else "0") }
+                f.underline?.let { rPr.setAttribute("u", if (it) "sng" else "none") }
+                f.strike?.let { rPr.setAttribute("strike", if (it) "sngStrike" else "noStrike") }
+                val curSize = current?.paragraphs?.getOrNull(pi)?.runs?.getOrNull(ri)?.sizePt ?: rPr.getAttribute("sz").toFloatOrNull()?.div(100f) ?: 18f
+                val size = f.sizePt ?: f.grow?.let { g ->
+                    val steps = listOf(8f, 9f, 10f, 10.5f, 11f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 32f, 36f, 40f, 44f, 48f, 54f, 60f, 66f, 72f, 80f, 88f, 96f)
+                    if (g > 0) steps.firstOrNull { it > curSize + 0.01f } ?: (curSize + 8f) else steps.lastOrNull { it < curSize - 0.01f } ?: maxOf(1f, curSize - 1f)
+                }
+                size?.let { rPr.setAttribute("sz", (it * 100).toInt().toString()) }
+                if (f.colorHex != null || f.font != null) {
+                    // Orden de los hijos de rPr: ln, relleno, efectos, highlight, uLnTx…, latin, ea, cs, sym, hlinkClick…
+                    if (f.colorHex != null) {
+                        rPr.childElements().filter { it.localName in setOf("solidFill", "gradFill", "noFill", "pattFill", "blipFill", "grpFill") }.forEach { rPr.removeChild(it) }
+                        if (f.colorHex.isNotEmpty()) {
+                            val fill = doc.createElementNS(A, "a:solidFill")
+                            fill.appendChild(doc.createElementNS(A, "a:srgbClr").also { it.setAttribute("val", f.colorHex.uppercase()) })
+                            val ln = rPr.childElements().firstOrNull { it.localName == "ln" }
+                            if (ln != null) rPr.insertBefore(fill, ln.nextSibling) else rPr.insertBefore(fill, rPr.firstChild)
+                        }
+                    }
+                    if (f.font != null) {
+                        rPr.childElements().filter { it.localName in setOf("latin", "ea", "cs") }.forEach { rPr.removeChild(it) }
+                        val latin = doc.createElementNS(A, "a:latin").also { it.setAttribute("typeface", f.font) }
+                        val after = rPr.childElements().firstOrNull { it.localName in setOf("sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst") }
+                        if (after != null) rPr.insertBefore(latin, after) else rPr.appendChild(latin)
+                    }
+                }
+            }
+        }
+        // Al cambiar el tamaño a mano, el texto deja de encogerse solo
+        if (f.sizePt != null || f.grow != null) sh.descendants(A, "normAutofit").forEach { it.removeAttribute("fontScale"); it.removeAttribute("lnSpcReduction") }
+        modified = true
+    }
+
+    private fun spPrOf(sh: Element): Element = sh.childElements().firstOrNull { it.localName == "spPr" }
+        ?: throw DocxException("Este objeto no tiene formato de forma")
+
+    /** Relleno de la forma: color RRGGBB, "" sin relleno. */
+    fun setShapeFill(slideIndex: Int, shapeId: String, hex: String) {
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val spPr = spPrOf(sh); val doc = sh.ownerDocument
+        spPr.childElements().filter { it.localName in setOf("noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill") }.forEach { spPr.removeChild(it) }
+        val fill = if (hex.isEmpty()) doc.createElementNS(A, "a:noFill") else doc.createElementNS(A, "a:solidFill").also { f ->
+            f.appendChild(doc.createElementNS(A, "a:srgbClr").also { it.setAttribute("val", hex.uppercase()) })
+        }
+        // Después de la geometría y antes de la línea
+        val after = spPr.childElements().lastOrNull { it.localName in setOf("xfrm", "custGeom", "prstGeom") }
+        if (after != null) spPr.insertBefore(fill, after.nextSibling) else spPr.insertBefore(fill, spPr.firstChild)
+        modified = true
+    }
+
+    /** Contorno: color RRGGBB ("" sin contorno) y grosor en puntos. */
+    fun setShapeLine(slideIndex: Int, shapeId: String, hex: String, widthPt: Float = 1.5f) {
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val spPr = spPrOf(sh); val doc = sh.ownerDocument
+        spPr.childElements().filter { it.localName == "ln" }.forEach { spPr.removeChild(it) }
+        val ln = doc.createElementNS(A, "a:ln")
+        if (hex.isEmpty()) ln.appendChild(doc.createElementNS(A, "a:noFill")) else {
+            ln.setAttribute("w", (widthPt * 12700).toInt().toString())
+            ln.appendChild(doc.createElementNS(A, "a:solidFill").also { f -> f.appendChild(doc.createElementNS(A, "a:srgbClr").also { it.setAttribute("val", hex.uppercase()) }) })
+        }
+        val after = spPr.childElements().firstOrNull { it.localName in setOf("effectLst", "effectDag", "scene3d", "sp3d", "extLst") }
+        if (after != null) spPr.insertBefore(ln, after) else spPr.appendChild(ln)
+        modified = true
+    }
+
+    /** Gira la forma (grados en el sentido de las agujas del reloj, sumados al giro que tenga). */
+    fun rotateShape(slideIndex: Int, shapeId: String, deltaDeg: Float) {
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val xfrm = (if (sh.localName == "graphicFrame") sh else spPrOf(sh)).childElements().firstOrNull { it.localName == "xfrm" } ?: return
+        val cur = (xfrm.getAttribute("rot").toFloatOrNull() ?: 0f) / 60000f
+        val n = (((cur + deltaDeg) % 360f) + 360f) % 360f
+        if (n == 0f) xfrm.removeAttribute("rot") else xfrm.setAttribute("rot", (n * 60000).toInt().toString())
+        modified = true
+    }
+
+    /** Traer al frente (true) o enviar al fondo (false). */
+    fun arrange(slideIndex: Int, shapeId: String, toFront: Boolean) {
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val tree = sh.parentNode as Element
+        tree.removeChild(sh)
+        if (toFront) tree.appendChild(sh)
+        else {
+            // Después de las propiedades del grupo (nvGrpSpPr, grpSpPr), que deben ir primero
+            val first = tree.childElements().firstOrNull { it.localName !in setOf("nvGrpSpPr", "grpSpPr") }
+            if (first != null) tree.insertBefore(sh, first) else tree.appendChild(sh)
+        }
+        modified = true
+    }
+
+    /** Copia de la forma, un poco desplazada; devuelve su id. */
+    fun duplicateShape(slideIndex: Int, shapeId: String): String {
+        val sh = shapeById(slideIndex, shapeId) ?: throw DocxException("No se encontró la forma")
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val copy = sh.cloneNode(true) as Element
+        val id = nextShapeId(root)
+        copy.descendants(PML, "cNvPr").firstOrNull()?.let { it.setAttribute("id", id.toString()); it.setAttribute("name", it.getAttribute("name") + " (copia)") }
+        // Un marcador de posición duplicado pasa a ser una forma normal
+        copy.descendants(PML, "ph").forEach { it.parentNode.removeChild(it) }
+        val off = copy.descendants(A, "off").firstOrNull()
+        off?.let { o ->
+            o.setAttribute("x", ((o.getAttribute("x").toLongOrNull() ?: 0) + widthEmu / 40).toString())
+            o.setAttribute("y", ((o.getAttribute("y").toLongOrNull() ?: 0) + heightEmu / 40).toString())
+        }
+        if (off == null) {
+            // Hereda la posición: se copia la del diseño para poder desplazarla
+            readSlide(slideIndex).items.firstOrNull { (it as? SlideItem.Text)?.shapeId == shapeId }?.frame?.let { f ->
+                val spPr = spPrOf(copy); val doc = copy.ownerDocument
+                val xfrm = doc.createElementNS(A, "a:xfrm")
+                xfrm.appendChild(doc.createElementNS(A, "a:off").also { it.setAttribute("x", ((f.x + 0.025f) * widthEmu).toLong().toString()); it.setAttribute("y", ((f.y + 0.025f) * heightEmu).toLong().toString()) })
+                xfrm.appendChild(doc.createElementNS(A, "a:ext").also { it.setAttribute("cx", (f.w * widthEmu).toLong().toString()); it.setAttribute("cy", (f.h * heightEmu).toLong().toString()) })
+                spPr.insertBefore(xfrm, spPr.firstChild)
+            }
+        }
+        sh.parentNode.insertBefore(copy, sh.nextSibling)
+        modified = true
+        return id.toString()
+    }
+
+    /** Insertar > Formas: forma con el estilo del tema (relleno de color de énfasis y texto blanco, como PowerPoint). */
+    fun addShape(slideIndex: Int, kind: ShapeKind): String {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val id = nextShapeId(root)
+        val line = kind == ShapeKind.LINE
+        val cx = if (line) widthEmu / 3 else widthEmu / 4; val cy = if (line) 0L else if (kind in setOf(ShapeKind.RIGHT_ARROW, ShapeKind.LEFT_ARROW)) heightEmu / 6 else heightEmu / 4
+        val x = (widthEmu - cx) / 2; val y = (heightEmu - cy) / 2
+        val xml = if (line) """<p:cxnSp xmlns:a="$A" xmlns:p="$PML"><p:nvCxnSpPr><p:cNvPr id="$id" name="Conector $id"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>""" +
+            """<p:spPr><a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$cx" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="28575"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:ln></p:spPr>""" +
+            """<p:style><a:lnRef idx="1"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="0"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="tx1"/></a:fontRef></p:style></p:cxnSp>"""
+        else """<p:sp xmlns:a="$A" xmlns:p="$PML"><p:nvSpPr><p:cNvPr id="$id" name="${escapeXml(kind.label)} $id"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>""" +
+            """<p:spPr><a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="${kind.prst}"><a:avLst/></a:prstGeom></p:spPr>""" +
+            """<p:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="15000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef>""" +
+            """<a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style>""" +
+            """<p:txBody><a:bodyPr rtlCol="0" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:endParaRPr lang="es-ES" dirty="0"/></a:p></p:txBody></p:sp>"""
+        val el = root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(xml.toByteArray()).documentElement, true) as Element
+        spTree(slideIndex).appendChild(el)
+        modified = true
+        return id.toString()
+    }
+
+    /** Insertar > Tabla: con el estilo de tabla habitual de PowerPoint (encabezado de color y filas alternas). */
+    fun addTable(slideIndex: Int, rows: Int, cols: Int): String {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val id = nextShapeId(root)
+        val cx = widthEmu * 8 / 10; val rowH = 370840L; val cy = rowH * rows
+        val colW = cx / cols
+        val sb = StringBuilder()
+        sb.append("""<p:graphicFrame xmlns:a="$A" xmlns:p="$PML"><p:nvGraphicFramePr><p:cNvPr id="$id" name="Tabla $id"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>""")
+        sb.append("""<p:xfrm><a:off x="${(widthEmu - cx) / 2}" y="${(heightEmu - cy) / 2}"/><a:ext cx="$cx" cy="$cy"/></p:xfrm>""")
+        sb.append("""<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr><a:tblGrid>""")
+        repeat(cols) { sb.append("""<a:gridCol w="$colW"/>""") }
+        sb.append("</a:tblGrid>")
+        repeat(rows) { r ->
+            sb.append("""<a:tr h="$rowH">""")
+            repeat(cols) { c ->
+                val t = if (r == 0) "Columna ${c + 1}" else ""
+                sb.append("""<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>""" + (if (t.isNotEmpty()) """<a:r><a:rPr lang="es-ES" dirty="0"/><a:t>$t</a:t></a:r>""" else "") +
+                    """<a:endParaRPr lang="es-ES" dirty="0"/></a:p></a:txBody><a:tcPr/></a:tc>""")
+            }
+            sb.append("</a:tr>")
+        }
+        sb.append("</a:tbl></a:graphicData></a:graphic></p:graphicFrame>")
+        val el = root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(sb.toString().toByteArray()).documentElement, true) as Element
+        spTree(slideIndex).appendChild(el)
+        modified = true
+        return id.toString()
+    }
+
+    /** Texto de las celdas de una tabla (filas separadas por saltos de línea y columnas por tabuladores). */
+    fun tableText(slideIndex: Int, shapeId: String): String {
+        val sh = shapeById(slideIndex, shapeId) ?: return ""
+        return sh.descendants(A, "tr").joinToString("\n") { tr -> tr.childElements().filter { it.localName == "tc" }
+            .joinToString("\t") { tc -> tc.descendants(A, "t").joinToString("") { it.textContent ?: "" } } }
+    }
+
+    fun setTableText(slideIndex: Int, shapeId: String, text: String) {
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val rows = text.split('\n').map { it.split('\t') }
+        sh.descendants(A, "tr").forEachIndexed { ri, tr ->
+            tr.childElements().filter { it.localName == "tc" }.forEachIndexed { ci, tc ->
+                val p = tc.descendants(A, "p").firstOrNull() ?: return@forEachIndexed
+                tc.descendants(A, "p").drop(1).forEach { it.parentNode.removeChild(it) }
+                setParagraphText(p, rows.getOrNull(ri)?.getOrNull(ci) ?: "")
+            }
+        }
+        modified = true
+    }
+
+    /** Insertar > Gráfico: con los datos escritos en el propio gráfico. */
+    fun addChart(slideIndex: Int, kind: ChartKind, title: String, categories: List<String>, series: List<ChartSeries>): String {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        val id = nextShapeId(root)
+        val chartPart = pkg.uniqueName("ppt/charts/chart1.xml")
+        pkg.putXml(chartPart, com.docufusion.core.docx.Xml.parse(chartXml(kind, title, categories, series).toByteArray()))
+        pkg.setOverride(chartPart, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")
+        val rid = pkg.rels(slideParts[slideIndex]).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart", chartPart)
+        val cx = widthEmu * 7 / 10; val cy = heightEmu * 6 / 10
+        val xml = """<p:graphicFrame xmlns:a="$A" xmlns:p="$PML" xmlns:r="${Ns.R}"><p:nvGraphicFramePr><p:cNvPr id="$id" name="Gráfico $id"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>""" +
+            """<p:xfrm><a:off x="${(widthEmu - cx) / 2}" y="${(heightEmu - cy) * 2 / 3}"/><a:ext cx="$cx" cy="$cy"/></p:xfrm>""" +
+            """<a:graphic><a:graphicData uri="$CHART"><c:chart xmlns:c="$CHART" r:id="$rid"/></a:graphicData></a:graphic></p:graphicFrame>"""
+        val el = root.ownerDocument.importNode(com.docufusion.core.docx.Xml.parse(xml.toByteArray()).documentElement, true) as Element
+        spTree(slideIndex).appendChild(el)
+        modified = true
+        return id.toString()
+    }
+
+    private fun chartXml(kind: ChartKind, title: String, cats: List<String>, series: List<ChartSeries>): String {
+        val colors = listOf("4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47")
+        val sb = StringBuilder()
+        sb.append("""<c:chartSpace xmlns:c="$CHART" xmlns:a="$A" xmlns:r="${Ns.R}"><c:roundedCorners val="0"/><c:chart>""")
+        if (title.isNotBlank()) sb.append("""<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${escapeXml(title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>""")
+        sb.append("""<c:autoTitleDeleted val="${if (title.isBlank()) 1 else 0}"/><c:plotArea><c:layout/>""")
+        val group = when (kind) { ChartKind.LINE -> "lineChart"; ChartKind.PIE -> "pieChart"; ChartKind.AREA -> "areaChart"; else -> "barChart" }
+        sb.append("<c:$group>")
+        if (group == "barChart") sb.append("""<c:barDir val="${if (kind == ChartKind.BAR) "bar" else "col"}"/><c:grouping val="clustered"/>""")
+        if (group == "lineChart" || group == "areaChart") sb.append("""<c:grouping val="standard"/>""")
+        sb.append("""<c:varyColors val="${if (kind == ChartKind.PIE) 1 else 0}"/>""")
+        series.forEachIndexed { i, s ->
+            sb.append("""<c:ser><c:idx val="$i"/><c:order val="$i"/><c:tx><c:v>${escapeXml(s.name)}</c:v></c:tx>""")
+            if (kind != ChartKind.PIE) {
+                val col = colors[i % colors.size]
+                sb.append(if (kind == ChartKind.LINE) """<c:spPr><a:ln w="28575"><a:solidFill><a:srgbClr val="$col"/></a:solidFill></a:ln></c:spPr><c:marker><c:symbol val="none"/></c:marker>"""
+                    else """<c:spPr><a:solidFill><a:srgbClr val="$col"/></a:solidFill></c:spPr>""")
+            }
+            if (group == "barChart") sb.append("""<c:invertIfNegative val="0"/>""")
+            sb.append("""<c:cat><c:strLit><c:ptCount val="${cats.size}"/>""")
+            cats.forEachIndexed { k, c -> sb.append("""<c:pt idx="$k"><c:v>${escapeXml(c)}</c:v></c:pt>""") }
+            sb.append("""</c:strLit></c:cat><c:val><c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="${s.values.size}"/>""")
+            s.values.forEachIndexed { k, v -> if (v != null) sb.append("""<c:pt idx="$k"><c:v>$v</c:v></c:pt>""") }
+            sb.append("</c:numLit></c:val>")
+            if (group == "lineChart") sb.append("""<c:smooth val="0"/>""")
+            sb.append("</c:ser>")
+        }
+        if (group == "barChart") sb.append("""<c:gapWidth val="150"/>""")
+        if (group == "lineChart") sb.append("""<c:marker val="1"/>""")
+        if (kind == ChartKind.PIE) sb.append("""<c:firstSliceAng val="0"/></c:$group>""")
+        else sb.append("""<c:axId val="111"/><c:axId val="222"/></c:$group>""" +
+            """<c:catAx><c:axId val="111"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${if (kind == ChartKind.BAR) "l" else "b"}"/><c:numFmt formatCode="General" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:crossAx val="222"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>""" +
+            """<c:valAx><c:axId val="222"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${if (kind == ChartKind.BAR) "b" else "l"}"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="0"/><c:tickLblPos val="nextTo"/><c:crossAx val="111"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>""")
+        sb.append("""</c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>""")
+        return sb.toString()
+    }
+
+    // ================================================================== diapositivas: ocultar, notas, pie y tema
+
+    fun setHidden(slideIndex: Int, hidden: Boolean) {
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
+        if (hidden) root.setAttribute("show", "0") else root.removeAttribute("show")
+        modified = true
+    }
+
+    /** Notas del orador: crea la página de notas (y el patrón de notas) si la diapositiva no tiene. */
+    fun setNotes(slideIndex: Int, text: String) {
+        val part = slideParts[slideIndex]
+        val notesPart = related(part, "notesSlide") ?: createNotesSlide(slideIndex)
+        val root = pkg.xml(notesPart).documentElement
+        val body = root.descendants(PML, "sp").firstOrNull { sp -> sp.descendants(PML, "ph").firstOrNull()?.getAttribute("type") == "body" }
+            ?: throw DocxException("La página de notas no tiene cuadro de texto")
+        val doc = root.ownerDocument
+        val txBody = body.childElements().firstOrNull { it.localName == "txBody" } ?: doc.createElementNS(PML, "p:txBody").also { tb ->
+            tb.appendChild(doc.createElementNS(A, "a:bodyPr")); tb.appendChild(doc.createElementNS(A, "a:lstStyle")); body.appendChild(tb)
+        }
+        txBody.childElements().filter { it.localName == "p" }.forEach { txBody.removeChild(it) }
+        for (line in text.split('\n')) {
+            val p = doc.createElementNS(A, "a:p")
+            if (line.isNotEmpty()) {
+                val r = doc.createElementNS(A, "a:r")
+                r.appendChild(doc.createElementNS(A, "a:rPr").also { it.setAttribute("lang", "es-ES"); it.setAttribute("dirty", "0") })
+                r.appendChild(doc.createElementNS(A, "a:t").also { it.textContent = line })
+                p.appendChild(r)
+            }
+            txBody.appendChild(p)
+        }
+        modified = true
+    }
+
+    private fun createNotesSlide(slideIndex: Int): String {
+        val pres = pkg.xml(main).documentElement
+        val master = related(main, "notesMaster") ?: run {
+            // Patrón de notas mínimo, con el mismo tema que las diapositivas
+            val m = pkg.uniqueName("ppt/notesMasters/notesMaster1.xml")
+            val xml = """<p:notesMaster xmlns:a="$A" xmlns:p="$PML" xmlns:r="${Ns.R}"><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>""" +
+                """<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>""" +
+                """<p:sp><p:nvSpPr><p:cNvPr id="2" name="Imagen de diapositiva"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="1143000"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="12700"><a:solidFill><a:prstClr val="black"/></a:solidFill></a:ln></p:spPr></p:sp>""" +
+                """<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notas"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" sz="quarter" idx="3"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="685800" y="4400550"/><a:ext cx="5486400" cy="3600450"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="es-ES"/></a:p></p:txBody></p:sp>""" +
+                """</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>""" +
+                """<p:notesStyle><a:lvl1pPr marL="0" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>"""
+            pkg.putXml(m, com.docufusion.core.docx.Xml.parse(xml.toByteArray()))
+            pkg.setOverride(m, "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml")
+            val theme = slideParts.firstOrNull()?.let { related(it, "slideLayout") }?.let { related(it, "slideMaster") }?.let { related(it, "theme") }
+            if (theme != null) {
+                // Cada patrón con su propio tema (copia del de las diapositivas)
+                val t2 = pkg.uniqueName("ppt/theme/theme1.xml")
+                pkg.putBytes(t2, pkg.bytes(theme))
+                pkg.setOverride(t2, "application/vnd.openxmlformats-officedocument.theme+xml")
+                pkg.rels(m).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme", t2)
+            }
+            val rid = pkg.rels(main).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster", m)
+            // <p:notesMasterIdLst> va justo después de sldMasterIdLst
+            val lst = pres.ownerDocument.createElementNS(PML, "p:notesMasterIdLst")
+            lst.appendChild(pres.ownerDocument.createElementNS(PML, "p:notesMasterId").also { it.setAttributeNS(Ns.R, "r:id", rid) })
+            val after = pres.childElements().firstOrNull { it.localName == "sldMasterIdLst" }
+            if (after != null) pres.insertBefore(lst, after.nextSibling) else pres.insertBefore(lst, pres.firstChild)
+            m
+        }
+        val n = pkg.uniqueName("ppt/notesSlides/notesSlide1.xml")
+        val xml = """<p:notes xmlns:a="$A" xmlns:p="$PML" xmlns:r="${Ns.R}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>""" +
+            """<p:sp><p:nvSpPr><p:cNvPr id="2" name="Imagen de diapositiva"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>""" +
+            """<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notas"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>""" +
+            """</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>"""
+        pkg.putXml(n, com.docufusion.core.docx.Xml.parse(xml.toByteArray()))
+        pkg.setOverride(n, "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml")
+        pkg.rels(n).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster", master)
+        pkg.rels(n).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide", slideParts[slideIndex])
+        pkg.rels(slideParts[slideIndex]).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide", n)
+        return n
+    }
+
+    /**
+     * Insertar > Encabezado y pie de página: texto del pie, número de diapositiva y fecha en todas las diapositivas
+     * (copiando los marcadores del diseño para que queden en su sitio y con su estilo).
+     */
+    fun setHeaderFooter(footer: String?, slideNumber: Boolean, date: Boolean) {
+        val today = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        for ((i, part) in slideParts.withIndex()) {
+            val root = pkg.xml(part).documentElement
+            val tree = root.descendants(PML, "spTree").first()
+            val layout = related(part, "slideLayout")?.let { pkg.xml(it).documentElement }
+            val master = related(part, "slideLayout")?.let { related(it, "slideMaster") }?.let { pkg.xml(it).documentElement }
+            for ((type, on, text) in listOf(Triple("ftr", footer != null, footer ?: ""), Triple("sldNum", slideNumber, (i + 1).toString()), Triple("dt", date, today))) {
+                // Quita el que hubiera
+                tree.childElements().filter { it.localName == "sp" && it.descendants(PML, "ph").firstOrNull()?.getAttribute("type") == type }.forEach { tree.removeChild(it) }
+                if (!on) continue
+                val src = listOfNotNull(layout, master).firstNotNullOfOrNull { l ->
+                    l.descendants(PML, "sp").firstOrNull { it.descendants(PML, "ph").firstOrNull()?.getAttribute("type") == type }
+                } ?: continue
+                val sp = root.ownerDocument.importNode(src, true) as Element
+                sp.descendants(PML, "cNvPr").firstOrNull()?.setAttribute("id", nextShapeId(root).toString())
+                // Posición heredada del diseño (sin repetirla)
+                sp.childElements().firstOrNull { it.localName == "spPr" }?.let { spPr -> spPr.childElements().toList().forEach { spPr.removeChild(it) } }
+                val txBody = sp.childElements().firstOrNull { it.localName == "txBody" } ?: continue
+                val doc = root.ownerDocument
+                val paras = txBody.childElements().filter { it.localName == "p" }
+                paras.drop(1).forEach { txBody.removeChild(it) }
+                val p = paras.firstOrNull() ?: doc.createElementNS(A, "a:p").also { txBody.appendChild(it) }
+                p.childElements().filter { it.localName in setOf("r", "fld", "br", "endParaRPr") }.forEach { p.removeChild(it) }
+                if (type == "sldNum") {
+                    val fld = doc.createElementNS(A, "a:fld")
+                    fld.setAttribute("id", "{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}"); fld.setAttribute("type", "slidenum")
+                    fld.appendChild(doc.createElementNS(A, "a:rPr").also { it.setAttribute("lang", "es-ES") })
+                    fld.appendChild(doc.createElementNS(A, "a:t").also { it.textContent = text })
+                    p.appendChild(fld)
+                } else {
+                    val r = doc.createElementNS(A, "a:r")
+                    r.appendChild(doc.createElementNS(A, "a:rPr").also { it.setAttribute("lang", "es-ES") })
+                    r.appendChild(doc.createElementNS(A, "a:t").also { it.textContent = text })
+                    p.appendChild(r)
+                }
+                tree.appendChild(sp)
+            }
+        }
+        modified = true
+    }
+
+    /** Diseño > Temas: cambia los colores y las letras del tema de toda la presentación. */
+    fun applyTheme(preset: ThemePreset) {
+        val themes = slideParts.mapNotNull { related(it, "slideLayout")?.let { l -> related(l, "slideMaster") }?.let { m -> related(m, "theme") } }.distinct()
+        val names = listOf("dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6")
+        for (t in themes) {
+            val root = pkg.xml(t).documentElement
+            val doc = root.ownerDocument
+            root.descendants(A, "clrScheme").firstOrNull()?.let { cs ->
+                cs.setAttribute("name", preset.label)
+                names.forEachIndexed { i, n ->
+                    val el = cs.childElements().firstOrNull { it.localName == n } ?: return@forEachIndexed
+                    el.childElements().forEach { el.removeChild(it) }
+                    el.appendChild(doc.createElementNS(A, "a:srgbClr").also { it.setAttribute("val", preset.colors[i]) })
+                }
+            }
+            root.descendants(A, "fontScheme").firstOrNull()?.let { fs ->
+                fs.setAttribute("name", preset.label)
+                fs.childElements().firstOrNull { it.localName == "majorFont" }?.childElements()?.firstOrNull { it.localName == "latin" }?.setAttribute("typeface", preset.major)
+                fs.childElements().firstOrNull { it.localName == "minorFont" }?.childElements()?.firstOrNull { it.localName == "latin" }?.setAttribute("typeface", preset.minor)
+            }
+        }
+        modified = true
+    }
+
+    /** Diseño > Tamaño de diapositiva: cambia el tamaño y ajusta todas las formas a la nueva proporción. */
+    fun resizeSlides(cx: Long, cy: Long) {
+        val sx = cx.toDouble() / widthEmu; val sy = cy.toDouble() / heightEmu
+        val parts = slideParts + slideParts.mapNotNull { related(it, "slideLayout") }.distinct() +
+            slideParts.mapNotNull { related(it, "slideLayout")?.let { l -> related(l, "slideMaster") } }.distinct()
+        for (part in parts.distinct()) {
+            val root = pkg.xml(part).documentElement
+            val tree = root.descendants(PML, "spTree").firstOrNull() ?: continue
+            for (sh in tree.childElements()) {
+                val xfrm = (if (sh.localName == "graphicFrame") sh.childElements().firstOrNull { it.localName == "xfrm" }
+                    else sh.childElements().firstOrNull { it.localName in setOf("spPr", "grpSpPr") }?.childElements()?.firstOrNull { it.localName == "xfrm" }) ?: continue
+                xfrm.childElements().firstOrNull { it.localName == "off" }?.let { o ->
+                    o.setAttribute("x", ((o.getAttribute("x").toLongOrNull() ?: 0) * sx).toLong().toString())
+                    o.setAttribute("y", ((o.getAttribute("y").toLongOrNull() ?: 0) * sy).toLong().toString())
+                }
+                xfrm.childElements().firstOrNull { it.localName == "ext" }?.let { e ->
+                    e.setAttribute("cx", ((e.getAttribute("cx").toLongOrNull() ?: 0) * sx).toLong().toString())
+                    e.setAttribute("cy", ((e.getAttribute("cy").toLongOrNull() ?: 0) * sy).toLong().toString())
+                }
+            }
+        }
+        setSlideSize(cx, cy)
     }
 
     fun save(out: OutputStream) { pkg.save(out); modified = false }

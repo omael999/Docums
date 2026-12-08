@@ -86,6 +86,7 @@ object OfficePdf {
         try {
             for (i in 0 until deck.slideCount) {
                 val slide = deck.readSlide(i)
+                if (slide.hidden) continue          // las ocultas no se imprimen (como en PowerPoint)
                 val page = pdf.startPage(PdfDocument.PageInfo.Builder(w.toInt(), h.toInt(), i + 1).create())
                 val c = page.canvas
                 // Mismo dibujo que en pantalla (fondos, formas, degradados, letras y sangrías de PowerPoint)

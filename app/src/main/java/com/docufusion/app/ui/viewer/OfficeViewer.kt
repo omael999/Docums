@@ -157,6 +157,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -188,6 +189,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.docufusion.core.office.CellFormat
+import com.docufusion.core.office.TextFormat
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -528,6 +530,72 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { onCreated(id) }
     }
     fun setBackground(slide: Int, hex: String?) = edit { deck?.setBackground(slide, hex); slides.evictAll() }
+
+    // ---- forma seleccionada (mantener pulsada) y su formato
+    var selShape by mutableStateOf<Pair<Int, String>?>(null)
+    /** Presentar con la vista del moderador (notas, siguiente diapositiva y cronómetro). */
+    var presenterView by mutableStateOf(false)
+    /** Pide abrir "Posición y tamaño" de la forma seleccionada. */
+    var frameRequest by mutableStateOf(false)
+    private fun withShape(block: (PptxDeck, Int, String) -> Unit) {
+        val (s, id) = selShape ?: run { message = "Mantén pulsado un cuadro de texto, una forma o una imagen para seleccionarlo"; return }
+        edit { deck?.let { block(it, s, id) }; slides.evictAll() }
+    }
+    fun textFormat(f: com.docufusion.core.office.TextFormat) = withShape { d, s, id -> d.setTextFormat(s, id, f) }
+    fun shapeFill(hex: String) = withShape { d, s, id -> d.setShapeFill(s, id, hex) }
+    fun shapeLine(hex: String) = withShape { d, s, id -> d.setShapeLine(s, id, hex) }
+    fun rotateShape(deg: Float) = withShape { d, s, id -> d.rotateShape(s, id, deg) }
+    fun arrange(front: Boolean) = withShape { d, s, id -> d.arrange(s, id, front) }
+    fun duplicateShape() = withShape { d, s, id -> val n = d.duplicateShape(s, id); viewModelScope.launch { selShape = s to n } }
+    fun deleteSelected() = withShape { d, s, id -> d.deleteShape(s, id); viewModelScope.launch { selShape = null } }
+    fun addShape(slide: Int, kind: com.docufusion.core.office.ShapeKind) = edit {
+        val id = deck?.addShape(slide, kind) ?: return@edit; slides.evictAll()
+        viewModelScope.launch { selShape = slide to id; message = "Forma insertada. Tócala para escribir; mantenla pulsada para darle formato" }
+    }
+    fun addTable(slide: Int, rows: Int, cols: Int) = edit {
+        val id = deck?.addTable(slide, rows, cols) ?: return@edit; slides.evictAll()
+        viewModelScope.launch { selShape = slide to id; message = "Tabla insertada. Tócala para escribir en sus celdas" }
+    }
+    suspend fun tableText(slide: Int, id: String): String = withContext(Dispatchers.IO) { lock.withLock { deck?.tableText(slide, id) ?: "" } }
+    fun setTableText(slide: Int, id: String, text: String) = edit { deck?.setTableText(slide, id, text); slides.evictAll() }
+    fun addSlideChart(slide: Int, kind: ChartKind, title: String, cats: List<String>, series: List<com.docufusion.core.office.ChartSeries>) =
+        edit { deck?.addChart(slide, kind, title, cats, series); slides.evictAll() }
+    fun setHidden(slide: Int, hidden: Boolean) = edit { deck?.setHidden(slide, hidden); slides.evictAll() }
+    fun setNotes(slide: Int, text: String) = edit { deck?.setNotes(slide, text); slides.evictAll() }
+    fun setHeaderFooter(footer: String?, number: Boolean, date: Boolean) = edit { deck?.setHeaderFooter(footer, number, date); slides.evictAll() }
+    fun applyTheme(t: com.docufusion.core.office.ThemePreset) = edit { deck?.applyTheme(t); slides.evictAll(); bitmaps.evictAll() }
+    fun resizeSlides(wide: Boolean) = edit {
+        val d = deck ?: return@edit
+        if (wide) d.resizeSlides(12192000L, 6858000L) else d.resizeSlides(9144000L, 6858000L)
+        slides.evictAll()
+    }
+
+    /** Cada diapositiva como imagen PNG (para compartirlas o guardarlas). */
+    suspend fun renderSlideImages(): List<File> {
+        busy = true
+        return try {
+            withContext(Dispatchers.IO) {
+                lock.withLock {
+                    val d = deck ?: return@withLock emptyList<File>()
+                    val base = (displayName.ifEmpty { title }).substringBeforeLast('.').ifBlank { "Presentación" }
+                    val store = getApplication<Application>().fileStore
+                    (0 until d.slideCount).map { i ->
+                        val sl = d.readSlide(i)
+                        val cache = HashMap<String, Bitmap?>()
+                        val bmp = com.docufusion.app.io.SlideRenderer.bitmap(sl, d.widthEmu / 12700f, d.heightEmu / 12700f, 1920) { part ->
+                            cache.getOrPut(part) { runCatching { val b = d.readPart(part); BitmapFactory.decodeByteArray(b, 0, b.size) }.getOrNull() }
+                        }
+                        val f = store.newExportFile("$base ${i + 1}.png")
+                        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        bmp.recycle(); cache.values.forEach { it?.recycle() }
+                        f
+                    }
+                }
+            }
+        } catch (e: Exception) { error = "No se pudieron crear las imágenes: ${e.message}"; emptyList() }
+        catch (e: OutOfMemoryError) { error = "No hay memoria suficiente para crear las imágenes."; emptyList() }
+        finally { busy = false }
+    }
     fun setFrame(slide: Int, shapeId: String, f: Frac) = edit { deck?.setFrame(slide, shapeId, f); slides.evictAll() }
     fun deleteShape(slide: Int, shapeId: String) = edit { deck?.deleteShape(slide, shapeId); slides.evictAll() }
     fun addWordArt(slide: Int, text: String, style: WordArtStyle, size: Float) = edit {
@@ -667,6 +735,10 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
                             pdfMenu = false
                             scope.launch { vm.renderPdf()?.let { context.startActivity(store.shareIntent(listOf(it), Mime.PDF)) } }
                         })
+                        if (screen.type == DocType.PPTX) DropdownMenuItem(text = { Text("Exportar diapositivas como imágenes") }, leadingIcon = { Icon(Icons.Filled.Collections, null) }, onClick = {
+                            pdfMenu = false
+                            scope.launch { vm.renderSlideImages().takeIf { it.isNotEmpty() }?.let { context.startActivity(store.shareIntent(it, "image/png")) } }
+                        })
                     }
                 }
             },
@@ -708,10 +780,13 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
             var editing by remember { mutableStateOf<SlideItem.Text?>(null) }
             var framing by remember { mutableStateOf<SlideItem?>(null) }
             var playing by remember { mutableStateOf<SlideItem.Media?>(null) }
+            var notesEdit by remember { mutableStateOf(false) }
+            var tableEdit by remember { mutableStateOf<String?>(null) }
             val selected = vm.currentSlide == i
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Diapositiva ${i + 1}" + (slide?.transition?.let { ", transición ${it.type.label.lowercase()}" } ?: ""), Modifier.weight(1f),
+                    Text("Diapositiva ${i + 1}" + (if (slide?.hidden == true) " (oculta)" else "") +
+                        (slide?.transition?.let { ", transición ${it.type.label.lowercase()}" } ?: ""), Modifier.weight(1f),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (selected) DocType.PPTX.tone() else AppTheme.colors.muted)
                     IconButton(onClick = { onPresent(i) }) { Icon(Icons.Filled.PlayArrow, "Presentar desde aquí") }
@@ -724,6 +799,11 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                                 enabled = i > 0, onClick = { menu = false; vm.moveSlide(i, -1) })
                             DropdownMenuItem(text = { Text("Bajar") }, leadingIcon = { Icon(Icons.Filled.KeyboardArrowDown, null) },
                                 enabled = i < deck.slideCount - 1, onClick = { menu = false; vm.moveSlide(i, 1) })
+                            DropdownMenuItem(text = { Text(if (slide?.hidden == true) "Mostrar diapositiva" else "Ocultar diapositiva") },
+                                leadingIcon = { Icon(if (slide?.hidden == true) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, null) },
+                                onClick = { menu = false; vm.setHidden(i, slide?.hidden != true) })
+                            DropdownMenuItem(text = { Text("Notas del orador") }, leadingIcon = { Icon(Icons.Filled.Notes, null) },
+                                onClick = { menu = false; notesEdit = true })
                             DropdownMenuItem(text = { Text("Eliminar") }, leadingIcon = { Icon(Icons.Filled.Delete, null) },
                                 enabled = deck.slideCount > 1, onClick = { menu = false; vm.deleteSlide(i) })
                         }
@@ -731,11 +811,23 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                 }
                 Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect)
                     .border(if (selected) 3.dp else 1.dp, if (selected) DocType.PPTX.tone() else AppTheme.colors.line)
-                    .pointerInput(i) { detectTapGestures { vm.currentSlide = i } }) {
+                    .pointerInput(i) { detectTapGestures { vm.currentSlide = i; vm.selShape = null } }) {
                     slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> vm.currentSlide = i; editing = t },
-                        onSelect = { item -> vm.currentSlide = i; framing = item },
-                        onMedia = { m -> vm.currentSlide = i; playing = m }) } ?: Box(Modifier.fillMaxSize().background(Color.White))
+                        onSelect = { item -> vm.currentSlide = i; itemShapeId(item)?.let { id -> vm.selShape = i to id } },
+                        onMedia = { m -> vm.currentSlide = i; playing = m },
+                        onTable = { id -> vm.currentSlide = i; tableEdit = id },
+                        selectedId = vm.selShape?.takeIf { it.first == i }?.second) } ?: Box(Modifier.fillMaxSize().background(Color.White))
                 }
+                // Posición y tamaño de la forma seleccionada (pedido desde la cinta)
+                if (vm.frameRequest && vm.selShape?.first == i) LaunchedEffect(vm.frameRequest) {
+                    val id = vm.selShape?.second
+                    slide?.items?.firstOrNull { itemShapeId(it) == id }?.let { framing = it }
+                    vm.frameRequest = false
+                }
+                if (notesEdit) TextEditDialog("Notas del orador", slide?.notes ?: "", multiLine = true, onDismiss = { notesEdit = false }) { t ->
+                    notesEdit = false; vm.setNotes(i, t)
+                }
+                tableEdit?.let { id -> TableEditDialog(vm, i, id) { tableEdit = null } }
                 editing?.let { t ->
                     val art = t.wordArt
                     if (art != null) WordArtDialog(art.text, art.style ?: WordArtStyle.AZUL, art.sizePt, editing = true,
@@ -745,7 +837,7 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                 }
                 playing?.let { m -> MediaPlayerDialog(vm, m) { playing = null } }
                 framing?.let { item ->
-                    val id = (item as? SlideItem.Text)?.shapeId ?: (item as? SlideItem.Picture)?.shapeId ?: (item as? SlideItem.Media)?.shapeId
+                    val id = itemShapeId(item)
                     if (id == null) framing = null
                     else FrameDialog(item.frame, deck.widthEmu, deck.heightEmu, isPicture = item is SlideItem.Picture || (item as? SlideItem.Media)?.video == true,
                         onDismiss = { framing = null },
@@ -753,7 +845,7 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                         onDelete = { framing = null; vm.deleteShape(i, id) })
                 }
                 slide?.notes?.takeIf { it.isNotBlank() }?.let {
-                    Text("Notas: $it", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
+                    Text("Notas: $it", Modifier.padding(top = 4.dp).clickable { notesEdit = true }, style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
                 }
             }
         }
@@ -785,46 +877,115 @@ private fun transitionSpec(t: Transition?, forward: Boolean): ContentTransform {
     }
 }
 
-/** Presentación a pantalla completa con las transiciones de cada diapositiva. Toca a la derecha para avanzar. */
+/**
+ * Presentación a pantalla completa con las transiciones de cada diapositiva. Toca a la derecha para avanzar.
+ * Herramientas: puntero láser, lápiz para marcar y vista del moderador (notas, siguiente diapositiva y cronómetro).
+ * Las diapositivas ocultas se saltan.
+ */
 @Composable
 private fun PresentMode(vm: ViewerViewModel, deck: PptxDeck, start: Int, onExit: () -> Unit) {
+    fun visible(i: Int) = vm.cachedSlide(i)?.hidden != true
+    fun nextVisible(from: Int, dir: Int): Int? { var i = from + dir; while (i in 0 until deck.slideCount) { if (visible(i)) return i; i += dir }; return null }
     var index by remember { mutableIntStateOf(start.coerceIn(0, deck.slideCount - 1)) }
     var forward by remember { mutableStateOf(true) }
     // Pasos de animación ya mostrados en cada diapositiva (cada clic muestra el siguiente)
     val revealed = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     var playing by remember { mutableStateOf<SlideItem.Media?>(null) }
+    var pen by remember { mutableStateOf(0) }            // 0 = nada, 1 = láser, 2 = lápiz
+    var laser by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+    val strokes = remember { androidx.compose.runtime.mutableStateMapOf<Int, List<List<androidx.compose.ui.geometry.Offset>>>() }
+    var current by remember { mutableStateOf<List<androidx.compose.ui.geometry.Offset>>(emptyList()) }
+    var blank by remember { mutableStateOf(false) }
+    val startTime = remember { System.currentTimeMillis() }
+    var now by remember { mutableStateOf(startTime) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
     fun anims(i: Int) = vm.cachedSlide(i)?.animations.orEmpty()
-    Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {
-        detectTapGestures { p ->
-            if (p.x > size.width / 2) {
-                val a = anims(index)
-                val shown = revealed[index] ?: SlidePlayback.initial(a)
-                if (shown < SlidePlayback(a, shown).steps) revealed[index] = shown + 1
-                else if (index < deck.slideCount - 1) { forward = true; index++; revealed[index] = SlidePlayback.initial(anims(index)) }
-                else onExit()
-            } else if (index > 0) { forward = false; index--; revealed[index] = SlidePlayback(anims(index), 0).steps }
-        }
-    }) {
-        AnimatedContent(index, Modifier.fillMaxSize(), transitionSpec = {
-            // La transición la define la diapositiva que entra
-            transitionSpec(vm.cachedSlide(targetState)?.transition, forward)
-        }, label = "presentacion") { i ->
-            val slide by produceState(vm.cachedSlide(i), i) { value = vm.slide(i) }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect)) {
-                    slide?.let { sl ->
-                        val play = if (sl.animations.isEmpty()) null else SlidePlayback(sl.animations, revealed[i] ?: SlidePlayback.initial(sl.animations))
-                        SlideCanvas(vm, deck, sl, onMedia = { playing = it }, play = play)
+    fun advance() {
+        val a = anims(index)
+        val shown = revealed[index] ?: SlidePlayback.initial(a)
+        if (shown < SlidePlayback(a, shown).steps) revealed[index] = shown + 1
+        else nextVisible(index, 1)?.let { forward = true; index = it; revealed[index] = SlidePlayback.initial(anims(index)) } ?: onExit()
+    }
+    fun back() { nextVisible(index, -1)?.let { forward = false; index = it; revealed[index] = SlidePlayback(anims(index), 0).steps } }
+    @Composable fun Stage(mod: Modifier) {
+        Box(mod.background(Color.Black).pointerInput(pen) {
+            when (pen) {
+                1 -> detectDragGestures(onDragStart = { laser = it }, onDragEnd = { laser = null }, onDragCancel = { laser = null }) { ch, _ -> laser = ch.position }
+                2 -> detectDragGestures(onDragStart = { current = listOf(it) }, onDragEnd = {
+                    strokes[index] = strokes[index].orEmpty() + listOf(current); current = emptyList()
+                }) { ch, _ -> current = current + ch.position }
+                else -> detectTapGestures { p -> if (blank) blank = false else if (p.x > size.width / 2) advance() else back() }
+            }
+        }) {
+            AnimatedContent(index, Modifier.fillMaxSize(), transitionSpec = {
+                // La transición la define la diapositiva que entra
+                transitionSpec(vm.cachedSlide(targetState)?.transition, forward)
+            }, label = "presentacion") { i ->
+                val slide by produceState(vm.cachedSlide(i), i) { value = vm.slide(i) }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect)) {
+                        slide?.let { sl ->
+                            val play = if (sl.animations.isEmpty()) null else SlidePlayback(sl.animations, revealed[i] ?: SlidePlayback.initial(sl.animations))
+                            SlideCanvas(vm, deck, sl, onMedia = { playing = it }, play = play)
+                        }
                     }
                 }
             }
+            // Marcas del lápiz y punto del láser
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                for (st in strokes[index].orEmpty() + listOf(current)) {
+                    for (k in 1 until st.size) drawLine(Color(0xFFFF3B30), st[k - 1], st[k], strokeWidth = 5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                }
+                laser?.let { p ->
+                    drawCircle(Color(0x55FF0000), 22.dp.toPx(), p)
+                    drawCircle(Color(0xFFFF1744), 7.dp.toPx(), p)
+                }
+            }
+            if (blank) Box(Modifier.fillMaxSize().background(Color.Black))
         }
-        Text("${index + 1} / ${deck.slideCount}", Modifier.align(Alignment.BottomCenter).padding(12.dp), color = Color.White.copy(alpha = 0.7f))
-        IconButton(onClick = onExit, Modifier.align(Alignment.TopStart).padding(8.dp)) { Icon(Icons.Filled.Close, "Salir", tint = Color.White) }
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        if (vm.presenterView) {
+            // Vista del moderador: diapositiva actual, siguiente, notas y tiempo
+            Column(Modifier.fillMaxSize().padding(top = 44.dp)) {
+                Stage(Modifier.fillMaxWidth().weight(1f))
+                Row(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF1C1C1E)).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.width(150.dp)) {
+                        val secs = (now - startTime) / 1000
+                        Text("%02d:%02d".format(secs / 60, secs % 60), color = Color.White, style = MaterialTheme.typography.headlineSmall)
+                        Text("Diapositiva ${index + 1} de ${deck.slideCount}", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
+                        val next = nextVisible(index, 1)
+                        Text(if (next != null) "Siguiente:" else "Última diapositiva", Modifier.padding(top = 6.dp), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                        if (next != null) {
+                            val ns by produceState(vm.cachedSlide(next), next) { value = vm.slide(next) }
+                            Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect).border(1.dp, Color.Gray)) { ns?.let { SlideCanvas(vm, deck, it) } }
+                        }
+                    }
+                    val notes = vm.cachedSlide(index)?.notes.orEmpty()
+                    Text(notes.ifBlank { "Esta diapositiva no tiene notas." }, Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        color = if (notes.isBlank()) Color.White.copy(alpha = 0.5f) else Color.White, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        } else Stage(Modifier.fillMaxSize())
+        // Barra de herramientas de la presentación
+        Row(Modifier.align(Alignment.TopStart).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onExit) { Icon(Icons.Filled.Close, "Salir", tint = Color.White) }
+            IconButton(onClick = { back() }) { Icon(Icons.Filled.ChevronLeft, "Anterior", tint = Color.White) }
+            IconButton(onClick = { advance() }) { Icon(Icons.Filled.ChevronRight, "Siguiente", tint = Color.White) }
+            IconButton(onClick = { pen = if (pen == 1) 0 else 1 }) { Icon(Icons.Filled.Adjust, "Puntero láser", tint = if (pen == 1) Color(0xFFFF5252) else Color.White) }
+            IconButton(onClick = { pen = if (pen == 2) 0 else 2 }) { Icon(Icons.Filled.Edit, "Lápiz", tint = if (pen == 2) Color(0xFFFF5252) else Color.White) }
+            if (strokes[index].orEmpty().isNotEmpty()) IconButton(onClick = { strokes.remove(index) }) { Icon(Icons.Filled.LayersClear, "Borrar marcas", tint = Color.White) }
+            IconButton(onClick = { blank = !blank }) { Icon(Icons.Filled.DarkMode, "Pantalla negra", tint = Color.White) }
+            IconButton(onClick = { vm.presenterView = !vm.presenterView }) { Icon(Icons.Filled.CoPresent, "Vista del moderador", tint = if (vm.presenterView) Color(0xFF64B5F6) else Color.White) }
+        }
+        if (!vm.presenterView) Text("${index + 1} / ${deck.slideCount}", Modifier.align(Alignment.BottomCenter).padding(12.dp), color = Color.White.copy(alpha = 0.7f))
     }
     playing?.let { m -> MediaPlayerDialog(vm, m) { playing = null } }
-    // Precarga las diapositivas para que las transiciones sean fluidas
-    LaunchedEffect(Unit) { for (i in 0 until deck.slideCount) vm.slide(i) }
+    // Precarga las diapositivas para que las transiciones sean fluidas (y saber cuáles están ocultas)
+    LaunchedEffect(Unit) {
+        for (i in 0 until deck.slideCount) vm.slide(i)
+        if (!visible(index)) nextVisible(index, 1)?.let { index = it }
+    }
 }
 
 private fun hex(h: String?): Color? = h?.takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
@@ -836,7 +997,7 @@ object CalcClipboard { var clip by mutableStateOf<XlsxBook.Clip?>(null) }
 @Composable
 private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null,
                         onSelect: ((SlideItem) -> Unit)? = null, onMedia: ((SlideItem.Media) -> Unit)? = null,
-                        play: SlidePlayback? = null) {
+                        play: SlidePlayback? = null, onTable: ((String) -> Unit)? = null, selectedId: String? = null) {
     // Imágenes de la diapositiva (fondo, fotos, rellenos) cargadas antes de dibujar
     val imgs by produceState<Map<String, Bitmap?>>(emptyMap(), slide) { value = SlideRenderer.parts(slide).associateWith { vm.bitmap(it) } }
     val images = SlideRenderer.Images { imgs[it] }
@@ -853,7 +1014,8 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
                 .offset { IntOffset((f.x * wPx).roundToInt(), (f.y * hPx).roundToInt()) }
                 .size(with(density) { (f.w * wPx).toDp() }, with(density) { (f.h * hPx).toDp() })
             val ctl = play?.control(itemShapeId(item))
-            if (ctl == null) SlideItemView(vm, item, pos, pxPerPt, onEditText, onSelect, onMedia, images)
+            val isSel = selectedId != null && itemShapeId(item) == selectedId
+            if (ctl == null) SlideItemView(vm, item, if (isSel) pos.border(2.dp, Color(0xFF1A73E8)) else pos, pxPerPt, onEditText, onSelect, onMedia, images, onTable)
             else Box(pos) {
                 // Animación de la presentación: entrada/salida y énfasis (pulso, giro)
                 val scale = remember { androidx.compose.animation.core.Animatable(1f) }
@@ -878,13 +1040,14 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
 }
 
 private fun itemShapeId(item: SlideItem): String? = when (item) {
-    is SlideItem.Text -> item.shapeId; is SlideItem.Picture -> item.shapeId; is SlideItem.Media -> item.shapeId; else -> null
+    is SlideItem.Text -> item.shapeId; is SlideItem.Picture -> item.shapeId; is SlideItem.Media -> item.shapeId
+    is SlideItem.Table -> item.shapeId; is SlideItem.Chart -> item.shapeId; else -> null
 }
 
 @Composable
 private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, pxPerPt: Float,
                           onEditText: ((SlideItem.Text) -> Unit)?, onSelect: ((SlideItem) -> Unit)?, onMedia: ((SlideItem.Media) -> Unit)?,
-                          images: SlideRenderer.Images = SlideRenderer.Images { null }) {
+                          images: SlideRenderer.Images = SlideRenderer.Images { null }, onTable: ((String) -> Unit)? = null) {
     val density = LocalDensity.current
     // Dibujo idéntico al de PowerPoint (el mismo que se usa al convertir a PDF)
     fun Modifier.slideDraw(geometryOnly: Boolean = false) = drawBehind {
@@ -927,8 +1090,12 @@ private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, p
                 }
             } else Box(m.slideDraw())
         }
-        is SlideItem.Table -> Box(mod.slideDraw())
-        is SlideItem.Chart -> Box(mod.slideDraw())
+        is SlideItem.Table -> Box((if (item.shapeId != null) mod.pointerInput(item.shapeId) {
+            detectTapGestures(onTap = { onTable?.invoke(item.shapeId) }, onLongPress = { onSelect?.invoke(item) })
+        } else mod).slideDraw())
+        is SlideItem.Chart -> Box((if (item.shapeId != null && onSelect != null) mod.pointerInput(item.shapeId) {
+            detectTapGestures(onTap = { onSelect(item) }, onLongPress = { onSelect(item) })
+        } else mod).slideDraw())
         is SlideItem.Placeholder -> Box(mod.background(Color(0x11000000)).border(1.dp, Color(0x33000000)), contentAlignment = Alignment.Center) {
             Text(item.label, color = Color.Gray, fontSize = ptToSp(14f))
         }
@@ -1441,6 +1608,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     var wordArt by remember { mutableStateOf(false) }
     var tools by remember { mutableStateOf(false) }
     var animPanel by remember { mutableStateOf<Boolean?>(null) }   // true = abrir añadiendo
+    var editingSel by remember { mutableStateOf<SlideItem.Text?>(null) }
     val cur = vm.currentSlide.coerceIn(0, (deck.slideCount - 1).coerceAtLeast(0))
     val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.addPicture(cur, u) }
@@ -1448,40 +1616,139 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
         androidx.activity.result.contract.ActivityResultContracts.GetContent()) { u -> if (u != null) vm.addMedia(cur, u, video = true) }
     val pickAudio = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()) { u -> if (u != null) vm.addMedia(cur, u, video = false) }
+    val I = Icons.Filled
+    var tab by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf<String?>(null) }
+    var dialog by remember { mutableStateOf<String?>(null) }
+    val sel = vm.selShape
+    // Al seleccionar una forma aparece su pestaña "Formato", como en PowerPoint
+    LaunchedEffect(sel) { if (sel != null) tab = 6 else if (tab == 6) tab = 0 }
+    val selSlide by produceState<Slide?>(null, sel?.first, vm.version) { value = sel?.let { vm.slide(it.first) } }
+    val selText = selSlide?.items?.filterIsInstance<SlideItem.Text>()?.firstOrNull { it.shapeId == sel?.second }
+    val firstRun = selText?.paragraphs?.flatMap { it.runs }?.firstOrNull()
+    @Composable fun B(icon: ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) = RibbonButton(icon, label, tone, active, onClick)
+    @Composable fun MenuB(icon: ImageVector, label: String, key: String, items: List<Pair<String, () -> Unit>>) = Box {
+        RibbonButton(icon, label, tone) { menu = key }
+        DropdownMenu(menu == key, { menu = null }) { for ((t, act) in items) DropdownMenuItem(text = { Text(t) }, onClick = { menu = null; act() }) }
+    }
     Surface(color = AppTheme.colors.card, shadowElevation = 8.dp) {
         Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = AppTheme.colors.line)
-            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Diapositiva ${cur + 1} seleccionada", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = AppTheme.colors.muted)
-                com.docufusion.app.ui.common.ToolsButton(tone) { tools = true }
-            }
+            Text(if (sel != null) "Forma seleccionada en la diapositiva ${sel.first + 1}" else "Diapositiva ${cur + 1} seleccionada",
+                Modifier.padding(start = 14.dp, top = 6.dp), style = MaterialTheme.typography.labelMedium, color = AppTheme.colors.muted)
+            RibbonTabs(listOf("Inicio", "Insertar", "Diseño", "Transiciones", "Animaciones", "Presentación") + (if (sel != null) listOf("Formato") else emptyList()),
+                tab, tone, onTools = { tools = true }) { tab = it }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
-                Box {
-                    RibbonButton(Icons.Filled.Add, "Nueva diapositiva", tone) { layoutMenu = true }
-                    DropdownMenu(layoutMenu, { layoutMenu = false }) {
-                        for (l in NewSlideLayout.entries) DropdownMenuItem(text = { Text(l.label) }, onClick = { layoutMenu = false; vm.addSlide(cur, l) })
+                when (tab) {
+                    0 -> {
+                        Box {
+                            RibbonButton(I.Add, "Nueva diapositiva", tone) { layoutMenu = true }
+                            DropdownMenu(layoutMenu, { layoutMenu = false }) {
+                                for (l in NewSlideLayout.entries) DropdownMenuItem(text = { Text(l.label) }, onClick = { layoutMenu = false; vm.addSlide(cur, l) })
+                            }
+                        }
+                        B(I.ContentCopy, "Duplicar diapositiva") { vm.duplicateSlide(cur) }
+                        B(I.TextFields, "Cuadro de texto") { vm.addTextBox(cur) { editNewBox = it } }
+                        B(I.FormatBold, "Negrita", firstRun?.bold == true) { vm.textFormat(TextFormat(bold = firstRun?.bold != true)) }
+                        B(I.FormatItalic, "Cursiva", firstRun?.italic == true) { vm.textFormat(TextFormat(italic = firstRun?.italic != true)) }
+                        B(I.FormatUnderlined, "Subrayado", firstRun?.underline == true) { vm.textFormat(TextFormat(underline = firstRun?.underline != true)) }
+                        B(I.TextIncrease, "Agrandar letra") { vm.textFormat(TextFormat(grow = 1)) }
+                        B(I.TextDecrease, "Reducir letra") { vm.textFormat(TextFormat(grow = -1)) }
+                        B(I.FormatColorText, "Color de letra") { dialog = "textColor" }
+                        B(I.FormatAlignLeft, "Izquierda") { vm.textFormat(TextFormat(align = "l")) }
+                        B(I.FormatAlignCenter, "Centrar") { vm.textFormat(TextFormat(align = "ctr")) }
+                        B(I.FormatAlignRight, "Derecha") { vm.textFormat(TextFormat(align = "r")) }
+                        B(I.FormatListBulleted, "Viñetas") { vm.textFormat(TextFormat(bullets = com.docufusion.core.office.BulletKind.BULLET)) }
+                        B(I.FormatListNumbered, "Numeración") { vm.textFormat(TextFormat(bullets = com.docufusion.core.office.BulletKind.NUMBER)) }
+                        MenuB(I.Category, "Formas", "shapes", com.docufusion.core.office.ShapeKind.entries.map { k -> k.label to { vm.addShape(cur, k) } })
+                    }
+                    1 -> {
+                        B(I.Image, "Imagen") { pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                        MenuB(I.Category, "Formas", "shapes2", com.docufusion.core.office.ShapeKind.entries.map { k -> k.label to { vm.addShape(cur, k) } })
+                        B(I.TableChart, "Tabla") { dialog = "table" }
+                        B(I.BarChart, "Gráfico") { dialog = "chart" }
+                        B(I.TextFields, "Cuadro de texto") { vm.addTextBox(cur) { editNewBox = it } }
+                        B(I.FormatColorText, "ArteLetra") { wordArt = true }
+                        B(I.Movie, "Vídeo") { pickVideo.launch("video/*") }
+                        B(I.MusicNote, "Audio") { pickAudio.launch("audio/*") }
+                        B(I.Numbers, "Número y pie") { dialog = "footer" }
+                    }
+                    2 -> {
+                        B(I.Palette, "Temas") { dialog = "theme" }
+                        Box {
+                            RibbonButton(I.Wallpaper, "Fondo", tone) { bgMenu = true }
+                            DropdownMenu(bgMenu, { bgMenu = false }) {
+                                for ((hexColor, name) in SLIDE_BACKGROUNDS) DropdownMenuItem(
+                                    text = { Text(name) },
+                                    leadingIcon = { Box(Modifier.size(18.dp).background(hex(hexColor) ?: Color.Transparent, CircleShape).border(1.dp, AppTheme.colors.line, CircleShape)) },
+                                    onClick = { bgMenu = false; vm.setBackground(cur, hexColor) })
+                            }
+                        }
+                        MenuB(I.AspectRatio, "Tamaño de diapositiva", "size", listOf(
+                            "Panorámica (16:9)" to { vm.resizeSlides(true) }, "Estándar (4:3)" to { vm.resizeSlides(false) }))
+                    }
+                    3 -> {
+                        B(I.AutoAwesomeMotion, "Transiciones") { transitions = true }
+                        B(I.Slideshow, "Vista previa") { onPresent() }
+                    }
+                    4 -> {
+                        B(I.Animation, "Añadir animación") { animPanel = true }
+                        B(I.FormatListNumbered, "Panel de animaciones") { animPanel = false }
+                        B(I.Slideshow, "Vista previa") { onPresent() }
+                    }
+                    5 -> {
+                        B(I.PlayArrow, "Desde el principio") { vm.currentSlide = 0; vm.presenterView = false; onPresent() }
+                        B(I.Slideshow, "Desde la actual") { vm.presenterView = false; onPresent() }
+                        B(I.CoPresent, "Vista del moderador") { vm.presenterView = true; onPresent() }
+                        val hiddenNow = vm.cachedSlide(cur)?.hidden == true
+                        B(if (hiddenNow) I.Visibility else I.VisibilityOff, if (hiddenNow) "Mostrar diapositiva" else "Ocultar diapositiva", hiddenNow) { vm.setHidden(cur, !hiddenNow) }
+                        B(I.Notes, "Notas del orador") { dialog = "notes" }
+                    }
+                    else -> {
+                        B(I.Edit, "Editar texto") { selText?.let { t -> editingSel = t } }
+                        B(I.FormatBold, "Negrita", firstRun?.bold == true) { vm.textFormat(TextFormat(bold = firstRun?.bold != true)) }
+                        B(I.FormatItalic, "Cursiva", firstRun?.italic == true) { vm.textFormat(TextFormat(italic = firstRun?.italic != true)) }
+                        B(I.FormatUnderlined, "Subrayado", firstRun?.underline == true) { vm.textFormat(TextFormat(underline = firstRun?.underline != true)) }
+                        B(I.StrikethroughS, "Tachado", firstRun?.strike == true) { vm.textFormat(TextFormat(strike = firstRun?.strike != true)) }
+                        MenuB(I.FormatSize, "Tamaño ${firstRun?.sizePt?.let { if (it % 1f == 0f) it.toInt() else it } ?: ""}", "fsize",
+                            FONT_SIZES.map { sz -> (if (sz % 1f == 0f) sz.toInt().toString() else sz.toString()) to { vm.textFormat(TextFormat(sizePt = sz)) } })
+                        MenuB(I.FontDownload, "Fuente", "font", listOf("Calibri", "Arial", "Times New Roman", "Georgia", "Verdana", "Courier New", "Segoe UI", "Century Gothic")
+                            .map { f -> f to { vm.textFormat(TextFormat(font = f)) } })
+                        B(I.FormatColorText, "Color de letra") { dialog = "textColor" }
+                        B(I.FormatAlignLeft, "Izquierda") { vm.textFormat(TextFormat(align = "l")) }
+                        B(I.FormatAlignCenter, "Centrar") { vm.textFormat(TextFormat(align = "ctr")) }
+                        B(I.FormatAlignRight, "Derecha") { vm.textFormat(TextFormat(align = "r")) }
+                        B(I.FormatAlignJustify, "Justificar") { vm.textFormat(TextFormat(align = "just")) }
+                        MenuB(I.FormatListBulleted, "Viñetas", "bullets", com.docufusion.core.office.BulletKind.entries.map { k -> k.label to { vm.textFormat(TextFormat(bullets = k)) } })
+                        B(I.FormatColorFill, "Relleno de forma") { dialog = "shapeFill" }
+                        B(I.BorderColor, "Contorno") { dialog = "shapeLine" }
+                        B(I.RotateRight, "Girar 90°") { vm.rotateShape(90f) }
+                        B(I.FlipToFront, "Traer al frente") { vm.arrange(true) }
+                        B(I.FlipToBack, "Enviar al fondo") { vm.arrange(false) }
+                        B(I.ContentCopy, "Duplicar") { vm.duplicateShape() }
+                        B(I.OpenWith, "Posición y tamaño") { vm.frameRequest = true }
+                        B(I.Delete, "Eliminar") { vm.deleteSelected() }
+                        B(I.Close, "Quitar selección") { vm.selShape = null }
                     }
                 }
-                RibbonButton(Icons.Filled.TextFields, "Cuadro de texto", tone) { vm.addTextBox(cur) { editNewBox = it } }
-                RibbonButton(Icons.Filled.Image, "Imagen", tone) {
-                    pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                }
-                RibbonButton(Icons.Filled.FormatColorText, "ArteLetra", tone) { wordArt = true }
-                RibbonButton(Icons.Filled.Animation, "Animaciones", tone) { animPanel = false }
-                RibbonButton(Icons.Filled.Movie, "Vídeo", tone) { pickVideo.launch("video/*") }
-                RibbonButton(Icons.Filled.MusicNote, "Audio", tone) { pickAudio.launch("audio/*") }
-                RibbonButton(Icons.Filled.AutoAwesomeMotion, "Transiciones", tone) { transitions = true }
-                Box {
-                    RibbonButton(Icons.Filled.Wallpaper, "Fondo", tone) { bgMenu = true }
-                    DropdownMenu(bgMenu, { bgMenu = false }) {
-                        for ((hexColor, name) in SLIDE_BACKGROUNDS) DropdownMenuItem(
-                            text = { Text(name) },
-                            leadingIcon = { Box(Modifier.size(18.dp).background(hex(hexColor) ?: Color.Transparent, CircleShape).border(1.dp, AppTheme.colors.line, CircleShape)) },
-                            onClick = { bgMenu = false; vm.setBackground(cur, hexColor) })
-                    }
-                }
-                RibbonButton(Icons.Filled.PlayArrow, "Presentar", tone) { onPresent() }
             }
+        }
+    }
+    when (dialog) {
+        "textColor" -> ColorPickerDialog("Color de letra", null, onDismiss = { dialog = null }) { c -> dialog = null; vm.textFormat(TextFormat(colorHex = c)) }
+        "shapeFill" -> ColorPickerDialog("Relleno de forma", "Sin relleno", onDismiss = { dialog = null }) { c -> dialog = null; vm.shapeFill(c) }
+        "shapeLine" -> ColorPickerDialog("Contorno de forma", "Sin contorno", onDismiss = { dialog = null }) { c -> dialog = null; vm.shapeLine(c) }
+        "table" -> InsertTableDialog(onDismiss = { dialog = null }) { r, c -> dialog = null; vm.addTable(cur, r, c) }
+        "chart" -> InsertSlideChartDialog(onDismiss = { dialog = null }) { k, t, cats, ser -> dialog = null; vm.addSlideChart(cur, k, t, cats, ser) }
+        "footer" -> SlideFooterDialog(onDismiss = { dialog = null }) { f, n, d -> dialog = null; vm.setHeaderFooter(f, n, d) }
+        "theme" -> ThemeDialog(onDismiss = { dialog = null }) { t -> dialog = null; vm.applyTheme(t) }
+        "notes" -> TextEditDialog("Notas del orador", vm.cachedSlide(cur)?.notes ?: "", multiLine = true, onDismiss = { dialog = null }) { t ->
+            dialog = null; vm.setNotes(cur, t)
+        }
+    }
+    editingSel?.let { t ->
+        TextEditDialog("Editar texto", t.plainText, multiLine = true, onDismiss = { editingSel = null }) { newText ->
+            editingSel = null; sel?.let { (s, id) -> vm.setText(s, id, newText) }
         }
     }
     if (transitions) TransitionDialog(onDismiss = { transitions = false }) { t, all -> transitions = false; vm.setTransition(cur, t, all) }

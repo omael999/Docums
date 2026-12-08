@@ -273,6 +273,43 @@ class OfficeOutputsTest {
         }
         record("excel_cinta_completa.xlsx", x)
 
+        // PowerPoint: formas, tabla, gráfico, formato de texto, tema, notas, pie, ocultar, tamaño 4:3
+        PptxDeck.open(res("P.pptx")).use { d ->
+            val star = d.addShape(1, com.docufusion.core.office.ShapeKind.STAR5)
+            d.setShapeText(1, star, "¡Nuevo!")
+            d.setTextFormat(1, star, com.docufusion.core.office.TextFormat(bold = true, italic = true, sizePt = 24f, colorHex = "FFFF00", align = "ctr"))
+            d.setShapeFill(1, star, "C00000"); d.setShapeLine(1, star, "000000"); d.rotateShape(1, star, 15f)
+            d.duplicateShape(1, star); d.arrange(1, star, toFront = false)
+            d.addShape(1, com.docufusion.core.office.ShapeKind.LINE)
+            val box = d.addTextBox(2, "Uno\nDos\nTres")
+            d.setTextFormat(2, box, com.docufusion.core.office.TextFormat(bullets = com.docufusion.core.office.BulletKind.NUMBER, font = "Georgia", grow = 1))
+            val tbl = d.addTable(2, 3, 2)
+            d.setTableText(2, tbl, "Región\tVentas\nNorte\t120\nSur\t80")
+            d.addChart(0, com.docufusion.core.office.ChartKind.COLUMN, "Ventas", listOf("Norte", "Sur"),
+                listOf(com.docufusion.core.office.ChartSeries("2026", listOf(120.0, 80.0))))
+            d.setNotes(0, "Saludar al público\nPresentar el índice")
+            d.setNotes(1, "Explicar la estrella")
+            d.setHeaderFooter("Docums", slideNumber = true, date = true)
+            d.setHidden(2, true)
+            d.applyTheme(com.docufusion.core.office.ThemePreset.VERDE)
+            d.resizeSlides(9144000L, 6858000L)
+            File(out, "ppt_formas_tabla_grafico_tema.pptx").outputStream().use { d.save(it) }
+        }
+        PptxDeck.open(File(out, "ppt_formas_tabla_grafico_tema.pptx")).use { d ->
+            val s0 = d.readSlide(0); val s1 = d.readSlide(1); val s2 = d.readSlide(2)
+            check(s0.notes == "Saludar al público\nPresentar el índice") { s0.notes }
+            check(s2.hidden && !s1.hidden)
+            check(s0.items.any { it is SlideItem.Chart }) { "sin gráfico" }
+            check(s2.items.any { it is SlideItem.Table && it.rows[1][0] == "Norte" }) { "sin tabla" }
+            val st = s1.items.filterIsInstance<SlideItem.Text>().first { it.plainText == "¡Nuevo!" }
+            val run = st.paragraphs[0].runs[0]
+            check(run.bold && run.italic && run.sizePt == 24f && run.colorHex == "FFFF00" && st.look.geom == "star5" && st.look.rotation == 15f) { "$run ${st.look}" }
+            check(s1.items.filterIsInstance<SlideItem.Text>().count { it.plainText == "¡Nuevo!" } == 2) { "duplicar" }
+            check(s0.items.filterIsInstance<SlideItem.Text>().any { t -> t.paragraphs.any { p -> p.runs.any { it.text == "Docums" } } }) { "pie" }
+            check(d.widthEmu == 9144000L)
+        }
+        record("ppt_formas_tabla_grafico_tema.pptx", p)
+
         File(out, "pares.txt").writeText(pairs.toString())
     }
 }
