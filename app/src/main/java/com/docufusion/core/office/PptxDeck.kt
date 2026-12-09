@@ -159,6 +159,63 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         heightEmu = size?.getAttribute("cy")?.toLongOrNull() ?: 6858000L
         slideParts = emptyList()
         refreshSlides()
+        // Algunos programas repiten el número de una forma en la misma diapositiva: se corrige para poder editarla bien
+        for (part in slideParts) runCatching { fixDuplicateIds(part) }
+    }
+
+    private fun fixDuplicateIds(part: String) {
+        val root = pkg.xml(part).documentElement
+        val ids = root.descendants(PML, "cNvPr")
+        val seen = HashSet<String>()
+        var next = (ids.mapNotNull { it.getAttribute("id").toIntOrNull() }.maxOrNull() ?: 1) + 1
+        for (c in ids) {
+            val id = c.getAttribute("id")
+            if (!seen.add(id)) { c.setAttribute("id", next.toString()); seen.add(next.toString()); next++ }
+        }
+    }
+
+    // ------------------------------------------------------------------ animaciones: limpieza quirúrgica
+
+    /**
+     * Quita de <p:timing> los efectos cuyo destino cumple [drop] (id de forma, párrafo o null), sin tocar el resto
+     * de animaciones (así una forma borrada o un párrafo quitado no dejan referencias rotas, que PowerPoint repara).
+     */
+    private fun pruneTiming(root: Element, drop: (String, Int?) -> Boolean) {
+        val timing = root.childElements().firstOrNull { it.localName == "timing" } ?: return
+        fun targets(e: Element) = e.descendants(PML, "spTgt").map { t ->
+            t.getAttribute("spid") to t.descendants(PML, "pRg").firstOrNull()?.getAttribute("st")?.toIntOrNull()
+        }
+        fun hits(e: Element) = targets(e).any { (id, pr) -> drop(id, pr) }
+        // Efectos (los que llevan presetClass), nodos de vídeo/audio y secuencias interactivas que dependen de la forma
+        val effects = timing.descendants(PML, "par").filter { par ->
+            par.childElements().firstOrNull { it.localName == "cTn" }?.hasAttribute("presetClass") == true && hits(par)
+        }
+        effects.forEach { it.parentNode?.removeChild(it) }
+        timing.descendants(PML, "cMediaNode").filter { hits(it) }.forEach { n -> (n.parentNode as? Element)?.let { it.parentNode?.removeChild(it) } }
+        timing.descendants(PML, "seq").filter { seq ->
+            val cTn = seq.childElements().firstOrNull { it.localName == "cTn" }
+            cTn?.getAttribute("nodeType") == "interactiveSeq" && cTn.childElements().firstOrNull { it.localName == "stCondLst" }?.let { hits(it) } == true
+        }.forEach { it.parentNode?.removeChild(it) }
+        // Contenedores que se han quedado vacíos
+        var changed = true
+        while (changed) {
+            changed = false
+            for (cTn in timing.descendants(PML, "cTn")) {
+                val kids = cTn.childElements().firstOrNull { it.localName == "childTnLst" } ?: continue
+                if (kids.childElements().isNotEmpty() || cTn.getAttribute("nodeType") == "tmRoot") continue
+                val holder = cTn.parentNode as? Element ?: continue
+                if (holder.localName == "par" || holder.localName == "seq") { holder.parentNode?.removeChild(holder); changed = true }
+            }
+        }
+        val root2 = timing.descendants(PML, "cTn").firstOrNull { it.getAttribute("nodeType") == "tmRoot" }
+        val left = root2?.childElements()?.firstOrNull { it.localName == "childTnLst" }?.childElements().orEmpty()
+        if (root2 == null || left.isEmpty()) { timing.parentNode.removeChild(timing); return }
+        // Lista de "builds": solo formas que siguen animadas
+        val still = timing.descendants(PML, "spTgt").map { it.getAttribute("spid") }.toSet()
+        timing.childElements().firstOrNull { it.localName == "bldLst" }?.let { bl ->
+            bl.childElements().filter { it.getAttribute("spid") !in still }.forEach { bl.removeChild(it) }
+            if (bl.childElements().isEmpty()) timing.removeChild(bl)
+        }
     }
 
     private fun sldIdList(): Element? = pkg.xml(main).documentElement.descendants(PML, "sldIdLst").firstOrNull()
@@ -767,27 +824,84 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             setParagraphText(p, line)
         }
         for (extra in paras.drop(lines.size)) txBody.removeChild(extra)
+        // Animaciones por párrafo de párrafos que se quitaron
+        if (paras.size > lines.size) pruneTiming(root) { id, para -> id == shapeId && para != null && para >= lines.size }
         modified = true
     }
 
+    /**
+     * Cambia el texto de un párrafo tocando solo la parte que cambió: los fragmentos de antes y después conservan su
+     * formato (negrita, color, tamaño…), como al escribir en PowerPoint.
+     */
     private fun setParagraphText(p: Element, line: String) {
-        val current = p.childElements().filter { it.localName == "r" || it.localName == "fld" }
-            .joinToString("") { r -> r.childElements().firstOrNull { it.localName == "t" }?.textContent ?: "" }
-        if (current == line && p.childElements().none { it.localName == "br" }) return
         val doc = p.ownerDocument
         val runs = p.childElements().filter { it.localName == "r" || it.localName == "fld" || it.localName == "br" }
-        val template = runs.firstOrNull { it.localName == "r" }
-        runs.forEach { p.removeChild(it) }
-        if (line.isEmpty()) return
-        val r = doc.createElementNS(A, "a:r")
-        val rPr = template?.childElements()?.firstOrNull { it.localName == "rPr" }?.cloneNode(true) as Element?
-            ?: p.childElements().firstOrNull { it.localName == "endParaRPr" }?.let { e ->
-                doc.createElementNS(A, "a:rPr").also { n -> for (k in 0 until e.attributes.length) { val a = e.attributes.item(k); n.setAttribute(a.nodeName, a.nodeValue) } }
+        fun tOf(r: Element) = r.childElements().firstOrNull { it.localName == "t" }
+        val texts = runs.map { r -> if (r.localName == "br") "\u000B" else tOf(r)?.textContent ?: "" }
+        val old = texts.joinToString("")
+        if (old == line) return
+        val textRuns = runs.filter { it.localName == "r" }
+        if (textRuns.isEmpty()) {
+            // Párrafo vacío: un fragmento nuevo con el formato del final del párrafo
+            runs.forEach { p.removeChild(it) }
+            if (line.isEmpty()) return
+            val r = doc.createElementNS(A, "a:r")
+            p.childElements().firstOrNull { it.localName == "endParaRPr" }?.let { e ->
+                r.appendChild(doc.createElementNS(A, "a:rPr").also { n -> for (k in 0 until e.attributes.length) { val at = e.attributes.item(k); n.setAttribute(at.nodeName, at.nodeValue) }
+                    e.childElements().forEach { c -> n.appendChild(c.cloneNode(true)) } })
             }
-        rPr?.let { r.appendChild(it) }
-        r.appendChild(doc.createElementNS(A, "a:t").also { it.textContent = line })
-        val end = p.childElements().firstOrNull { it.localName == "endParaRPr" }
-        if (end != null) p.insertBefore(r, end) else p.appendChild(r)
+            r.appendChild(doc.createElementNS(A, "a:t").also { it.textContent = line.replace('\u000B', ' ') })
+            val end = p.childElements().firstOrNull { it.localName == "endParaRPr" }
+            if (end != null) p.insertBefore(r, end) else p.appendChild(r)
+            return
+        }
+        // Parte común al principio y al final
+        var pre = 0
+        while (pre < old.length && pre < line.length && old[pre] == line[pre]) pre++
+        var suf = 0
+        while (suf < old.length - pre && suf < line.length - pre && old[old.length - 1 - suf] == line[line.length - 1 - suf]) suf++
+        val insert = line.substring(pre, line.length - suf).replace('\u000B', ' ')
+        val delEnd = old.length - suf
+        // Fragmento donde se escribe: el del carácter anterior al cambio (como el cursor de PowerPoint)
+        val starts = IntArray(runs.size)
+        run { var acc = 0; for (i in runs.indices) { starts[i] = acc; acc += texts[i].length } }
+        val at = if (pre > 0) pre - 1 else 0
+        var ti = runs.indices.firstOrNull { i -> runs[i].localName == "r" && at >= starts[i] && at < starts[i] + texts[i].length }
+            ?: runs.indices.lastOrNull { i -> runs[i].localName == "r" && starts[i] <= pre }
+            ?: runs.indexOf(textRuns.first())
+        val target = runs[ti]; val targetStart = starts[ti]
+        var pos: Int
+        // Borra lo que cambió, fragmento a fragmento
+        pos = 0
+        val targetLenBefore = texts[ti].length
+        for ((i, r) in runs.withIndex()) {
+            val len = texts[i].length
+            val s0 = maxOf(pre, pos); val e0 = minOf(delEnd, pos + len)
+            if (e0 > s0) {
+                if (r.localName == "br") p.removeChild(r)
+                else tOf(r)?.let { t -> val tx = t.textContent; t.textContent = tx.substring(0, s0 - pos) + tx.substring(e0 - pos) }
+            }
+            pos += len
+        }
+        // Escribe lo nuevo en el fragmento elegido
+        tOf(target)?.let { t ->
+            // Posición dentro del fragmento después de borrar (lo borrado de este fragmento estaba a partir de "pre")
+            val k = (pre - targetStart).coerceIn(0, minOf(targetLenBefore, t.textContent.length))
+            t.textContent = t.textContent.substring(0, k) + insert + t.textContent.substring(k)
+        }
+        // Fragmentos que se quedaron vacíos (siempre queda al menos uno)
+        val after = p.childElements().filter { it.localName == "r" }
+        for (r in after) if ((tOf(r)?.textContent ?: "").isEmpty() && p.childElements().count { it.localName == "r" } > 1) p.removeChild(r)
+        if (line.isEmpty()) p.childElements().filter { it.localName == "r" }.forEach { r ->
+            // Se conserva el formato en endParaRPr para seguir escribiendo con él
+            if (p.childElements().none { it.localName == "endParaRPr" }) {
+                val rPr = r.childElements().firstOrNull { it.localName == "rPr" }
+                val e = doc.createElementNS(A, "a:endParaRPr")
+                rPr?.let { for (k in 0 until it.attributes.length) { val at = it.attributes.item(k); e.setAttribute(at.nodeName, at.nodeValue) } }
+                p.appendChild(e)
+            }
+            p.removeChild(r)
+        }
     }
 
     fun moveSlide(index: Int, delta: Int) {
@@ -810,6 +924,10 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         pkg.rels(main).remove(rid)
         // Referencias en secciones (PowerPoint 2010+)
         pkg.xml(main).documentElement.allSldIdRefs().filter { it.getAttribute("id") == numId }.forEach { it.parentNode.removeChild(it) }
+        // Presentaciones personalizadas que la usaban
+        pkg.xml(main).documentElement.descendants(PML, "custShow").forEach { cs ->
+            cs.descendants(PML, "sld").filter { it.getAttributeNS(Ns.R, "id") == rid }.forEach { it.parentNode.removeChild(it) }
+        }
         val notes = related(part, "notesSlide")
         pkg.deletePart(part)
         notes?.let { pkg.deletePart(it) }
@@ -828,7 +946,16 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         for (r in pkg.rels(part).all()) {
             if (r.type.endsWith("/notesSlide")) continue
             if (r.external) newRels.add(r.type, r.target, external = true, id = r.id)
-            else newRels.add(r.type, PartPaths.relativize(PartPaths.dirOf(newPart), r.targetPart), id = r.id)
+            else {
+                // Gráficos, SmartArt e incrustados no se pueden compartir entre diapositivas: cada copia lleva los suyos
+                val own = OWN_COPY.any { r.type.endsWith(it) }
+                val target = if (own) clonePart(pkg.resolve(r.targetPart) ?: r.targetPart) else r.targetPart
+                newRels.add(r.type, PartPaths.relativize(PartPaths.dirOf(newPart), target), id = r.id)
+            }
+        }
+        // Identificador de PowerPoint 2010 único para la copia
+        pkg.xml(newPart).documentElement.descendants(P14, "creationId").forEach {
+            it.setAttribute("val", (kotlin.random.Random.nextLong(1L, 4294967295L)).toString())
         }
         val rid = pkg.rels(main).addToPart("http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide", newPart)
         val newNum = ((ids.mapNotNull { it.getAttribute("id").toLongOrNull() }.maxOrNull() ?: 255L) + 1).coerceAtLeast(256L)
@@ -844,6 +971,29 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         }
         refreshSlides(); modified = true
         return index + 1
+    }
+
+    private val OWN_COPY = listOf("/chart", "/diagramData", "/diagramLayout", "/diagramQuickStyle", "/diagramColors", "/diagramDrawing",
+        "/oleObject", "/package", "/chartUserShapes")
+
+    /** Copia una parte (y las partes propias que cuelgan de ella) con otro nombre; devuelve el nombre nuevo. */
+    private fun clonePart(part: String): String {
+        val name = part.substringAfterLast('/')
+        val base = name.substringBeforeLast('.').trimEnd { it.isDigit() }
+        val ext = name.substringAfterLast('.', "")
+        val copy = pkg.uniqueName(part.substringBeforeLast('/') + "/" + base + "1" + (if (ext.isNotEmpty()) ".$ext" else ""))
+        pkg.putBytes(copy, pkg.bytes(part))
+        pkg.contentType(part)?.let { if (pkg.hasOverride(part)) pkg.setOverride(copy, it) }
+        val rels = pkg.rels(copy)
+        for (r in pkg.rels(part).all()) {
+            if (r.external) rels.add(r.type, r.target, external = true, id = r.id)
+            else {
+                val t = pkg.resolve(r.targetPart) ?: r.targetPart
+                val own = OWN_COPY.any { r.type.endsWith(it) } || r.type.endsWith("/chartStyle") || r.type.endsWith("/chartColorStyle")
+                rels.add(r.type, PartPaths.relativize(PartPaths.dirOf(copy), if (own) clonePart(t) else t), id = r.id)
+            }
+        }
+        return copy
     }
 
     private fun Element.allSldIdRefs(): List<Element> =
@@ -1034,12 +1184,13 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         val out = ArrayList<Animation>()
         val effects = main.descendants(PML, "cTn").filter { it.hasAttribute("presetClass") }
         for (cTn in effects) {
-            if (cTn.getAttribute("presetClass") == "mediacall") continue
             val spid = cTn.descendants(PML, "spTgt").firstOrNull()?.getAttribute("spid") ?: continue
             val trigger = when (cTn.getAttribute("nodeType")) {
                 "withEffect" -> AnimTrigger.WITH_PREVIOUS; "afterEffect" -> AnimTrigger.AFTER_PREVIOUS; else -> AnimTrigger.ON_CLICK
             }
-            val effect = AnimEffect.of(cTn.getAttribute("presetClass"), cTn.getAttribute("presetID").toIntOrNull() ?: -1)
+            // Reproducir audio/vídeo y animaciones por párrafos: la app las conserva tal cual (sin reescribirlas)
+            val keepRaw = cTn.getAttribute("presetClass") == "mediacall" || cTn.descendants(PML, "txEl").isNotEmpty()
+            val effect = if (keepRaw) null else AnimEffect.of(cTn.getAttribute("presetClass"), cTn.getAttribute("presetID").toIntOrNull() ?: -1)
             val dur = cTn.descendants(PML, "cTn").mapNotNull { c ->
                 c.getAttribute("dur").toIntOrNull()?.let { if (c.getAttribute("autoRev") == "1" || c.getAttribute("autoRev") == "true") it * 2 else it }
             }.filter { it > 1 }.maxOrNull() ?: 500
@@ -1125,7 +1276,7 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             } else {
                 // Efecto que la app no conoce: se deja un hueco y luego se pone el original tal cual
                 val r = (a.raw?.cloneNode(true) as? Element) ?: continue
-                r.descendants(PML, "cTn").firstOrNull()?.let { it.setAttribute("nodeType", nodeType); it.removeAttribute("grpId") }
+                r.descendants(PML, "cTn").firstOrNull()?.setAttribute("nodeType", nodeType)
                 raws += r
                 """<p:par><p:cTn id="0" nodeType="clickEffect" presetClass="__raw${raws.size - 1}"/></p:par>"""
             }
@@ -1160,9 +1311,15 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         val media = mediaNodes(root, part)
         sb.append(media)
         sb.append("</p:childTnLst></p:cTn></p:par></p:tnLst>")
-        if (bld.isNotEmpty()) {
+        // Las animaciones conservadas tal cual mantienen su entrada original en la lista de "builds"
+        val oldBld = root.childElements().firstOrNull { it.localName == "timing" }?.childElements()?.firstOrNull { it.localName == "bldLst" }
+            ?.childElements().orEmpty()
+        val rawIds = raws.flatMap { r -> r.descendants(PML, "spTgt").map { it.getAttribute("spid") } }.toSet()
+        val keptBld = oldBld.filter { it.getAttribute("spid") in rawIds }
+        val newBld = bld.distinct().filter { (id, _) -> keptBld.none { it.getAttribute("spid") == id } }
+        if (newBld.isNotEmpty() || keptBld.isNotEmpty()) {
             sb.append("<p:bldLst>")
-            bld.distinct().forEach { (id, g) -> sb.append("""<p:bldP spid="$id" grpId="$g" animBg="1"/>""") }
+            newBld.forEach { (id, g) -> sb.append("""<p:bldP spid="$id" grpId="$g" animBg="1"/>""") }
             sb.append("</p:bldLst>")
         }
         sb.append("</p:timing>")
@@ -1170,6 +1327,7 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
         root.childElements().filter { it.localName == "timing" }.forEach { root.removeChild(it) }
         if (groups.isEmpty() && media.isEmpty()) return
         val timing = doc.importNode(com.docufusion.core.docx.Xml.parse(sb.toString().toByteArray()).documentElement, true) as Element
+        timing.childElements().firstOrNull { it.localName == "bldLst" }?.let { bl -> keptBld.forEach { bl.appendChild(it.cloneNode(true)) } }
         for (ph in timing.descendants(PML, "cTn").filter { it.getAttribute("presetClass").startsWith("__raw") }) {
             val r = raws[ph.getAttribute("presetClass").removePrefix("__raw").toInt()]
             val par = ph.parentNode as Element
@@ -1251,9 +1409,9 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
 
     fun deleteShape(slideIndex: Int, shapeId: String) {
         val sh = shapeById(slideIndex, shapeId) ?: return
-        val anims = animations(slideIndex).filter { it.shapeId != shapeId }
+        val root = pkg.xml(slideParts[slideIndex]).documentElement
         sh.parentNode.removeChild(sh)
-        writeTiming(slideIndex, anims)
+        pruneTiming(root) { id, _ -> id == shapeId }
         modified = true
     }
 

@@ -71,6 +71,10 @@ jobs:
       - name: Pruebas del motor de documentos
         run: gradle :app:testDebugUnitTest --no-daemon
 
+      - name: Guardar las presentaciones de la prueba de resistencia
+        if: always()
+        run: mkdir -p app/build/pdf-check && cp app/build/ooxml-check/stress_*.pptx app/build/pdf-check/ 2>/dev/null || true
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -157,8 +161,9 @@ jobs:
           git rm -rfq .
           cp shots/*.png . || true
           cp pdf-check/*.pdf pdf-check/*.txt . 2>/dev/null || true
+          mkdir -p stress && cp pdf-check/stress_*.pptx stress/ 2>/dev/null || true
           mkdir -p pc && cp pc-check/*.png pc/ 2>/dev/null || true
-          for p in *.png *.pdf *.txt pc; do if [ -e "$p" ]; then git add "$p"; fi; done
+          for p in *.png *.pdf *.txt pc stress; do if [ -e "$p" ]; then git add "$p"; fi; done
           git commit -qm "Capturas del emulador ($GITHUB_SHA)"
           git push -fq origin capturas
 
