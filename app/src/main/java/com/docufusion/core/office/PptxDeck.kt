@@ -37,6 +37,8 @@ sealed class SlideItem(val frame: Frac) {
                val shapeId: String?, val hint: String? = null, val wordArt: WordArtInfo? = null,
                val look: ShapeLook = ShapeLook()) : SlideItem(frame) {
         val plainText: String get() = paragraphs.joinToString("\n") { p -> p.runs.joinToString("") { it.text } }
+        /** Texto para editar: un párrafo por línea; los saltos de línea dentro de un párrafo son \u000B (como en PowerPoint). */
+        val editText: String get() = paragraphs.joinToString("\n") { p -> p.runs.joinToString("") { if (it.text == "\n") "\u000B" else it.text } }
     }
     class Picture(frame: Frac, val part: String, val shapeId: String? = null, val look: ShapeLook = ShapeLook(), val crop: FloatArray? = null) : SlideItem(frame)
     /** Vídeo o audio incrustado: [poster] es la imagen que se ve, [media] el archivo. */
@@ -816,17 +818,127 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             tb.appendChild(doc.createElementNS(A, "a:bodyPr")); tb.appendChild(doc.createElementNS(A, "a:lstStyle"))
             sp.appendChild(tb)
         }
-        val lines = text.split('\n')
+        val r = editTextBody(txBody, text) ?: return
+        // Animaciones por párrafo: las de párrafos unidos a otro se quitan; las de debajo se mueven con su párrafo
+        val (first, last, count) = r
+        if (last > first) pruneTiming(root) { id, para -> id == shapeId && para != null && para in first + 1..last }
+        shiftParagraphTargets(root, shapeId, last + 1, count - (last - first + 1))
+        modified = true
+    }
+
+    /**
+     * Cambia el texto de un cuadro como lo haría PowerPoint al escribir: solo se rehacen los párrafos donde está el
+     * cambio, cada carácter que se queda conserva su formato y lo que se escribe toma el del carácter anterior. Al
+     * pulsar Intro el párrafo se parte en dos con el mismo formato; al borrar un salto, los dos párrafos se unen con el
+     * formato de párrafo del primero. Devuelve (primer párrafo, último párrafo viejo, párrafos nuevos) o null si no cambió.
+     */
+    private fun editTextBody(txBody: Element, text: String): Triple<Int, Int, Int>? {
+        val doc = txBody.ownerDocument
         var paras = txBody.childElements().filter { it.localName == "p" }
         if (paras.isEmpty()) { val p = doc.createElementNS(A, "a:p"); txBody.appendChild(p); paras = listOf(p) }
-        for ((i, line) in lines.withIndex()) {
-            val p = paras.getOrNull(i) ?: (paras.last().cloneNode(true) as Element).also { txBody.insertAfter(it, txBody.childElements().last { e -> e.localName == "p" }) }
-            setParagraphText(p, line)
+        fun pieces(p: Element) = p.childElements().filter { it.localName == "r" || it.localName == "fld" || it.localName == "br" }
+        fun tOf(r: Element) = r.childElements().firstOrNull { it.localName == "t" }
+        fun pieceText(r: Element) = if (r.localName == "br") "\u000B" else tOf(r)?.textContent ?: ""
+        val pTexts = paras.map { p -> pieces(p).joinToString("") { pieceText(it) } }
+        val old = pTexts.joinToString("\n")
+        if (old == text) return null
+        val starts = IntArray(paras.size); run { var acc = 0; for (i in paras.indices) { starts[i] = acc; acc += pTexts[i].length + 1 } }
+        fun paraAt(pos: Int) = paras.indices.last { starts[it] <= pos }
+        var pre = 0
+        while (pre < old.length && pre < text.length && old[pre] == text[pre]) pre++
+        var suf = 0
+        while (suf < old.length - pre && suf < text.length - pre && old[old.length - 1 - suf] == text[text.length - 1 - suf]) suf++
+        val oldEnd = old.length - suf
+        val a = paraAt(pre); val b = paraAt(oldEnd)
+        // Formato de cada carácter de los párrafos afectados
+        class Ch(val c: Char, val owner: Element)
+        fun chars(p: Element): MutableList<Ch> {
+            val out = ArrayList<Ch>()
+            for (r in pieces(p)) { val t = pieceText(r); for (c in t) out += Ch(c, r) }
+            return out
         }
-        for (extra in paras.drop(lines.size)) txBody.removeChild(extra)
-        // Animaciones por párrafo de párrafos que se quitaron
-        if (paras.size > lines.size) pruneTiming(root) { id, para -> id == shapeId && para != null && para >= lines.size }
-        modified = true
+        // Formato para escribir en un párrafo vacío: el de su final (endParaRPr)
+        fun emptyOwner(p: Element): Element = doc.createElementNS(A, "a:r").also { r ->
+            p.childElements().firstOrNull { it.localName == "endParaRPr" }?.let { e ->
+                r.appendChild(doc.createElementNS(A, "a:rPr").also { n ->
+                    for (k in 0 until e.attributes.length) { val at = e.attributes.item(k); n.setAttribute(at.nodeName, at.nodeValue) }
+                    e.childElements().forEach { c -> n.appendChild(c.cloneNode(true)) }
+                })
+            }
+        }
+        val headChars = chars(paras[a]).subList(0, pre - starts[a]).toList()
+        val tailAll = chars(paras[b])
+        val tailChars = tailAll.subList((oldEnd - starts[b]).coerceAtMost(tailAll.size), tailAll.size).toList()
+        val typedOwner: Element = headChars.lastOrNull()?.owner?.takeIf { it.localName != "br" }
+            ?: headChars.lastOrNull { it.owner.localName != "br" }?.owner
+            ?: chars(paras[a]).firstOrNull { it.owner.localName != "br" }?.owner
+            ?: tailChars.firstOrNull { it.owner.localName != "br" }?.owner
+            ?: emptyOwner(paras[a])
+        val insert = text.substring(pre, text.length - suf)
+        // Líneas resultantes (cada una lista de caracteres con su formato)
+        val lines = ArrayList<MutableList<Ch>>(); lines.add(headChars.toMutableList())
+        for (c in insert) if (c == '\n') lines.add(ArrayList()) else lines.last().add(Ch(c, typedOwner))
+        lines.last().addAll(tailChars)
+        // Párrafos nuevos: copia de la estructura del primero (pPr) y su final (endParaRPr)
+        val pPrA = paras[a].childElements().firstOrNull { it.localName == "pPr" }
+        val endA = paras[a].childElements().firstOrNull { it.localName == "endParaRPr" }
+        val endB = paras[b].childElements().firstOrNull { it.localName == "endParaRPr" }
+        val built = lines.mapIndexed { li, line ->
+            val p = doc.createElementNS(A, "a:p")
+            pPrA?.let { p.appendChild(it.cloneNode(true)) }
+            var k = 0
+            while (k < line.size) {
+                val owner = line[k].owner
+                var e = k
+                while (e < line.size && line[e].owner === owner && owner.localName != "br") e++
+                if (owner.localName == "br") {
+                    p.appendChild(owner.cloneNode(true)); k++; continue
+                }
+                val seg = line.subList(k, e).joinToString("") { it.c.toString() }
+                // Saltos de línea escritos dentro del texto
+                val parts = seg.split('\u000B')
+                parts.forEachIndexed { pi, part ->
+                    if (pi > 0) p.appendChild(doc.createElementNS(A, "a:br").also { br ->
+                        owner.childElements().firstOrNull { it.localName == "rPr" }?.let { br.appendChild(it.cloneNode(true)) } })
+                    if (part.isEmpty()) return@forEachIndexed
+                    val keepField = owner.localName == "fld" && part == pieceText(owner) && parts.size == 1
+                    val r = if (keepField) owner.cloneNode(true) as Element else doc.createElementNS(A, "a:r").also { r ->
+                        owner.childElements().firstOrNull { it.localName == "rPr" }?.let { r.appendChild(it.cloneNode(true)) }
+                        r.appendChild(doc.createElementNS(A, "a:t").also { it.textContent = part })
+                    }
+                    p.appendChild(r)
+                }
+                k = e
+            }
+            // Final del párrafo: el último toma el del párrafo de abajo; si queda vacío, guarda el formato con el que se escribía
+            val end = (if (li == lines.size - 1) endB ?: endA else endA)?.cloneNode(true) as Element?
+                ?: if (line.isEmpty()) doc.createElementNS(A, "a:endParaRPr").also { e ->
+                    typedOwner.childElements().firstOrNull { it.localName == "rPr" }?.let { r ->
+                        for (q in 0 until r.attributes.length) { val at = r.attributes.item(q); e.setAttribute(at.nodeName, at.nodeValue) }
+                        r.childElements().forEach { c -> e.appendChild(c.cloneNode(true)) }
+                    }
+                } else null
+            end?.let { p.appendChild(it) }
+            p
+        }
+        // Se sustituyen los párrafos [a, b] por los nuevos, en su sitio
+        val ref = paras[b].nextSibling
+        for (i in a..b) txBody.removeChild(paras[i])
+        for (p in built) if (ref != null) txBody.insertBefore(p, ref) else txBody.appendChild(p)
+        return Triple(a, b, built.size)
+    }
+
+    /** Desplaza en [delta] los destinos de animación por párrafo (pRg) de [shapeId] desde el párrafo [from]. */
+    private fun shiftParagraphTargets(root: Element, shapeId: String, from: Int, delta: Int) {
+        if (delta == 0) return
+        for (sp in root.descendants(PML, "spTgt")) {
+            if (sp.getAttribute("spid") != shapeId) continue
+            for (rg in sp.descendants(PML, "pRg")) {
+                val st = rg.getAttribute("st").toIntOrNull() ?: continue
+                val end = rg.getAttribute("end").toIntOrNull() ?: st
+                if (st >= from) { rg.setAttribute("st", (st + delta).toString()); rg.setAttribute("end", (end + delta).toString()) }
+            }
+        }
     }
 
     /**
@@ -1567,40 +1679,121 @@ class PptxDeck private constructor(private val pkg: OoxmlPackage) : Closeable {
             val runs = p.childElements().filter { it.localName == "r" || it.localName == "fld" }
             val endPr = p.childElements().firstOrNull { it.localName == "endParaRPr" }
             for ((ri, r) in (runs + listOfNotNull(endPr)).withIndex()) {
-                val rPr = if (r.localName == "endParaRPr") r else (r.childElements().firstOrNull { it.localName == "rPr" }
-                    ?: doc.createElementNS(A, "a:rPr").also { it.setAttribute("lang", "es-ES"); r.insertBefore(it, r.firstChild) })
-                f.bold?.let { rPr.setAttribute("b", if (it) "1" else "0") }
-                f.italic?.let { rPr.setAttribute("i", if (it) "1" else "0") }
-                f.underline?.let { rPr.setAttribute("u", if (it) "sng" else "none") }
-                f.strike?.let { rPr.setAttribute("strike", if (it) "sngStrike" else "noStrike") }
-                val curSize = current?.paragraphs?.getOrNull(pi)?.runs?.getOrNull(ri)?.sizePt ?: rPr.getAttribute("sz").toFloatOrNull()?.div(100f) ?: 18f
-                val size = f.sizePt ?: f.grow?.let { g ->
-                    val steps = listOf(8f, 9f, 10f, 10.5f, 11f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 32f, 36f, 40f, 44f, 48f, 54f, 60f, 66f, 72f, 80f, 88f, 96f)
-                    if (g > 0) steps.firstOrNull { it > curSize + 0.01f } ?: (curSize + 8f) else steps.lastOrNull { it < curSize - 0.01f } ?: maxOf(1f, curSize - 1f)
-                }
-                size?.let { rPr.setAttribute("sz", (it * 100).toInt().toString()) }
-                if (f.colorHex != null || f.font != null) {
-                    // Orden de los hijos de rPr: ln, relleno, efectos, highlight, uLnTx…, latin, ea, cs, sym, hlinkClick…
-                    if (f.colorHex != null) {
-                        rPr.childElements().filter { it.localName in setOf("solidFill", "gradFill", "noFill", "pattFill", "blipFill", "grpFill") }.forEach { rPr.removeChild(it) }
-                        if (f.colorHex.isNotEmpty()) {
-                            val fill = doc.createElementNS(A, "a:solidFill")
-                            fill.appendChild(doc.createElementNS(A, "a:srgbClr").also { it.setAttribute("val", f.colorHex.uppercase()) })
-                            val ln = rPr.childElements().firstOrNull { it.localName == "ln" }
-                            if (ln != null) rPr.insertBefore(fill, ln.nextSibling) else rPr.insertBefore(fill, rPr.firstChild)
-                        }
-                    }
-                    if (f.font != null) {
-                        rPr.childElements().filter { it.localName in setOf("latin", "ea", "cs") }.forEach { rPr.removeChild(it) }
-                        val latin = doc.createElementNS(A, "a:latin").also { it.setAttribute("typeface", f.font) }
-                        val after = rPr.childElements().firstOrNull { it.localName in setOf("sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst") }
-                        if (after != null) rPr.insertBefore(latin, after) else rPr.appendChild(latin)
-                    }
-                }
+                val curSize = current?.paragraphs?.getOrNull(pi)?.runs?.getOrNull(ri)?.sizePt
+                applyRunFormat(r, f, curSize)
             }
         }
         // Al cambiar el tamaño a mano, el texto deja de encogerse solo
         if (f.sizePt != null || f.grow != null) sh.descendants(A, "normAutofit").forEach { it.removeAttribute("fontScale"); it.removeAttribute("lnSpcReduction") }
+        modified = true
+    }
+
+    /** Aplica [f] a un fragmento (a:r, a:fld) o al formato de fin de párrafo (a:endParaRPr). */
+    private fun applyRunFormat(r: Element, f: TextFormat, knownSize: Float?) {
+        val doc = r.ownerDocument
+        val rPr = if (r.localName == "endParaRPr") r else (r.childElements().firstOrNull { it.localName == "rPr" }
+            ?: doc.createElementNS(A, "a:rPr").also { it.setAttribute("lang", "es-ES"); r.insertBefore(it, r.firstChild) })
+        f.bold?.let { rPr.setAttribute("b", if (it) "1" else "0") }
+        f.italic?.let { rPr.setAttribute("i", if (it) "1" else "0") }
+        f.underline?.let { rPr.setAttribute("u", if (it) "sng" else "none") }
+        f.strike?.let { rPr.setAttribute("strike", if (it) "sngStrike" else "noStrike") }
+        val curSize = knownSize ?: rPr.getAttribute("sz").toFloatOrNull()?.div(100f) ?: 18f
+        val size = f.sizePt ?: f.grow?.let { g ->
+            val steps = listOf(8f, 9f, 10f, 10.5f, 11f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 32f, 36f, 40f, 44f, 48f, 54f, 60f, 66f, 72f, 80f, 88f, 96f)
+            if (g > 0) steps.firstOrNull { it > curSize + 0.01f } ?: (curSize + 8f) else steps.lastOrNull { it < curSize - 0.01f } ?: maxOf(1f, curSize - 1f)
+        }
+        size?.let { rPr.setAttribute("sz", (it * 100).toInt().toString()) }
+        // Orden de los hijos de rPr: ln, relleno, efectos, highlight, uLnTx…, latin, ea, cs, sym, hlinkClick…
+        if (f.colorHex != null) {
+            rPr.childElements().filter { it.localName in setOf("solidFill", "gradFill", "noFill", "pattFill", "blipFill", "grpFill") }.forEach { rPr.removeChild(it) }
+            if (f.colorHex.isNotEmpty()) {
+                val fill = doc.createElementNS(A, "a:solidFill")
+                fill.appendChild(doc.createElementNS(A, "a:srgbClr").also { it.setAttribute("val", f.colorHex.uppercase()) })
+                val ln = rPr.childElements().firstOrNull { it.localName == "ln" }
+                if (ln != null) rPr.insertBefore(fill, ln.nextSibling) else rPr.insertBefore(fill, rPr.firstChild)
+            }
+        }
+        if (f.font != null) {
+            rPr.childElements().filter { it.localName in setOf("latin", "ea", "cs") }.forEach { rPr.removeChild(it) }
+            val latin = doc.createElementNS(A, "a:latin").also { it.setAttribute("typeface", f.font) }
+            val after = rPr.childElements().firstOrNull { it.localName in setOf("sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst") }
+            if (after != null) rPr.insertBefore(latin, after) else rPr.appendChild(latin)
+        }
+    }
+
+    /**
+     * Formato solo del texto seleccionado ([start], [end]: posiciones en el texto del cuadro, con un salto de línea
+     * entre párrafos), partiendo los fragmentos si hace falta, como al seleccionar con el dedo en PowerPoint.
+     * La alineación y las viñetas se aplican a los párrafos tocados.
+     */
+    fun setTextFormatRange(slideIndex: Int, shapeId: String, start: Int, end: Int, f: TextFormat) {
+        if (end <= start) { setTextFormat(slideIndex, shapeId, f); return }
+        val sh = shapeById(slideIndex, shapeId) ?: throw DocxException("No se encontró la forma")
+        val txBody = sh.childElements().firstOrNull { it.localName == "txBody" } ?: return
+        val paraFormat = f.copy(bold = null, italic = null, underline = null, strike = null, sizePt = null, colorHex = null, font = null, grow = null)
+        val runFormat = f.copy(align = null, bullets = null)
+        var pos = 0
+        for (p in txBody.childElements().filter { it.localName == "p" }) {
+            val runs = p.childElements().filter { it.localName == "r" || it.localName == "fld" || it.localName == "br" }
+            val pStart = pos
+            val pLen = runs.sumOf { r -> if (r.localName == "br") 1 else r.childElements().firstOrNull { it.localName == "t" }?.textContent?.length ?: 0 }
+            val pEnd = pStart + pLen
+            if (pEnd >= start && pStart < end && (paraFormat.align != null || paraFormat.bullets != null)) applyParagraphFormat(p, paraFormat)
+            var rp = pStart
+            for (r in runs) {
+                val len = if (r.localName == "br") 1 else r.childElements().firstOrNull { it.localName == "t" }?.textContent?.length ?: 0
+                val a = maxOf(start, rp); val b = minOf(end, rp + len)
+                if (b > a && r.localName != "br") {
+                    if (r.localName == "fld") applyRunFormat(r, runFormat, null)
+                    else {
+                        // Parte el fragmento en antes / seleccionado / después
+                        val t = r.childElements().first { it.localName == "t" }
+                        val text = t.textContent
+                        val i0 = a - rp; val i1 = b - rp
+                        if (i1 < text.length) { val tail = r.cloneNode(true) as Element; tail.childElements().first { it.localName == "t" }.textContent = text.substring(i1); p.insertBefore(tail, r.nextSibling) }
+                        if (i0 > 0) { val head = r.cloneNode(true) as Element; head.childElements().first { it.localName == "t" }.textContent = text.substring(0, i0); p.insertBefore(head, r) }
+                        t.textContent = text.substring(i0, i1)
+                        applyRunFormat(r, runFormat, null)
+                    }
+                }
+                rp += len
+            }
+            pos = pEnd + 1
+        }
+        if (f.sizePt != null || f.grow != null) sh.descendants(A, "normAutofit").forEach { it.removeAttribute("fontScale"); it.removeAttribute("lnSpcReduction") }
+        modified = true
+    }
+
+    private fun applyParagraphFormat(p: Element, f: TextFormat) {
+        val doc = p.ownerDocument
+        val pPr = p.childElements().firstOrNull { it.localName == "pPr" } ?: doc.createElementNS(A, "a:pPr").also { p.insertBefore(it, p.firstChild) }
+        f.align?.let { pPr.setAttribute("algn", it) }
+        f.bullets?.let { b ->
+            pPr.childElements().filter { it.localName in setOf("buNone", "buChar", "buAutoNum", "buFont", "buClr", "buSzPct", "buBlip") }.forEach { pPr.removeChild(it) }
+            val before = pPr.childElements().firstOrNull { it.localName in setOf("tabLst", "defRPr", "extLst") }
+            fun add(e: Element) { if (before != null) pPr.insertBefore(e, before) else pPr.appendChild(e) }
+            when (b) {
+                BulletKind.NONE -> { add(doc.createElementNS(A, "a:buNone")); pPr.setAttribute("marL", "0"); pPr.setAttribute("indent", "0") }
+                BulletKind.BULLET -> {
+                    add(doc.createElementNS(A, "a:buFont").also { it.setAttribute("typeface", "Arial") })
+                    add(doc.createElementNS(A, "a:buChar").also { it.setAttribute("char", "•") })
+                    pPr.setAttribute("marL", "285750"); pPr.setAttribute("indent", "-285750")
+                }
+                BulletKind.NUMBER -> {
+                    add(doc.createElementNS(A, "a:buFont").also { it.setAttribute("typeface", "+mj-lt") })
+                    add(doc.createElementNS(A, "a:buAutoNum").also { it.setAttribute("type", "arabicPeriod") })
+                    pPr.setAttribute("marL", "342900"); pPr.setAttribute("indent", "-342900")
+                }
+            }
+        }
+    }
+
+    /** Texto de una celda de una tabla (fila y columna desde 0). */
+    fun setTableCell(slideIndex: Int, shapeId: String, row: Int, col: Int, text: String) {
+        val sh = shapeById(slideIndex, shapeId) ?: return
+        val tc = sh.descendants(A, "tr").getOrNull(row)?.childElements()?.filter { it.localName == "tc" }?.getOrNull(col) ?: return
+        val txBody = tc.childElements().firstOrNull { it.localName == "txBody" } ?: return
+        editTextBody(txBody, text)
         modified = true
     }
 

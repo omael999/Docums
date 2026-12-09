@@ -208,6 +208,34 @@ new_features() {
   tap_text "Presentación"; sleep 2; tap_text "Vista del moderador"; sleep 6; shot "${1}y4_presenta_moderador"
   tap_desc "Puntero láser"; sleep 1; adb shell input swipe $(( W / 2 )) $(( H / 4 )) $(( W * 2 / 3 )) $(( H / 3 )) 1500 & sleep 1; shot "${1}y5_presenta_laser"; wait
   adb shell input keyevent 4; sleep 2
+  # Presenta: escribir directamente sobre la diapositiva, como en Escribe (sin cuadros de diálogo)
+  adb shell am force-stop $PKG
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Prueba_completa.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation
+  sleep 10; shot "${1}q0_prueba_completa"
+  tap_desc "Texto con varios formatos en una línea"; sleep 2; shot "${1}q1_escribir_en_su_sitio"
+  adb shell input keyevent 123; adb shell input text "%sy%smas"; sleep 2; shot "${1}q2_escribiendo"
+  adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 3; shot "${1}q3_escrito"
+  # Viñetas: Intro al final crea otro punto con el mismo formato; negrita solo a lo seleccionado
+  for k in 1 2 3 4 5; do [ -n "$(bounds_desc "Primer punto con negrita")" ] && break; adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 40 / 100 )) 400; sleep 2; done
+  tap_desc "Primer punto con negrita"; sleep 2
+  adb shell input keyevent 123; adb shell input keyevent 66; adb shell input text "Quinto%spunto%snuevo"; sleep 1
+  for k in 1 2 3 4 5; do adb shell input keycombination 59 21 2>/dev/null || true; done; sleep 1; shot "${1}q4_seleccion"
+  ribbon_tap "Negrita"; sleep 3; shot "${1}q5_negrita_a_la_seleccion"
+  adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 3; shot "${1}q6_vinetas"
+  # Notas del orador escritas debajo de la diapositiva
+  tap_text "Las viñetas aparecen una a una."; sleep 2; adb shell input keyevent 123; adb shell input text "%sRevisado."; sleep 1
+  adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 3; shot "${1}q7_notas"
+  # Tabla: se toca una celda y se escribe en ella
+  for k in 1 2 3 4 5; do [ -n "$(bounds_desc "Tabla de la diapositiva")" ] && break; adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 40 / 100 )) 400; sleep 2; done
+  tap_desc "Tabla de la diapositiva"; sleep 2; adb shell input keyevent 123; adb shell input text "%s(OK)"; sleep 2; shot "${1}q8_celda"
+  adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 3; shot "${1}q9_tabla"
+  # Insertar ArteLetra: se elige el estilo y se escribe encima
+  tap_text "Insertar"; sleep 2; ribbon_tap "ArteLetra"; sleep 2; shot "${1}qa_galeria_arteletra"
+  tap_desc "Degradado azul"; sleep 3
+  adb shell input text "Hola%sDocums"; sleep 2; shot "${1}qb_arteletra_escribiendo"
+  adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 3; shot "${1}qc_arteletra"
+  tap_desc "Guardar"; sleep 8; shot "${1}qd_guardado"
+  adb shell run-as $PKG cat files/muestras/Prueba_completa.pptx > "shots/${1}editado_en_la_app.pptx" || true
   # Convertir a PDF desde la lista: presentación, hoja de cálculo y documento
   for d in P.pptx F.xlsx A.docx; do
     adb shell am force-stop $PKG

@@ -162,6 +162,7 @@ jobs:
           cp shots/*.png . || true
           cp pdf-check/*.pdf pdf-check/*.txt . 2>/dev/null || true
           mkdir -p stress && cp pdf-check/stress_*.pptx stress/ 2>/dev/null || true
+          cp shots/*.pptx stress/ 2>/dev/null || true
           mkdir -p pc && cp pc-check/*.png pc/ 2>/dev/null || true
           for p in *.png *.pdf *.txt pc stress; do if [ -e "$p" ]; then git add "$p"; fi; done
           git commit -qm "Capturas del emulador ($GITHUB_SHA)"

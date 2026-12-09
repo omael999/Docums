@@ -42,6 +42,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import com.docufusion.app.io.DocType
 import com.docufusion.app.ui.theme.AppTheme
 import com.docufusion.app.ui.theme.tone
@@ -232,4 +235,45 @@ internal fun ShapeGalleryDialog(onDismiss: () -> Unit, onPick: (com.docufusion.c
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
     )
+}
+
+/** Galería de estilos de ArteLetra: se elige un estilo y el texto se escribe después directamente en la diapositiva. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun WordArtGalleryDialog(current: com.docufusion.core.office.WordArtStyle? = null, onDismiss: () -> Unit,
+                                  onPick: (com.docufusion.core.office.WordArtStyle) -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (current == null) "ArteLetra" else "Estilo de ArteLetra") },
+        text = {
+            FlowRow(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (st in com.docufusion.core.office.WordArtStyle.entries) {
+                    Box(Modifier.size(72.dp, 52.dp).background(Color.White, RoundedCornerShape(8.dp))
+                        .border(if (st == current) 2.dp else 1.dp, if (st == current) Color(0xFF1A73E8) else Color(0xFFDADCE0), RoundedCornerShape(8.dp))
+                        .clickable { onPick(st) }.semantics { contentDescription = st.label }, contentAlignment = Alignment.Center) {
+                        com.docufusion.app.ui.common.WordArtText("Abc", 22.sp, st)
+                    }
+                }
+            }
+        },
+        confirmButton = {}, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } })
+}
+
+/** Notas del orador escritas directamente bajo la diapositiva (se guardan como el resto del texto, al terminar). */
+@Composable
+internal fun NotesField(vm: ViewerViewModel, slide: Int, notes: String, focus: Boolean) {
+    val editing = vm.inline?.let { it.slide == slide && it.shapeId == ViewerViewModel.NOTES } == true
+    val fr = remember { androidx.compose.ui.focus.FocusRequester() }
+    val shown = if (editing) vm.inlineText else androidx.compose.ui.text.input.TextFieldValue(notes)
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp).background(Color(0xFFF8F9FA), RoundedCornerShape(6.dp))
+        .border(if (editing) 1.5.dp else 1.dp, if (editing) Color(0xFF1A73E8) else Color(0xFFDADCE0), RoundedCornerShape(6.dp)).padding(8.dp)) {
+        Text("Notas", style = MaterialTheme.typography.labelSmall, color = Color(0xFF5F6368))
+        androidx.compose.foundation.text.BasicTextField(shown, { if (editing) vm.inlineText = it },
+            Modifier.fillMaxWidth().heightIn(min = 22.dp).focusRequester(fr).onFocusChanged { f ->
+                if (f.isFocused && !editing) vm.startInline(slide, ViewerViewModel.NOTES, notes)
+            },
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Color(0xFF202124)),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF1A73E8)),
+            decorationBox = { inner -> Box { if (shown.text.isEmpty()) Text("Toca para añadir notas", fontSize = 14.sp, color = Color(0xFF9AA0A6)); inner() } })
+    }
+    if (focus || editing) LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
 }

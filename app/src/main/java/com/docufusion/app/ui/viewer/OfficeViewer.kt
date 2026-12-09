@@ -104,6 +104,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
@@ -294,9 +296,14 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         finally { busy = false }
     }
 
-    private fun edit(block: () -> Unit) {
+    /**
+     * Cambia el documento. Si se estaba escribiendo en una diapositiva, primero se guarda lo escrito (salvo con
+     * [keepInline], para dar formato mientras se escribe).
+     */
+    private fun edit(keepInline: Boolean = false, block: () -> Unit) {
+        val pending = if (keepInline) null else takeInline()
         viewModelScope.launch {
-            try { withContext(Dispatchers.IO) { lock.withLock { block() } }; changed() }
+            try { withContext(Dispatchers.IO) { lock.withLock { pending?.invoke(); block() } }; changed() }
             catch (e: Exception) { error = e.message ?: e.toString() }
         }
     }
@@ -518,6 +525,59 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     // PowerPoint
     var currentSlide by mutableIntStateOf(0)
     fun setText(slide: Int, shapeId: String, text: String) = edit { deck?.setShapeText(slide, shapeId, text); slides.evictAll() }
+
+    // ---- edición directa del texto sobre la diapositiva (sin cuadros de diálogo)
+    /** Qué se está escribiendo: una forma o una celda (fila, columna) de una tabla. */
+    data class InlineEdit(val slide: Int, val shapeId: String, val cell: Pair<Int, Int>? = null)
+    companion object { /** "Forma" que representa las notas del orador de la diapositiva. */ const val NOTES = "#notas" }
+    var inline by mutableStateOf<InlineEdit?>(null)
+    var inlineText by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+    private var inlineOriginal = ""
+
+    /** Empieza a escribir en una forma o celda (guardando antes lo que se estuviera escribiendo). */
+    fun startInline(slide: Int, shapeId: String, text: String, cell: Pair<Int, Int>? = null, selectAll: Boolean = false, caret: Int? = null) {
+        val same = inline == InlineEdit(slide, shapeId, cell)
+        if (same) return
+        commitInline()
+        inlineOriginal = text
+        inlineText = androidx.compose.ui.text.input.TextFieldValue(text,
+            if (selectAll) androidx.compose.ui.text.TextRange(0, text.length) else androidx.compose.ui.text.TextRange((caret ?: text.length).coerceIn(0, text.length)))
+        inline = InlineEdit(slide, shapeId, cell)
+        currentSlide = slide
+        if (cell == null && shapeId != NOTES) selShape = slide to shapeId
+    }
+
+    /** Guarda lo escrito y deja de editar. */
+    fun commitInline() { takeInline()?.let { op -> edit(keepInline = true) { op(); slides.evictAll() } } }
+
+    /** Deja de editar y devuelve el cambio pendiente (para aplicarlo dentro del cerrojo del documento). */
+    private fun takeInline(): (() -> Unit)? {
+        val e = inline ?: return null
+        inline = null
+        val t = inlineText.text
+        if (t == inlineOriginal) return null
+        val d = deck ?: return null
+        val cell = e.cell
+        return when {
+            e.shapeId == NOTES -> { { d.setNotes(e.slide, t) } }
+            cell != null -> { { d.setTableCell(e.slide, e.shapeId, cell.first, cell.second, t) } }
+            else -> { { d.setShapeText(e.slide, e.shapeId, t) } }
+        }
+    }
+
+    /** Guarda el texto sin dejar de editar (antes de dar formato a una selección). */
+    private fun flushInline() {
+        val e = inline ?: return
+        val t = inlineText.text
+        if (t == inlineOriginal) return
+        inlineOriginal = t
+        val cell = e.cell
+        if (e.shapeId == NOTES) return
+        edit(keepInline = true) {
+            if (cell != null) deck?.setTableCell(e.slide, e.shapeId, cell.first, cell.second, t) else deck?.setShapeText(e.slide, e.shapeId, t)
+            slides.evictAll()
+        }
+    }
     fun setTransition(slide: Int, t: Transition?, all: Boolean) = edit {
         val d = deck ?: return@edit
         if (all) for (i in 0 until d.slideCount) d.setTransition(i, t) else d.setTransition(slide, t)
@@ -527,7 +587,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun addTextBox(slide: Int, onCreated: (String) -> Unit) = edit {
         val id = deck?.addTextBox(slide, "Texto") ?: return@edit
         slides.evictAll()
-        viewModelScope.launch { onCreated(id) }
+        // Se empieza a escribir enseguida en el cuadro nuevo, con "Texto" seleccionado para reemplazarlo
+        viewModelScope.launch { onCreated(id); startInline(slide, id, "Texto", selectAll = true) }
     }
     fun setBackground(slide: Int, hex: String?) = edit { deck?.setBackground(slide, hex); slides.evictAll() }
 
@@ -538,10 +599,20 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     /** Pide abrir "Posición y tamaño" de la forma seleccionada. */
     var frameRequest by mutableStateOf(false)
     private fun withShape(block: (PptxDeck, Int, String) -> Unit) {
-        val (s, id) = selShape ?: run { message = "Mantén pulsado un cuadro de texto, una forma o una imagen para seleccionarlo"; return }
-        edit { deck?.let { block(it, s, id) }; slides.evictAll() }
+        val (s, id) = selShape ?: run { message = "Toca un texto o mantén pulsada una forma o una imagen para seleccionarla"; return }
+        val same = inline?.shapeId == id && inline?.slide == s
+        if (same) flushInline()
+        edit(keepInline = same) { deck?.let { block(it, s, id) }; slides.evictAll() }
     }
-    fun textFormat(f: com.docufusion.core.office.TextFormat) = withShape { d, s, id -> d.setTextFormat(s, id, f) }
+    /** Formato del texto: si se está escribiendo con texto seleccionado, solo a la selección (como en PowerPoint). */
+    fun textFormat(f: com.docufusion.core.office.TextFormat) {
+        val e = inline
+        val sel = inlineText.selection
+        if (e != null && e.cell == null && e.shapeId != NOTES && !sel.collapsed) {
+            flushInline()
+            edit(keepInline = true) { deck?.setTextFormatRange(e.slide, e.shapeId, sel.min, sel.max, f); slides.evictAll() }
+        } else withShape { d, s, id -> d.setTextFormat(s, id, f) }
+    }
     fun shapeFill(hex: String) = withShape { d, s, id -> d.setShapeFill(s, id, hex) }
     fun shapeLine(hex: String) = withShape { d, s, id -> d.setShapeLine(s, id, hex) }
     fun rotateShape(deg: Float) = withShape { d, s, id -> d.rotateShape(s, id, deg) }
@@ -599,9 +670,13 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun setFrame(slide: Int, shapeId: String, f: Frac) = edit { deck?.setFrame(slide, shapeId, f); slides.evictAll() }
     fun deleteShape(slide: Int, shapeId: String) = edit { deck?.deleteShape(slide, shapeId); slides.evictAll() }
     fun addWordArt(slide: Int, text: String, style: WordArtStyle, size: Float) = edit {
-        deck?.addWordArt(slide, text, style, size); slides.evictAll()
-        message = "Mantén pulsado el ArteLetra para cambiar su tamaño y posición"
+        val id = deck?.addWordArt(slide, text, style, size) ?: return@edit
+        slides.evictAll()
+        // Se escribe directamente encima, con el texto de ejemplo seleccionado
+        viewModelScope.launch { startInline(slide, id, text, selectAll = true) }
     }
+    /** Diapositiva cuyas notas se están escribiendo (abiertas desde la cinta o el menú). */
+    var notesOpen by mutableStateOf<Int?>(null)
     fun setWordArt(slide: Int, shapeId: String, text: String, style: WordArtStyle, size: Float) =
         edit { deck?.setWordArt(slide, shapeId, text, style, size); slides.evictAll() }
     fun addPicture(slide: Int, image: Uri) {
@@ -623,17 +698,20 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Guarda en un archivo de la app y, si se indica, también en [target] (el original o "Guardar como"). */
     fun save(target: Uri?, onSaved: (File) -> Unit) {
+        val pending = takeInline()
         val store = getApplication<Application>().fileStore
         viewModelScope.launch {
             busy = true
             try {
                 val f = withContext(Dispatchers.IO) {
                     lock.withLock {
+                        pending?.invoke()
                         val out = store.newExportFile(title)
                         out.outputStream().buffered().use { os -> deck?.save(os) ?: book?.save(os) }
                         out
                     }
                 }
+                if (pending != null) { slides.evictAll(); version++ }
                 if (target != null) { store.exportTo(f, target); uri = target; runCatching { store.tryPersistPermission(target) } }
                 dirty = false
                 message = if (target != null) "Guardado" else "Guardado en la app; usa \"Guardar como…\" para elegir dónde"
@@ -678,6 +756,7 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
     }
     BackHandler {
         when {
+            vm.inline != null -> vm.commitInline()
             presenting != null -> presenting = null
             vm.dirty -> confirmExit = true
             else -> app.back()
@@ -777,11 +856,9 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
         items((0 until deck.slideCount).toList(), key = { "$it-${vm.version}" }) { i ->
             val slide by produceState<Slide?>(null, i, vm.version) { value = vm.slide(i) }
             var menu by remember { mutableStateOf(false) }
-            var editing by remember { mutableStateOf<SlideItem.Text?>(null) }
             var framing by remember { mutableStateOf<SlideItem?>(null) }
             var playing by remember { mutableStateOf<SlideItem.Media?>(null) }
             var notesEdit by remember { mutableStateOf(false) }
-            var tableEdit by remember { mutableStateOf<String?>(null) }
             val selected = vm.currentSlide == i
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -811,11 +888,10 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                 }
                 Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect)
                     .border(if (selected) 3.dp else 1.dp, if (selected) DocType.PPTX.tone() else AppTheme.colors.line)
-                    .pointerInput(i) { detectTapGestures { vm.currentSlide = i; vm.selShape = null } }) {
-                    slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> vm.currentSlide = i; editing = t },
+                    .pointerInput(i) { detectTapGestures { vm.commitInline(); vm.currentSlide = i; vm.selShape = null } }) {
+                    slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> t.shapeId?.let { id -> vm.startInline(i, id, if (t.hint != null) "" else t.editText) } },
                         onSelect = { item -> vm.currentSlide = i; itemShapeId(item)?.let { id -> vm.selShape = i to id } },
                         onMedia = { m -> vm.currentSlide = i; playing = m },
-                        onTable = { id -> vm.currentSlide = i; tableEdit = id },
                         selectedId = vm.selShape?.takeIf { it.first == i }?.second) } ?: Box(Modifier.fillMaxSize().background(Color.White))
                 }
                 // Posición y tamaño de la forma seleccionada (pedido desde la cinta)
@@ -823,17 +899,6 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                     val id = vm.selShape?.second
                     slide?.items?.firstOrNull { itemShapeId(it) == id }?.let { framing = it }
                     vm.frameRequest = false
-                }
-                if (notesEdit) TextEditDialog("Notas del orador", slide?.notes ?: "", multiLine = true, onDismiss = { notesEdit = false }) { t ->
-                    notesEdit = false; vm.setNotes(i, t)
-                }
-                tableEdit?.let { id -> TableEditDialog(vm, i, id) { tableEdit = null } }
-                editing?.let { t ->
-                    val art = t.wordArt
-                    if (art != null) WordArtDialog(art.text, art.style ?: WordArtStyle.AZUL, art.sizePt, editing = true,
-                        onDismiss = { editing = null }) { txt, st, sz -> editing = null; t.shapeId?.let { vm.setWordArt(i, it, txt, st, sz) } }
-                    else TextEditDialog("Editar texto", t.plainText, multiLine = true,
-                        onDismiss = { editing = null }) { newText -> editing = null; t.shapeId?.let { vm.setText(i, it, newText) } }
                 }
                 playing?.let { m -> MediaPlayerDialog(vm, m) { playing = null } }
                 framing?.let { item ->
@@ -844,8 +909,12 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                         onApply = { f -> framing = null; vm.setFrame(i, id, f) },
                         onDelete = { framing = null; vm.deleteShape(i, id) })
                 }
-                slide?.notes?.takeIf { it.isNotBlank() }?.let {
-                    Text("Notas: $it", Modifier.padding(top = 4.dp).clickable { notesEdit = true }, style = MaterialTheme.typography.bodySmall, color = AppTheme.colors.muted)
+                // Notas del orador: se escriben aquí mismo, debajo de la diapositiva
+                val notes = slide?.notes.orEmpty()
+                val notesEditing = vm.inline?.let { it.slide == i && it.shapeId == ViewerViewModel.NOTES } == true
+                if (slide != null && (notes.isNotBlank() || notesEdit || vm.notesOpen == i || notesEditing)) {
+                    NotesField(vm, i, notes, focus = notesEdit || vm.notesOpen == i)
+                    if (notesEditing) LaunchedEffect(Unit) { notesEdit = false; vm.notesOpen = null }
                 }
             }
         }
@@ -1015,7 +1084,7 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
                 .size(with(density) { (f.w * wPx).toDp() }, with(density) { (f.h * hPx).toDp() })
             val ctl = play?.control(itemShapeId(item))
             val isSel = selectedId != null && itemShapeId(item) == selectedId
-            if (ctl == null) SlideItemView(vm, item, if (isSel) pos.border(2.dp, Color(0xFF1A73E8)) else pos, pxPerPt, onEditText, onSelect, onMedia, images, onTable)
+            if (ctl == null) SlideItemView(vm, item, if (isSel) pos.border(2.dp, Color(0xFF1A73E8)) else pos, pxPerPt, onEditText, onSelect, onMedia, images, onTable, slide.index)
             else Box(pos) {
                 // Animación de la presentación: entrada/salida y énfasis (pulso, giro)
                 val scale = remember { androidx.compose.animation.core.Animatable(1f) }
@@ -1047,7 +1116,7 @@ private fun itemShapeId(item: SlideItem): String? = when (item) {
 @Composable
 private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, pxPerPt: Float,
                           onEditText: ((SlideItem.Text) -> Unit)?, onSelect: ((SlideItem) -> Unit)?, onMedia: ((SlideItem.Media) -> Unit)?,
-                          images: SlideRenderer.Images = SlideRenderer.Images { null }, onTable: ((String) -> Unit)? = null) {
+                          images: SlideRenderer.Images = SlideRenderer.Images { null }, onTable: ((String) -> Unit)? = null, slideIndex: Int = -1) {
     val density = LocalDensity.current
     // Dibujo idéntico al de PowerPoint (el mismo que se usa al convertir a PDF)
     fun Modifier.slideDraw(geometryOnly: Boolean = false) = drawBehind {
@@ -1079,9 +1148,13 @@ private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, p
             var m = mod
             if (onEditText != null && item.shapeId != null) m = m.pointerInput(item.shapeId, item.plainText) {
                 detectTapGestures(onTap = { onEditText(item) }, onLongPress = { onSelect?.invoke(item) })
-            }
+            }.semantics { contentDescription = item.hint ?: item.plainText.substringBefore('\n').take(60) }
             val art = item.wordArt
-            if (art != null) {
+            val editingThis = onEditText != null && vm.inline?.let { it.cell == null && it.slide == slideIndex && it.shapeId == item.shapeId } == true
+            if (editingThis) {
+                // Se escribe directamente sobre la diapositiva, en su sitio y con su formato
+                InlineShapeEditor(vm, item, pxPerPt, mod.slideDraw(geometryOnly = true))
+            } else if (art != null) {
                 WordArtText(art.text, ptToSp(art.sizePt), art.fillHex, art.fill2Hex, art.outlineHex,
                     art.style?.outlineWidthPt ?: 0.75f, art.shadow, m.slideDraw(geometryOnly = true))
             } else if (item.hint != null) {
@@ -1090,9 +1163,17 @@ private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, p
                 }
             } else Box(m.slideDraw())
         }
-        is SlideItem.Table -> Box((if (item.shapeId != null) mod.pointerInput(item.shapeId) {
-            detectTapGestures(onTap = { onTable?.invoke(item.shapeId) }, onLongPress = { onSelect?.invoke(item) })
-        } else mod).slideDraw())
+        is SlideItem.Table -> Box((if (item.shapeId != null && onEditText != null) mod.pointerInput(item.shapeId, item.rows) {
+            // Tocar una celda la edita en su sitio
+            detectTapGestures(onTap = { o ->
+                val (r, c) = tableCellAt(item, o.x, o.y, size.width.toFloat(), size.height.toFloat())
+                vm.startInline(slideIndex, item.shapeId, item.rows.getOrNull(r)?.getOrNull(c) ?: "", cell = r to c)
+            }, onLongPress = { onSelect?.invoke(item) })
+        } else mod).semantics { contentDescription = "Tabla de la diapositiva" }.slideDraw()) {
+            vm.inline?.takeIf { it.slide == slideIndex && it.shapeId == item.shapeId && it.cell != null }?.cell?.let { (r, c) ->
+                InlineCellEditor(vm, item, r, c, pxPerPt)
+            }
+        }
         is SlideItem.Chart -> Box((if (item.shapeId != null && onSelect != null) mod.pointerInput(item.shapeId) {
             detectTapGestures(onTap = { onSelect(item) }, onLongPress = { onSelect(item) })
         } else mod).slideDraw())
@@ -1610,11 +1691,10 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     var layoutMenu by remember { mutableStateOf(false) }
     var bgMenu by remember { mutableStateOf(false) }
     var transitions by remember { mutableStateOf(false) }
-    var editNewBox by remember { mutableStateOf<String?>(null) }
     var wordArt by remember { mutableStateOf(false) }
     var tools by remember { mutableStateOf(false) }
     var animPanel by remember { mutableStateOf<Boolean?>(null) }   // true = abrir añadiendo
-    var editingSel by remember { mutableStateOf<SlideItem.Text?>(null) }
+    var artStyle by remember { mutableStateOf<Triple<Int, String, com.docufusion.core.office.WordArtInfo>?>(null) }
     val cur = vm.currentSlide.coerceIn(0, (deck.slideCount - 1).coerceAtLeast(0))
     val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.addPicture(cur, u) }
@@ -1654,7 +1734,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                             }
                         }
                         B(I.ContentCopy, "Duplicar diapositiva") { vm.duplicateSlide(cur) }
-                        B(I.TextFields, "Cuadro de texto") { vm.addTextBox(cur) { editNewBox = it } }
+                        B(I.TextFields, "Cuadro de texto") { vm.commitInline(); vm.addTextBox(cur) { } }
                         B(I.FormatBold, "Negrita", firstRun?.bold == true) { vm.textFormat(TextFormat(bold = firstRun?.bold != true)) }
                         B(I.FormatItalic, "Cursiva", firstRun?.italic == true) { vm.textFormat(TextFormat(italic = firstRun?.italic != true)) }
                         B(I.FormatUnderlined, "Subrayado", firstRun?.underline == true) { vm.textFormat(TextFormat(underline = firstRun?.underline != true)) }
@@ -1673,7 +1753,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                         B(I.Category, "Formas") { dialog = "shapes" }
                         B(I.TableChart, "Tabla") { dialog = "table" }
                         B(I.BarChart, "Gráfico") { dialog = "chart" }
-                        B(I.TextFields, "Cuadro de texto") { vm.addTextBox(cur) { editNewBox = it } }
+                        B(I.TextFields, "Cuadro de texto") { vm.commitInline(); vm.addTextBox(cur) { } }
                         B(I.FormatColorText, "ArteLetra") { wordArt = true }
                         B(I.Movie, "Vídeo") { pickVideo.launch("video/*") }
                         B(I.MusicNote, "Audio") { pickAudio.launch("audio/*") }
@@ -1708,10 +1788,12 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                         B(I.CoPresent, "Vista del moderador") { vm.presenterView = true; onPresent() }
                         val hiddenNow = vm.cachedSlide(cur)?.hidden == true
                         B(if (hiddenNow) I.Visibility else I.VisibilityOff, if (hiddenNow) "Mostrar diapositiva" else "Ocultar diapositiva", hiddenNow) { vm.setHidden(cur, !hiddenNow) }
-                        B(I.Notes, "Notas del orador") { dialog = "notes" }
+                        B(I.Notes, "Notas del orador") { vm.commitInline(); vm.notesOpen = cur }
                     }
                     else -> {
-                        B(I.Edit, "Editar texto") { selText?.let { t -> editingSel = t } }
+                        B(I.Edit, "Escribir") { val sl = sel?.first; if (sl != null) selText?.let { t -> t.shapeId?.let { id -> vm.startInline(sl, id, t.editText) } } }
+                        val artNow = selText?.wordArt; val artId = selText?.shapeId; val artSlide = sel?.first
+                        if (artNow != null && artId != null && artSlide != null) B(I.FormatColorText, "Estilo de ArteLetra") { artStyle = Triple(artSlide, artId, artNow) }
                         B(I.FormatBold, "Negrita", firstRun?.bold == true) { vm.textFormat(TextFormat(bold = firstRun?.bold != true)) }
                         B(I.FormatItalic, "Cursiva", firstRun?.italic == true) { vm.textFormat(TextFormat(italic = firstRun?.italic != true)) }
                         B(I.FormatUnderlined, "Subrayado", firstRun?.underline == true) { vm.textFormat(TextFormat(underline = firstRun?.underline != true)) }
@@ -1749,17 +1831,12 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
         "chart" -> InsertSlideChartDialog(onDismiss = { dialog = null }) { k, t, cats, ser -> dialog = null; vm.addSlideChart(cur, k, t, cats, ser) }
         "footer" -> SlideFooterDialog(onDismiss = { dialog = null }) { f, n, d -> dialog = null; vm.setHeaderFooter(f, n, d) }
         "theme" -> ThemeDialog(onDismiss = { dialog = null }) { t -> dialog = null; vm.applyTheme(t) }
-        "notes" -> TextEditDialog("Notas del orador", vm.cachedSlide(cur)?.notes ?: "", multiLine = true, onDismiss = { dialog = null }) { t ->
-            dialog = null; vm.setNotes(cur, t)
-        }
-    }
-    editingSel?.let { t ->
-        TextEditDialog("Editar texto", t.plainText, multiLine = true, onDismiss = { editingSel = null }) { newText ->
-            editingSel = null; sel?.let { (s, id) -> vm.setText(s, id, newText) }
-        }
     }
     if (transitions) TransitionDialog(onDismiss = { transitions = false }) { t, all -> transitions = false; vm.setTransition(cur, t, all) }
-    if (wordArt) WordArtDialog(initialSize = 54f, onDismiss = { wordArt = false }) { t, st, sz -> wordArt = false; vm.addWordArt(cur, t, st, sz) }
+    if (wordArt) WordArtGalleryDialog(onDismiss = { wordArt = false }) { st -> wordArt = false; vm.commitInline(); vm.addWordArt(cur, "Tu texto aquí", st, 54f) }
+    artStyle?.let { (s, id, art) ->
+        WordArtGalleryDialog(art.style, onDismiss = { artStyle = null }) { st -> artStyle = null; vm.commitInline(); vm.setWordArt(s, id, art.text, st, art.sizePt) }
+    }
     animPanel?.let { adding ->
         AnimationsDialog(vm, cur, startAdding = adding, onDismiss = { animPanel = null }, onPreview = { animPanel = null; onPresent() })
     }
@@ -1778,7 +1855,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                     pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 com.docufusion.app.ui.common.ToolItem(I.FormatColorText, "ArteLetra", "Texto decorado") { wordArt = true },
-                com.docufusion.app.ui.common.ToolItem(I.TextFields, "Cuadro de texto", "Texto libre") { vm.addTextBox(cur) { editNewBox = it } },
+                com.docufusion.app.ui.common.ToolItem(I.TextFields, "Cuadro de texto", "Texto libre") { vm.commitInline(); vm.addTextBox(cur) { } },
             )),
             com.docufusion.app.ui.common.ToolSection("Diapositiva", listOf(
                 com.docufusion.app.ui.common.ToolItem(I.Add, "Nueva diapositiva", "Título y contenido") { vm.addSlide(cur, NewSlideLayout.TITLE_AND_CONTENT) },
@@ -1787,11 +1864,6 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                 com.docufusion.app.ui.common.ToolItem(I.PlayArrow, "Presentar", "Con animaciones y vídeos") { onPresent() },
             )),
         ), onDismiss = { tools = false })
-    }
-    editNewBox?.let { id ->
-        TextEditDialog("Texto del cuadro", "Texto", multiLine = true, onDismiss = { editNewBox = null }) { txt ->
-            editNewBox = null; vm.setText(cur, id, txt)
-        }
     }
 }
 

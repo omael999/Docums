@@ -132,6 +132,47 @@ class PptxStressTest {
             }
             PptxDeck.open(slidesOut).use { d -> for (i in 0 until d.slideCount) d.readSlide(i) }
             assertHealthy(slidesOut); pairs.append("stress_diapositivas_$name|$orig\n")
+
+            // 5) Escribir directamente como en la app: Intro en medio, borrar una línea, formato a una selección, celdas
+            val inlineOut = File(out, "stress_escribir_$name")
+            PptxDeck.open(res(name)).use { d ->
+                for (i in 0 until d.slideCount) {
+                    val slide = d.readSlide(i)
+                    for (t in slide.items.filterIsInstance<SlideItem.Text>().filter { it.shapeId != null && it.hint == null && it.paragraphs.isNotEmpty() }) {
+                        val id = t.shapeId!!
+                        val before = t.paragraphs
+                        val text = t.editText
+                        // Intro tras la primera palabra del primer párrafo y algo escrito en la línea nueva
+                        val cut = text.indexOf(' ').takeIf { it in 1 until (text.indexOf('\n').takeIf { n -> n >= 0 } ?: text.length) } ?: 0
+                        val split = text.substring(0, cut) + "\nescrito aquí" + text.substring(cut)
+                        d.setShapeText(i, id, split)
+                        // Los párrafos de debajo conservan su formato
+                        val after = d.readSlide(i).items.filterIsInstance<SlideItem.Text>().first { it.shapeId == id }.paragraphs
+                        check(after.size == before.size + 1) { "párrafos: ${before.size} -> ${after.size} en $name/$i" }
+                        for (k in 1 until before.size) {
+                            val a0 = before[k].runs.firstOrNull() ?: continue; val b0 = after[k + 1].runs.firstOrNull() ?: continue
+                            check(a0.bold == b0.bold && a0.colorHex == b0.colorHex && a0.sizePt == b0.sizePt && before[k].level == after[k + 1].level) {
+                                "el párrafo ${k + 1} cambió de formato al pulsar Intro ($name/$i): $a0 -> $b0"
+                            }
+                        }
+                        // Formato solo a una parte (como al seleccionar texto y pulsar Negrita)
+                        if (split.length > 4) d.setTextFormatRange(i, id, 1, minOf(split.length - 1, 8), TextFormat(bold = true, colorHex = "00B050"))
+                        // Se borra la línea añadida
+                        d.setShapeText(i, id, text)
+                    }
+                    for (tb in slide.items.filterIsInstance<SlideItem.Table>().filter { it.shapeId != null }) {
+                        d.setTableCell(i, tb.shapeId!!, 0, 0, "Celda editada")
+                        check(d.readSlide(i).items.filterIsInstance<SlideItem.Table>().first { it.shapeId == tb.shapeId }.rows[0][0] == "Celda editada")
+                    }
+                }
+                inlineOut.outputStream().use { d.save(it) }
+            }
+            if (name == "Prueba_completa.pptx") PptxDeck.open(inlineOut).use { d ->
+                val multi = d.readSlide(0).items.filterIsInstance<SlideItem.Text>().first { t -> t.paragraphs.any { p -> p.runs.any { it.text.contains("varios") } } }
+                val run = multi.paragraphs.flatMap { it.runs }.first { it.text.contains("varios") }
+                check(run.bold && run.colorHex == "FF5050") { "se perdió el formato de un fragmento al escribir: $run" }
+            }
+            assertHealthy(inlineOut); pairs.append("stress_escribir_$name|$orig\n")
         }
         File(out, "pares_stress.txt").writeText(pairs.toString())
     }
