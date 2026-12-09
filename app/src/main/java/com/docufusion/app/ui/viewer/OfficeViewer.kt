@@ -49,6 +49,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.systemGestures
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -952,7 +959,26 @@ private fun transitionSpec(t: Transition?, forward: Boolean): ContentTransform {
  * Las diapositivas ocultas se saltan.
  */
 @Composable
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 private fun PresentMode(vm: ViewerViewModel, deck: PptxDeck, start: Int, onExit: () -> Unit) {
+    // Pantalla completa, como al presentar en PowerPoint: se ocultan la barra de estado y la de navegación
+    // (deslizando desde el borde vuelven a aparecer un momento)
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        var ctx = view.context
+        while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) ctx = ctx.baseContext
+        val window = (ctx as? android.app.Activity)?.window
+        val ctl = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        ctl?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        ctl?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        onDispose { ctl?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+    }
+    // Las herramientas quedan siempre por debajo de la zona de la barra de estado y de la cámara (aunque esté oculta),
+    // para que al tocarlas no se abra la barra del teléfono
+    val topSafe = androidx.compose.foundation.layout.WindowInsets.statusBarsIgnoringVisibility
+        .union(androidx.compose.foundation.layout.WindowInsets.displayCutout)
+        .union(androidx.compose.foundation.layout.WindowInsets.systemGestures.only(androidx.compose.foundation.layout.WindowInsetsSides.Top))
+    val bottomSafe = androidx.compose.foundation.layout.WindowInsets.navigationBarsIgnoringVisibility
     fun visible(i: Int) = vm.cachedSlide(i)?.hidden != true
     fun nextVisible(from: Int, dir: Int): Int? { var i = from + dir; while (i in 0 until deck.slideCount) { if (visible(i)) return i; i += dir }; return null }
     var index by remember { mutableIntStateOf(start.coerceIn(0, deck.slideCount - 1)) }
@@ -1016,7 +1042,7 @@ private fun PresentMode(vm: ViewerViewModel, deck: PptxDeck, start: Int, onExit:
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         if (vm.presenterView) {
             // Vista del moderador: diapositiva actual, siguiente, notas y tiempo
-            Column(Modifier.fillMaxSize().padding(top = 44.dp)) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(topSafe).padding(top = 56.dp).windowInsetsPadding(bottomSafe)) {
                 Stage(Modifier.fillMaxWidth().weight(1f))
                 Row(Modifier.fillMaxWidth().height(170.dp).background(Color(0xFF1C1C1E)).padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.width(150.dp)) {
@@ -1037,7 +1063,9 @@ private fun PresentMode(vm: ViewerViewModel, deck: PptxDeck, start: Int, onExit:
             }
         } else Stage(Modifier.fillMaxSize())
         // Barra de herramientas de la presentación
-        Row(Modifier.align(Alignment.TopStart).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.align(Alignment.TopStart).windowInsetsPadding(topSafe).padding(horizontal = 8.dp, vertical = 6.dp)
+            .background(Color(0x99000000), RoundedCornerShape(24.dp)).padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onExit) { Icon(Icons.Filled.Close, "Salir", tint = Color.White) }
             IconButton(onClick = { back() }) { Icon(Icons.Filled.ChevronLeft, "Anterior", tint = Color.White) }
             IconButton(onClick = { advance() }) { Icon(Icons.Filled.ChevronRight, "Siguiente", tint = Color.White) }
@@ -1047,7 +1075,7 @@ private fun PresentMode(vm: ViewerViewModel, deck: PptxDeck, start: Int, onExit:
             IconButton(onClick = { blank = !blank }) { Icon(Icons.Filled.DarkMode, "Pantalla negra", tint = Color.White) }
             IconButton(onClick = { vm.presenterView = !vm.presenterView }) { Icon(Icons.Filled.CoPresent, "Vista del moderador", tint = if (vm.presenterView) Color(0xFF64B5F6) else Color.White) }
         }
-        if (!vm.presenterView) Text("${index + 1} / ${deck.slideCount}", Modifier.align(Alignment.BottomCenter).padding(12.dp), color = Color.White.copy(alpha = 0.7f))
+        if (!vm.presenterView) Text("${index + 1} / ${deck.slideCount}", Modifier.align(Alignment.BottomCenter).windowInsetsPadding(bottomSafe).padding(12.dp), color = Color.White.copy(alpha = 0.7f))
     }
     playing?.let { m -> MediaPlayerDialog(vm, m) { playing = null } }
     // Precarga las diapositivas para que las transiciones sean fluidas (y saber cuáles están ocultas)
