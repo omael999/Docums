@@ -1717,7 +1717,8 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
         RibbonButton(icon, label, tone) { menu = key }
         DropdownMenu(menu == key, { menu = null }) { for ((t, act) in items) DropdownMenuItem(text = { Text(t) }, onClick = { menu = null; act() }) }
     }
-    Surface(color = AppTheme.colors.card, shadowElevation = 8.dp) {
+    // Encima del teclado mientras se escribe, para dar formato a lo seleccionado
+    Surface(color = AppTheme.colors.card, shadowElevation = 8.dp, modifier = Modifier.imePadding()) {
         Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = AppTheme.colors.line)
             Text(if (sel != null) "Forma seleccionada en la diapositiva ${sel.first + 1}" else "Diapositiva ${cur + 1} seleccionada",

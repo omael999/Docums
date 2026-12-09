@@ -19,6 +19,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ParagraphStyle
@@ -83,18 +87,51 @@ private class SlideTextLook(val item: SlideItem.Text, val scalePx: Float, val de
         oldText = sb.toString(); owner = ow; paraOf = pa.toIntArray()
     }
 
-    override fun filter(text: AnnotatedString): TransformedText {
-        val t = text.text
-        val b = AnnotatedString.Builder(t.replace('\u000B', '\n'))
-        val fs = item.look.fontScale
-        // Lo mismo que hace el archivo al guardar: lo igual al principio y al final conserva su formato, lo escrito toma
-        // el del carácter anterior y las líneas nuevas el formato de párrafo de aquella en la que se escribió
+    /** Párrafo original del que toma su formato cada línea del texto [t] (igual que al guardar). */
+    fun lineParas(t: String): IntArray {
         val o = oldText
         var pre = 0
         while (pre < o.length && pre < t.length && o[pre] == t[pre]) pre++
         var suf = 0
         while (suf < o.length - pre && suf < t.length - pre && o[o.length - 1 - suf] == t[t.length - 1 - suf]) suf++
-        // Párrafo donde se escribe (el separador cuenta como inicio del párrafo siguiente)
+        val paraA = if (pre == 0) 0 else paraOf[pre - 1]
+        val out = ArrayList<Int>()
+        var ps = 0
+        for (line in t.split('\n')) {
+            out += when {
+                ps == 0 -> 0
+                ps <= pre -> paraOf[ps - 1]
+                ps - 1 >= t.length - suf -> paraOf[o.length - (t.length - ps) - 1]
+                else -> paraA
+            }
+            ps += line.length + 1
+        }
+        return out.toIntArray()
+    }
+
+    /** Sangrías del párrafo como en la diapositiva: x de la viñeta, inicio de la primera línea y de las demás (px). */
+    fun indents(p: com.docufusion.core.office.PPara): Triple<Float, Float, Float> {
+        val pt = p.runs.firstOrNull()?.sizePt ?: 18f
+        val size = pt * scalePx * item.look.fontScale
+        val defMar = if (p.bullet != null) (p.level * 0.5f + 0.375f) * 72f else p.level * 0.5f * 72f
+        val marL = (p.marLPt ?: defMar) * scalePx
+        val indent = (p.indentPt ?: if (p.bullet != null) -0.375f * 72f * minOf(1f, pt / 24f + 0.4f) else 0f) * scalePx
+        val bx = maxOf(0f, marL + indent)
+        val bl = p.bullet?.length ?: 0
+        val first = if (bl > 0) maxOf(marL, bx + size * 0.6f * bl + size * 0.25f) else maxOf(0f, marL + indent)
+        return Triple(bx, first, marL)
+    }
+
+    override fun filter(text: AnnotatedString): TransformedText {
+        val t = text.text
+        val b = AnnotatedString.Builder(t.replace('\u000B', '\n'))
+        val fs = item.look.fontScale
+        // Lo igual al principio y al final conserva su formato; lo escrito toma el del carácter anterior
+        val o = oldText
+        var pre = 0
+        while (pre < o.length && pre < t.length && o[pre] == t[pre]) pre++
+        var suf = 0
+        while (suf < o.length - pre && suf < t.length - pre && o[o.length - 1 - suf] == t[t.length - 1 - suf]) suf++
         val paraA = if (pre == 0) 0 else paraOf[pre - 1]
         val typed: PRun? = (pre - 1 downTo 0).firstOrNull { o[it] == '\n' || owner[it] != null }?.let { owner[it] }
             ?: item.paragraphs.getOrNull(paraA)?.runs?.firstOrNull() ?: item.paragraphs.flatMap { it.runs }.firstOrNull()
@@ -107,18 +144,19 @@ private class SlideTextLook(val item: SlideItem.Text, val scalePx: Float, val de
             } ?: typed ?: continue
             b.addStyle(spanOf(r, scalePx, fs, density), k, k + 1)
         }
+        // Cada párrafo con su alineación y sus sangrías (sitio para la viñeta)
+        val lp = lineParas(t)
+        fun u(px: Float) = (px / (density.density * density.fontScale)).sp
         var ps = 0
-        for (line in t.split('\n')) {
-            val pi = when {
-                ps == 0 -> 0
-                ps <= pre -> paraOf[ps - 1]
-                ps - 1 >= t.length - suf -> paraOf[o.length - (t.length - ps) - 1]
-                else -> paraA
-            }
+        for ((li, line) in t.split('\n').withIndex()) {
+            val para = item.paragraphs.getOrNull(lp[li])
             val end = (ps + line.length + 1).coerceAtMost(t.length)
-            if (end > ps) b.addStyle(ParagraphStyle(textAlign = when (item.paragraphs.getOrNull(pi)?.align) {
-                "ctr" -> TextAlign.Center; "r" -> TextAlign.End; "just" -> TextAlign.Justify; else -> TextAlign.Start
-            }), ps, end)
+            if (end > ps) {
+                val ind = para?.let { indents(it) } ?: Triple(0f, 0f, 0f)
+                b.addStyle(ParagraphStyle(textAlign = when (para?.align) {
+                    "ctr" -> TextAlign.Center; "r" -> TextAlign.End; "just" -> TextAlign.Justify; else -> TextAlign.Start
+                }, textIndent = androidx.compose.ui.text.style.TextIndent(u(ind.second), u(ind.third))), ps, end)
+            }
             ps += line.length + 1
         }
         return TransformedText(b.toAnnotatedString(), OffsetMapping.Identity)
@@ -143,16 +181,39 @@ internal fun InlineShapeEditor(vm: ViewerViewModel, item: SlideItem.Text, pxPerP
         val left = tr[0] + ins[0] * pxPerPt; val top = tr[1] + ins[1] * pxPerPt
         val iw = (tr[2] - tr[0] - (ins[0] + ins[2]) * pxPerPt).coerceAtLeast(24f)
         val ih = (tr[3] - tr[1] - (ins[1] + ins[3]) * pxPerPt).coerceAtLeast(12f)
+        val looks = remember(item, pxPerPt) { SlideTextLook(item, pxPerPt, density) }
+        var layout by remember { androidx.compose.runtime.mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
         Box(Modifier.offset { IntOffset(left.roundToInt(), top.roundToInt()) }.size(with(density) { iw.toDp() }, with(density) { ih.toDp() }),
             contentAlignment = when (item.anchor) { "ctr" -> Alignment.CenterStart; "b" -> Alignment.BottomStart; else -> Alignment.TopStart }) {
             BasicTextField(
                 value = vm.inlineText,
                 onValueChange = { vm.inlineText = it },
-                modifier = Modifier.fillMaxWidth().focusRequester(fr),
+                modifier = Modifier.fillMaxWidth().focusRequester(fr).drawBehind {
+                    // Viñetas y números de cada párrafo, donde los pone la diapositiva
+                    val lay = layout ?: return@drawBehind
+                    val t = vm.inlineText.text
+                    val lp = looks.lineParas(t)
+                    var ps = 0
+                    for ((li, line) in t.split('\n').withIndex()) {
+                        val para = item.paragraphs.getOrNull(lp[li])
+                        val bullet = para?.bullet
+                        if (bullet != null && line.isNotEmpty() && ps < lay.layoutInput.text.length) {
+                            val ln = lay.getLineForOffset(ps)
+                            val run = para.runs.firstOrNull()
+                            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                textSize = (run?.sizePt ?: 18f) * pxPerPt * look.fontScale
+                                color = para.bulletArgb ?: run?.argb ?: android.graphics.Color.BLACK
+                            }
+                            drawContext.canvas.nativeCanvas.drawText(bullet, looks.indents(para).first, lay.getLineBaseline(ln), paint)
+                        }
+                        ps += line.length + 1
+                    }
+                },
+                onTextLayout = { layout = it },
                 textStyle = TextStyle(color = base?.color ?: Color.Black, fontSize = base?.fontSize ?: 18.sp, fontFamily = base?.fontFamily,
                     fontWeight = base?.fontWeight, textAlign = when (item.paragraphs.firstOrNull()?.align) {
                         "ctr" -> TextAlign.Center; "r" -> TextAlign.End; else -> TextAlign.Start }),
-                visualTransformation = remember(item, pxPerPt) { SlideTextLook(item, pxPerPt, density) },
+                visualTransformation = looks,
                 cursorBrush = SolidColor(EDIT_BLUE),
             )
         }

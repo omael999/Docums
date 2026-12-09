@@ -68,7 +68,12 @@ ribbon_tap() {
     read -r A1 B1 A2 B2 <<< "$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | tr '[],' '   ')"
     if [ -n "$A1" ] && [ "$A2" -le "$W" ] && [ "$A2" -gt "$A1" ]; then adb shell input tap $(( (A1 + A2) / 2 )) $(( (B1 + B2) / 2 )); return 0; fi
     # La cinta está encima de la barra de navegación: se desliza a la altura del botón (o del texto "Negrita")
-    local Y=${B1:-$(( H - $(dp 120) ))}
+    local Y=$B1
+    if [ -z "$Y" ]; then
+      # Fila de botones: justo debajo de las pestañas (fila de "Herramientas")
+      local T; T=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"Herramientas\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\]\[[0-9]*,[0-9]*\]' | grep -o ',[0-9]*' | tr -d ,)
+      Y=$(( ${T:-$(( H - $(dp 90) ))} + $(dp 30) ))
+    fi
     adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300; sleep 1
   done
   echo "no encontrado en la cinta: $1"
@@ -227,7 +232,7 @@ new_features() {
   adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 3; shot "${1}q7_notas"
   # Tabla: se toca una celda y se escribe en ella
   for k in 1 2 3 4 5; do [ -n "$(bounds_desc "Tabla de la diapositiva")" ] && break; adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 40 / 100 )) 400; sleep 2; done
-  tap_desc "Tabla de la diapositiva"; sleep 2; adb shell input keyevent 123; adb shell input text "%s(OK)"; sleep 2; shot "${1}q8_celda"
+  tap_desc "Tabla de la diapositiva"; sleep 2; adb shell input keyevent 123; adb shell input text "%sOK"; sleep 2; shot "${1}q8_celda"
   adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 3; shot "${1}q9_tabla"
   # Insertar ArteLetra: se elige el estilo y se escribe encima
   tap_text "Insertar"; sleep 2; ribbon_tap "ArteLetra"; sleep 2; shot "${1}qa_galeria_arteletra"
