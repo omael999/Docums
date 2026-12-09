@@ -1711,7 +1711,11 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     LaunchedEffect(sel) { if (sel != null) tab = 6 else if (tab == 6) tab = 0 }
     val selSlide by produceState<Slide?>(null, sel?.first, vm.version) { value = sel?.let { vm.slide(it.first) } }
     val selText = selSlide?.items?.filterIsInstance<SlideItem.Text>()?.firstOrNull { it.shapeId == sel?.second }
-    val firstRun = selText?.paragraphs?.flatMap { it.runs }?.firstOrNull()
+    // Formato que muestran Negrita, Cursiva, Tamaño…: el del texto seleccionado (o del cursor) si se está escribiendo
+    val inl = vm.inline
+    val firstRun = (if (selText != null && inl != null && inl.cell == null && inl.shapeId == selText.shapeId)
+        runAt(selText, vm.inlineText.selection.min.let { if (vm.inlineText.selection.collapsed) it - 1 else it }) else null)
+        ?: selText?.paragraphs?.flatMap { it.runs }?.firstOrNull()
     @Composable fun B(icon: ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) = RibbonButton(icon, label, tone, active, onClick)
     @Composable fun MenuB(icon: ImageVector, label: String, key: String, items: List<Pair<String, () -> Unit>>) = Box {
         RibbonButton(icon, label, tone) { menu = key }
@@ -1971,4 +1975,20 @@ private fun FrameDialog(frame: Frac, slideWEmu: Long, slideHEmu: Long, isPicture
         confirmButton = { Button(onClick = { result()?.let(onApply) }, enabled = result() != null) { Text("Aplicar") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
     )
+}
+
+/** Fragmento de texto en la posición [offset] (un salto de línea entre párrafos, como al escribir). */
+private fun runAt(t: SlideItem.Text, offset: Int): com.docufusion.core.office.PRun? {
+    if (offset < 0) return t.paragraphs.firstOrNull()?.runs?.firstOrNull()
+    var pos = 0
+    for (p in t.paragraphs) {
+        for (r in p.runs) {
+            val len = if (r.text == "\n") 1 else r.text.length
+            if (offset < pos + len) return r
+            pos += len
+        }
+        if (offset == pos) return p.runs.lastOrNull()
+        pos += 1
+    }
+    return t.paragraphs.lastOrNull()?.runs?.lastOrNull()
 }
