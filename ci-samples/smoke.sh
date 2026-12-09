@@ -210,7 +210,8 @@ new_features() {
   sleep 10; tap_text "Insertar"; sleep 2; tap_text "Formas"; sleep 2; shot "${1}y0_presenta_galeria_formas"; tap_desc "Estrella"; sleep 4; shot "${1}y1_presenta_forma"
   ribbon_tap "Relleno de forma"; sleep 1; tap_desc "Verde"; sleep 3; ribbon_tap "Girar 90°"; sleep 3; shot "${1}y2_presenta_formato"
   ribbon_tap "Quitar selección"; sleep 2; tap_text "Diseño"; sleep 2; tap_text "Temas"; sleep 2; tap_desc "Tema Verde"; sleep 4; shot "${1}y3_presenta_tema"
-  tap_text "Presentación"; sleep 2; tap_text "Vista del moderador"; sleep 6; shot "${1}y4_presenta_moderador"
+  tap_desc "Presentar desde aquí"; sleep 6; shot "${1}y3b_presentando"
+  tap_desc "Vista del moderador"; sleep 4; shot "${1}y4_presenta_moderador"
   tap_desc "Puntero láser"; sleep 1; adb shell input swipe $(( W / 2 )) $(( H / 4 )) $(( W * 2 / 3 )) $(( H / 3 )) 1500 & sleep 1; shot "${1}y5_presenta_laser"; wait
   adb shell input keyevent 4; sleep 2
   # Presenta: escribir directamente sobre la diapositiva, como en Escribe (sin cuadros de diálogo)
