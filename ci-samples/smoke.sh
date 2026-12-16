@@ -63,7 +63,7 @@ tap_desc() {
 # Toca un botón de la cinta; si está fuera de la pantalla, desplaza la cinta hacia la izquierda y lo vuelve a buscar
 ribbon_tap() {
   local A1 B1 A2 B2 k
-  for k in 1 2 3 4 5 6; do
+  for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
     adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
     read -r A1 B1 A2 B2 <<< "$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | tr '[],' '   ')"
     if [ -n "$A1" ] && [ "$A2" -le "$W" ] && [ "$A2" -gt "$A1" ]; then adb shell input tap $(( (A1 + A2) / 2 )) $(( (B1 + B2) / 2 )); return 0; fi
@@ -74,7 +74,10 @@ ribbon_tap() {
       local T; T=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"Herramientas\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\]\[[0-9]*,[0-9]*\]' | grep -o ',[0-9]*' | tr -d ,)
       Y=$(( ${T:-$(( H - $(dp 90) ))} + $(dp 30) ))
     fi
-    adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300; sleep 1
+    # Primero hacia el final de la cinta; si no aparece, de vuelta hacia el principio
+    if [ $k -le 6 ]; then adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300
+    else adb shell input swipe $(( W * 15 / 100 )) $Y $(( W * 85 / 100 )) $Y 300; fi
+    sleep 1
   done
   echo "no encontrado en la cinta: $1"
 }
@@ -276,7 +279,10 @@ merge_mixed() {
   [ -z "$(bounds_desc "Informe.pdf")$(adb shell cat /sdcard/ui.xml | grep -o 'text="Informe.pdf"')" ] && { tap_desc "Show roots"; sleep 2; tap_text "Downloads"; sleep 4; }
   long_text "A.docx"; sleep 2; tap_text "Informe.pdf"; sleep 2; shot "${1}m1_seleccion"
   tap_text "Select"; sleep 8; shot "${1}m2_lista_word_y_pdf"
-  tap_text "Unir 2"; sleep 25
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  if adb shell cat /sdcard/ui.xml | grep -q 'text="Unir 2"'; then tap_text "Unir 2"
+  else adb shell input tap $(( W * 78 / 100 )) $(( H * 80 / 100 )); fi
+  sleep 25
   adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 300; sleep 2; shot "${1}m3_unido_en_pdf"
   tap_text "Organizar páginas"; sleep 8; shot "${1}m4_paginas_del_unido"
   adb shell input keyevent 4; sleep 2
