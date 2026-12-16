@@ -73,6 +73,14 @@ jobs:
       - name: Pruebas del motor de documentos
         run: gradle :app:testDebugUnitTest --no-daemon
 
+      - name: Publicar el informe de las pruebas si fallan (rama "pruebas-<rama>")
+        if: failure() && github.ref != 'refs/heads/main'
+        run: |
+          mkdir -p /tmp/inf && cp app/build/test-results/testDebugUnitTest/*.xml /tmp/inf/ 2>/dev/null || true
+          cd /tmp/inf && git init -q && git config user.name "github-actions" && git config user.email "actions@github.com"
+          git add -A && git commit -qm "Informe de pruebas ($GITHUB_SHA)"
+          git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:"pruebas-$GITHUB_REF_NAME"
+
       - name: Guardar las presentaciones de la prueba de resistencia
         if: always()
         run: mkdir -p app/build/pdf-check && cp app/build/ooxml-check/stress_*.pptx app/build/pdf-check/ 2>/dev/null || true
