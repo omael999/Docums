@@ -9,10 +9,11 @@ App nativa en **Kotlin + Jetpack Compose**. La pantalla principal funciona como 
 | Área | Funciones |
 |---|---|
 | **Unir PDF** | Une PDF (y fotos) en uno solo. Las páginas se copian tal cual, así que fuentes incrustadas, imágenes, enlaces y anotaciones se ven idénticas. Crea un marcador por documento y acepta PDF con contraseña. |
+| **Unir Word con PDF** | Mezcla en una sola lista PDF, documentos de Word e imágenes. Los Word se convierten a PDF y todo se une en orden en un único PDF, con un marcador por documento. |
 | **Unir Word (.docx)** | Une varios .docx **conservando la tipografía y el estilo de cada uno**: fuentes del tema, estilos (los que chocan se renombran, por ejemplo "Título 1 (2)"), listas con su numeración, tablas, imágenes, gráficos, encabezados y pies, notas al pie y finales, márgenes y orientación de página. Opción para usar los estilos del primer documento. |
 | **Editor de Word** | Texto enriquecido directamente sobre el .docx: negrita, cursiva, subrayado, tachado, tamaño, color, resaltado y superíndice. También estilos (Normal, Título 1-3 y los del documento), alineación, viñetas y numeración, sangrías, tablas (añadir filas), imágenes, salto de página, buscar y reemplazar, deshacer y rehacer, y contar palabras. Lo que no se edita (encabezados, campos, gráficos…) se guarda intacto. |
-| **PowerPoint (.pptx)** | Se abre dentro de la app con el diseño de cada diapositiva (posiciones, tamaños, colores del tema, imágenes y tablas). Puedes **editar los textos** tocando el cuadro, **duplicar, mover y eliminar** diapositivas, ver las notas y presentar a pantalla completa. |
-| **Excel (.xlsx)** | Hojas con formato básico (negrita, rellenos, fechas, %). **Toca una celda para editarla** con texto, números o fórmulas (Excel las recalcula al abrir). Se conservan los estilos de la celda. |
+| **PowerPoint (.pptx)** | Se abre dentro de la app con el diseño de cada diapositiva (posiciones, tamaños, colores del tema, imágenes y tablas). Puedes **editar los textos** tocando el cuadro, **duplicar, mover y eliminar** diapositivas, ver las notas y presentar a pantalla completa. **Formas e imágenes:** insertar formas, tablas, gráficos e imágenes; mantener pulsada una forma la selecciona, se **arrastra con el dedo para moverla y por las esquinas para cambiar su tamaño** (con guías para centrarla); también relleno, contorno, girar, traer al frente, duplicar y eliminar. |
+| **Excel (.xlsx)** | **Toca una celda para editarla** con texto, números o fórmulas. **Formato de celdas** (pestaña *Inicio*): negrita, cursiva, subrayado, tachado, tamaño y color de letra, relleno, bordes, alineación, ajustar texto, combinar, formato de número, decimales, ancho de columna y **Copiar formato** (la brocha: copia el formato de unas celdas y lo aplica donde toques). |
 | **Precarga** | La lista principal prepara en segundo plano lo principal de cada documento: miniatura (como la foto de un chat), extracto del texto, número de páginas, primeras páginas de los PDF y los Word más recientes ya analizados. Así se abren casi al instante. |
 | **Organizar PDF** | Miniaturas; girar, reordenar, duplicar, eliminar y extraer páginas. |
 | **Herramientas PDF** | Números de página, marca de agua, firma o sello con imagen, extraer páginas, dividir, proteger con contraseña (AES), quitar contraseña e imágenes a PDF. |
@@ -52,8 +53,9 @@ app/src/main/java/com/docufusion/
 ```
 
 ## Limitaciones conocidas
-- PowerPoint: se editan los textos y las diapositivas, no las formas, animaciones ni gráficos. Excel: se editan valores y fórmulas, no el formato ni los gráficos. No se pueden mezclar Word y PDF en una misma unión.
-- Los formatos antiguos **.doc / .ppt / .xls** no se admiten: hay que guardarlos antes como .docx.
+- PowerPoint: el marco para mover y cambiar el tamaño no tiene en cuenta el giro de la forma (una forma girada se mueve igual, pero el marco se dibuja sin girar).
+- Al unir Word con PDF, el Word se convierte a PDF con el mismo motor que "Convertir a PDF": su aspecto puede variar ligeramente respecto a Word en la PC.
+- Los formatos antiguos **.doc / .ppt / .xls** se abren convirtiéndolos al formato nuevo.
 - En pantalla, las fuentes de Word se aproximan con las de Android (serif, sans o mono). **El archivo guardado conserva la fuente exacta.**
 - Al unir Word se quitan los comentarios. Si dos documentos tienen valores por defecto distintos, el texto dentro de tablas con estilos de tabla muy personalizados puede variar ligeramente.
 - Al unir PDF, los formularios rellenables se conservan visualmente, pero dejan de ser editables.

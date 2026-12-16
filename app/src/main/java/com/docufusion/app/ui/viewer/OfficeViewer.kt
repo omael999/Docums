@@ -337,6 +337,14 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectCell(sheet: Int, col: Int, row: Int) {
         selCol = col; selRow = row; selRange = null
+        brush?.let { (bs, from) ->
+            brush = null
+            if (bs == sheet) {
+                bookEdit(sheet) { it.copyFormat(sheet, from, CellRange(col, row, col, row)) }
+                message = "Formato aplicado"
+                return
+            }
+        }
         viewModelScope.launch { barText = cellInput(sheet, col, row); refreshLook(sheet) }
     }
 
@@ -376,6 +384,13 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleWrap(sheet: Int) = format(sheet, com.docufusion.core.office.CellFormat(wrap = !look.wrap))
     fun fill(sheet: Int, hex: String) = format(sheet, com.docufusion.core.office.CellFormat(fill = hex))
     fun numberFormat(sheet: Int, kind: NumberFormatKind) = format(sheet, com.docufusion.core.office.CellFormat(numberFormat = kind))
+    /** Copiar formato: guarda el formato de la selección; el siguiente toque en una celda lo aplica allí. */
+    var brush by mutableStateOf<Pair<Int, CellRange>?>(null)
+    fun toggleBrush(sheet: Int) {
+        if (brush != null) { brush = null; message = "Copiar formato cancelado"; return }
+        brush = sheet to selection
+        message = "Formato de ${selection.ref} copiado. Toca la celda donde quieras aplicarlo"
+    }
     fun clear(sheet: Int, kind: com.docufusion.core.office.ClearKind) { val r = selection; bookEdit(sheet) { it.clearRange(sheet, r, kind) } }
 
     // ---- copiar, cortar y pegar celdas
@@ -628,7 +643,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteSelected() = withShape { d, s, id -> d.deleteShape(s, id); viewModelScope.launch { selShape = null } }
     fun addShape(slide: Int, kind: com.docufusion.core.office.ShapeKind) = edit {
         val id = deck?.addShape(slide, kind) ?: return@edit; slides.evictAll()
-        viewModelScope.launch { selShape = slide to id; message = "Forma insertada. Tócala para escribir; mantenla pulsada para darle formato" }
+        viewModelScope.launch { selShape = slide to id; message = "Forma insertada. Arrástrala para moverla y usa las esquinas para cambiar su tamaño" }
     }
     fun addTable(slide: Int, rows: Int, cols: Int) = edit {
         val id = deck?.addTable(slide, rows, cols) ?: return@edit; slides.evictAll()
@@ -693,7 +708,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val data = withContext(Dispatchers.IO) { com.docufusion.app.io.ImageInput.read(ctx, image) }
                 edit { deck?.addPicture(slide, data.bytes, data.ext, data.w, data.h); slides.evictAll() }
-                message = "Mantén pulsada la imagen para cambiar su tamaño y posición"
+                message = "Arrastra la imagen para moverla y usa las esquinas para cambiar su tamaño"
             } catch (e: Exception) {
                 message = "No se pudo insertar la imagen: ${e.message}"
             } finally { busy = false }
@@ -899,7 +914,8 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                     slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> t.shapeId?.let { id -> vm.startInline(i, id, if (t.hint != null) "" else t.editText) } },
                         onSelect = { item -> vm.currentSlide = i; itemShapeId(item)?.let { id -> vm.selShape = i to id } },
                         onMedia = { m -> vm.currentSlide = i; playing = m },
-                        selectedId = vm.selShape?.takeIf { it.first == i }?.second) } ?: Box(Modifier.fillMaxSize().background(Color.White))
+                        selectedId = vm.selShape?.takeIf { it.first == i }?.second,
+                        onFrame = { id, f -> vm.setFrame(i, id, f) }) } ?: Box(Modifier.fillMaxSize().background(Color.White))
                 }
                 // Posición y tamaño de la forma seleccionada (pedido desde la cinta)
                 if (vm.frameRequest && vm.selShape?.first == i) LaunchedEffect(vm.frameRequest) {
@@ -1094,7 +1110,8 @@ object CalcClipboard { var clip by mutableStateOf<XlsxBook.Clip?>(null) }
 @Composable
 private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null,
                         onSelect: ((SlideItem) -> Unit)? = null, onMedia: ((SlideItem.Media) -> Unit)? = null,
-                        play: SlidePlayback? = null, onTable: ((String) -> Unit)? = null, selectedId: String? = null) {
+                        play: SlidePlayback? = null, onTable: ((String) -> Unit)? = null, selectedId: String? = null,
+                        onFrame: ((String, Frac) -> Unit)? = null) {
     // Imágenes de la diapositiva (fondo, fotos, rellenos) cargadas antes de dibujar
     val imgs by produceState<Map<String, Bitmap?>>(emptyMap(), slide) { value = SlideRenderer.parts(slide).associateWith { vm.bitmap(it) } }
     val images = SlideRenderer.Images { imgs[it] }
@@ -1105,13 +1122,16 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
         val wPx = constraints.maxWidth.toFloat()
         val hPx = constraints.maxHeight.toFloat()
         val pxPerPt = wPx / deck.slideWidthPt
+        // Posición mientras se arrastra la forma seleccionada (se guarda al soltar)
+        var live by remember(slide, selectedId) { mutableStateOf<Frac?>(null) }
         for (item in slide.items) {
-            val f = item.frame
+            val isSelected = selectedId != null && itemShapeId(item) == selectedId
+            val f = live?.takeIf { isSelected } ?: item.frame
             val pos = Modifier
                 .offset { IntOffset((f.x * wPx).roundToInt(), (f.y * hPx).roundToInt()) }
                 .size(with(density) { (f.w * wPx).toDp() }, with(density) { (f.h * hPx).toDp() })
             val ctl = play?.control(itemShapeId(item))
-            val isSel = selectedId != null && itemShapeId(item) == selectedId
+            val isSel = isSelected && onFrame == null
             if (ctl == null) SlideItemView(vm, item, if (isSel) pos.border(2.dp, Color(0xFF1A73E8)) else pos, pxPerPt, onEditText, onSelect, onMedia, images, onTable, slide.index)
             else Box(pos) {
                 // Animación de la presentación: entrada/salida y énfasis (pulso, giro)
@@ -1132,6 +1152,105 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
                     }
                 }
             }
+        }
+        // Marco para mover y cambiar el tamaño con el dedo
+        if (onFrame != null && selectedId != null && play == null) {
+            val item = slide.items.firstOrNull { itemShapeId(it) == selectedId }
+            val writing = vm.inline?.let { it.slide == slide.index && it.shapeId == selectedId } == true
+            if (item != null && !writing) ShapeHandles(
+                frame = live ?: item.frame, wPx = wPx, hPx = hPx,
+                keepAspect = item is SlideItem.Picture || (item as? SlideItem.Media)?.video == true,
+                onChange = { live = it },
+                onDone = { live?.let { if (it != item.frame) onFrame(selectedId, it) } },
+                onTap = {
+                    when (item) {
+                        is SlideItem.Text -> onEditText?.invoke(item)
+                        is SlideItem.Media -> onMedia?.invoke(item)
+                        else -> {}
+                    }
+                })
+        }
+    }
+}
+
+/**
+ * Marco de la forma seleccionada: se arrastra por dentro para moverla y por las esquinas para cambiar su tamaño,
+ * como en PowerPoint. Al acercarse al centro de la diapositiva se ajusta a él y aparece una guía rosa.
+ */
+@Composable
+private fun ShapeHandles(frame: Frac, wPx: Float, hPx: Float, keepAspect: Boolean,
+                         onChange: (Frac) -> Unit, onDone: () -> Unit, onTap: () -> Unit) {
+    val density = LocalDensity.current
+    val cur by androidx.compose.runtime.rememberUpdatedState(frame)
+    val change by androidx.compose.runtime.rememberUpdatedState(onChange)
+    val done by androidx.compose.runtime.rememberUpdatedState(onDone)
+    val tap by androidx.compose.runtime.rememberUpdatedState(onTap)
+    val blue = Color(0xFF1A73E8)
+    val touch = 44.dp
+    val touchPx = with(density) { touch.toPx() }
+    val snap = 0.015f
+    val minSide = 0.03f
+    var guideV by remember { mutableStateOf(false) }
+    var guideH by remember { mutableStateOf(false) }
+    fun Float.px() = with(density) { this@px.toDp() }
+
+    if (guideV) Box(Modifier.offset { IntOffset((wPx / 2).roundToInt(), 0) }.width(1.dp).fillMaxHeight().background(Color(0xFFE91E63)))
+    if (guideH) Box(Modifier.offset { IntOffset(0, (hPx / 2).roundToInt()) }.fillMaxWidth().height(1.dp).background(Color(0xFFE91E63)))
+
+    // Cuerpo: tocar escribe; arrastrar mueve
+    Box(Modifier
+        .offset { IntOffset((cur.x * wPx).roundToInt(), (cur.y * hPx).roundToInt()) }
+        .size((cur.w * wPx).px(), (cur.h * hPx).px())
+        .border(2.dp, blue)
+        .semantics { contentDescription = "Forma seleccionada. Arrástrala para moverla" }
+        .pointerInput(Unit) { detectTapGestures(onTap = { tap() }) }
+        .pointerInput(Unit) {
+            var start = cur; var dx = 0f; var dy = 0f
+            detectDragGestures(
+                onDragStart = { start = cur; dx = 0f; dy = 0f },
+                onDragEnd = { guideV = false; guideH = false; done() },
+                onDragCancel = { guideV = false; guideH = false; done() },
+            ) { ch, d ->
+                ch.consume()
+                dx += d.x / wPx; dy += d.y / hPx
+                var x = (start.x + dx).coerceIn(-start.w * 0.9f, 1f - start.w * 0.1f)
+                var y = (start.y + dy).coerceIn(-start.h * 0.9f, 1f - start.h * 0.1f)
+                guideV = kotlin.math.abs(x + start.w / 2 - 0.5f) < snap
+                guideH = kotlin.math.abs(y + start.h / 2 - 0.5f) < snap
+                if (guideV) x = 0.5f - start.w / 2
+                if (guideH) y = 0.5f - start.h / 2
+                change(Frac(x, y, start.w, start.h))
+            }
+        })
+
+    // Esquinas: cambiar el tamaño (las fotos y los vídeos conservan su proporción)
+    for ((sx, sy) in listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1)) {
+        val name = when (sx to sy) { 0 to 0 -> "superior izquierda"; 1 to 0 -> "superior derecha"; 0 to 1 -> "inferior izquierda"; else -> "inferior derecha" }
+        Box(Modifier
+            .offset { IntOffset(((cur.x + cur.w * sx) * wPx - touchPx / 2).roundToInt(), ((cur.y + cur.h * sy) * hPx - touchPx / 2).roundToInt()) }
+            .size(touch)
+            .semantics { contentDescription = "Cambiar tamaño desde la esquina $name" }
+            .pointerInput(sx, sy) {
+                var start = cur; var dx = 0f; var dy = 0f
+                detectDragGestures(
+                    onDragStart = { start = cur; dx = 0f; dy = 0f },
+                    onDragEnd = { done() }, onDragCancel = { done() },
+                ) { ch, d ->
+                    ch.consume()
+                    dx += d.x / wPx; dy += d.y / hPx
+                    var w = (if (sx == 0) start.w - dx else start.w + dx).coerceAtLeast(minSide)
+                    var h = (if (sy == 0) start.h - dy else start.h + dy).coerceAtLeast(minSide)
+                    if (keepAspect && start.w > 0f) {
+                        val k = maxOf(w / start.w, h / start.h).coerceAtLeast(minSide / minOf(start.w, start.h))
+                        w = start.w * k; h = start.h * k
+                    }
+                    val x = if (sx == 0) start.x + start.w - w else start.x
+                    val y = if (sy == 0) start.y + start.h - h else start.y
+                    change(Frac(x, y, w, h))
+                }
+            },
+            contentAlignment = Alignment.Center) {
+            Box(Modifier.size(16.dp).background(Color.White, CircleShape).border(2.dp, blue, CircleShape))
         }
     }
 }
@@ -1513,6 +1632,7 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
                             FONT_SIZES.map { sz -> (if (sz % 1f == 0f) sz.toInt().toString() else sz.toString()) to { vm.format(sheet, CellFormat(fontSize = sz)) } })
                         B(I.FormatColorText, "Color de letra") { dialog = "fontColor" }
                         B(I.FormatColorFill, "Relleno") { dialog = "fill" }
+                        B(I.FormatPaint, "Copiar formato", vm.brush != null) { vm.toggleBrush(sheet) }
                         MenuB(I.BorderAll, "Bordes", "borders", com.docufusion.core.office.BorderKind.entries.map { k -> k.label to { vm.format(sheet, CellFormat(borders = k)) } })
                         B(I.FormatAlignLeft, "Izquierda", look.align == "left") { vm.format(sheet, CellFormat(align = if (look.align == "left") "" else "left")) }
                         B(I.FormatAlignCenter, "Centrar", look.align == "center") { vm.format(sheet, CellFormat(align = if (look.align == "center") "" else "center")) }

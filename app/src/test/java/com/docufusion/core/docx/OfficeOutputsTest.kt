@@ -226,6 +226,14 @@ class OfficeOutputsTest {
         XlsxBook.open(res("X.xlsx")).use { bk ->
             bk.formatRange(0, CellRange(0, 0, 3, 0), CellFormat(bold = true, italic = true, fontColor = "FFFFFF", fill = "4472C4", fontSize = 12f, align = "center"))
             bk.formatRange(0, CellRange(0, 0, 3, 2), CellFormat(borders = com.docufusion.core.office.BorderKind.ALL))
+            // Copiar formato (brocha): el de A1 se repite sobre A31:C31; el de una celda vacía quita el formato
+            bk.copyFormat(0, CellRange(0, 0, 0, 0), CellRange(0, 30, 2, 30))
+            bk.cellLook(0, 2, 30).let { check(it.bold && it.italic && it.fillHex.equals("4472C4", true)) { "copiar formato: $it" } }
+            bk.setCell(0, 0, 31, "valor"); bk.formatRange(0, CellRange(0, 31, 0, 31), CellFormat(bold = true))
+            bk.copyFormat(0, CellRange(10, 40, 10, 40), CellRange(0, 31, 0, 31))
+            bk.cellLook(0, 0, 31).let { check(!it.bold && it.text == "valor") { "quitar formato con la brocha: $it" } }
+            bk.copyFormat(0, CellRange(0, 0, 1, 0), CellRange(4, 32, 4, 32))
+            check(bk.cellLook(0, 5, 32).bold) { "la brocha debe ampliarse al tamaño del origen" }
             bk.formatRange(0, CellRange(1, 1, 1, 2), CellFormat(decimals = 1))
             bk.formatRange(0, CellRange(1, 1, 1, 2), CellFormat(decimals = 1))
             bk.formatRange(0, CellRange(0, 2, 0, 2), CellFormat(wrap = true, underline = true, strike = true))

@@ -2,7 +2,8 @@ name: Compilar APK
 
 on:
   push:
-    branches: [ main ]
+    # main publica la versión; las ramas "mejoras-…" solo se compilan y prueban (capturas en "capturas-<rama>")
+    branches: [ main, 'mejoras-*' ]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +45,7 @@ jobs:
             Docums-debug.apk
 
       - name: Publicar descarga
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
@@ -166,7 +168,8 @@ jobs:
           mkdir -p pc && cp pc-check/*.png pc/ 2>/dev/null || true
           for p in *.png *.pdf *.txt pc stress; do if [ -e "$p" ]; then git add "$p"; fi; done
           git commit -qm "Capturas del emulador ($GITHUB_SHA)"
-          git push -fq origin capturas
+          CAP=capturas; [ "$GITHUB_REF_NAME" != main ] && CAP="capturas-$GITHUB_REF_NAME"
+          git push -fq origin HEAD:"$CAP"
 
   # Teléfono antiguo: Android 7.0 (lo mínimo que admite la app)
   smoke-android7:
@@ -198,6 +201,7 @@ jobs:
           git config user.email "actions@github.com"
           mkdir -p /tmp/a7 && cp shots/*.png /tmp/a7/ 2>/dev/null || true
           cp shots/logcat.txt /tmp/a7/logcat_android7.txt 2>/dev/null || true
-          git fetch -q origin capturas && git checkout -q -B capturas origin/capturas
+          CAP=capturas; [ "$GITHUB_REF_NAME" != main ] && CAP="capturas-$GITHUB_REF_NAME"
+          git fetch -q origin "$CAP" && git checkout -q -B "$CAP" origin/"$CAP"
           mkdir -p android7 && cp /tmp/a7/* android7/ 2>/dev/null || true
-          git add android7 && git commit -qm "Capturas en Android 7.0 ($GITHUB_SHA)" && git push -q origin capturas || true
+          git add android7 && git commit -qm "Capturas en Android 7.0 ($GITHUB_SHA)" && git push -q origin "$CAP" || true
