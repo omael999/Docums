@@ -201,8 +201,9 @@ new_features() {
   ribbon_tap "Bordes"; sleep 1; tap_text "Todos los bordes"; sleep 2
   ribbon_tap "Relleno"; sleep 1; tap_desc "Azul pálido"; sleep 3; shot "${1}x2_calcula_formato"
   # Copiar formato (brocha): de "Precio" a "Café"
-  tap_text "Precio"; sleep 1; ribbon_tap "Copiar formato"; sleep 2; shot "${1}x2b_calcula_brocha"
-  tap_text "Café"; sleep 3; shot "${1}x2c_calcula_formato_copiado"
+  # (copia el formato de B1:D1, que sigue seleccionado, y lo aplica a partir de "Té")
+  ribbon_tap "Copiar formato"; sleep 2; shot "${1}x2b_calcula_brocha"
+  tap_text "Té"; sleep 3; shot "${1}x2c_calcula_formato_copiado"
   tap_text "Datos"; sleep 2; shot "${1}x3_calcula_datos"
   tap_text "Vista"; sleep 2; shot "${1}x4_calcula_vista"
   tap_text "Fórmulas"; sleep 1; tap_text "Insertar función"; sleep 2; adb shell input text "BUSCARX"; sleep 2; shot "${1}x5_calcula_funciones"
@@ -275,7 +276,8 @@ merge_mixed() {
   [ -z "$(bounds_desc "Informe.pdf")$(adb shell cat /sdcard/ui.xml | grep -o 'text="Informe.pdf"')" ] && { tap_desc "Show roots"; sleep 2; tap_text "Downloads"; sleep 4; }
   long_text "A.docx"; sleep 2; tap_text "Informe.pdf"; sleep 2; shot "${1}m1_seleccion"
   tap_text "Select"; sleep 8; shot "${1}m2_lista_word_y_pdf"
-  tap_text "Unir 2"; sleep 25; shot "${1}m3_unido_en_pdf"
+  tap_text "Unir 2"; sleep 25
+  adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 300; sleep 2; shot "${1}m3_unido_en_pdf"
   tap_text "Organizar páginas"; sleep 8; shot "${1}m4_paginas_del_unido"
   adb shell input keyevent 4; sleep 2
 }

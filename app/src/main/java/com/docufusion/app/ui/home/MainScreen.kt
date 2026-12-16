@@ -175,7 +175,7 @@ fun MainScreen(app: AppViewModel) {
                     MainTab.DOCS -> SearchPill(query, { query = it }, Modifier.padding(end = 12.dp, top = 6.dp, bottom = 4.dp))
                     MainTab.PHONE -> SearchPill(phoneQuery, { phoneQuery = it }, Modifier.padding(end = 12.dp, top = 6.dp, bottom = 4.dp),
                         placeholder = "Buscar en el teléfono")
-                    MainTab.MERGE -> Text("Junta varios PDF o varios documentos de texto en uno, sin perder el formato.",
+                    MainTab.MERGE -> Text("Junta PDF, documentos de Word e imágenes en uno, sin perder el formato.",
                         Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
                     MainTab.TOOLS -> Text("Modifica PDF y crea documentos nuevos.",
                         Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
