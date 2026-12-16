@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.docufusion.core.office.FormulaFunctionsTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-12-16T03:42:45" hostname="runnervm5g69j" time="0.014">
+  <properties/>
+  <testcase name="conditionsAndCriteria" classname="com.docufusion.core.office.FormulaFunctionsTest" time="0.006"/>
+  <testcase name="finance" classname="com.docufusion.core.office.FormulaFunctionsTest" time="0.001"/>
+  <testcase name="text" classname="com.docufusion.core.office.FormulaFunctionsTest" time="0.003"/>
+  <testcase name="dates" classname="com.docufusion.core.office.FormulaFunctionsTest" time="0.001"/>
+  <testcase name="lookups" classname="com.docufusion.core.office.FormulaFunctionsTest" time="0.001"/>
+  <testcase name="mathAndStats" classname="com.docufusion.core.office.FormulaFunctionsTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.docufusion.core.docx.DocxEngineTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-16T03:42:41" hostname="runnervm5g69j" time="0.632">
+  <properties/>
+  <testcase name="editingPreservesFormatting" classname="com.docufusion.core.docx.DocxEngineTest" time="0.146"/>
+  <testcase name="blankDocumentRoundTrip" classname="com.docufusion.core.docx.DocxEngineTest" time="0.021"/>
+  <testcase name="mergeKeepsSourceFontsAndStyles" classname="com.docufusion.core.docx.DocxEngineTest" time="0.464"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
