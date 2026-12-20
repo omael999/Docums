@@ -284,11 +284,13 @@ pdf_fondo() {
     plong 290 247; sleep 3; shot "${1}f1b_pdf_fondo_palabra"
     adb shell input text "treinta"; sleep 3; shot "${1}f2_pdf_fondo_escribiendo"
     # Tocar fuera para terminar; luego el recuadro amarillo: "25" -> "52"
-    ptap 500 700; sleep 5; shot "${1}f2b_pdf_fondo_listo"
-    ptap 488 207; sleep 4; plong 488 207; sleep 3
-    adb shell input text "52"; sleep 3; shot "${1}f3_pdf_fondo_recuadro"
+    # (se baja el teclado para que el toque no caiga en él)
+    adb shell input keyevent 111; sleep 2; ptap 500 600; sleep 5; shot "${1}f2b_pdf_fondo_listo"
+    ptap 300 207; sleep 4
+    adb shell input keyevent 123; adb shell input keyevent 67; adb shell input keyevent 67; adb shell input keyevent 67; sleep 1
+    adb shell input text "52."; sleep 3; shot "${1}f3_pdf_fondo_recuadro"
     # Tocar fuera: la página se ve ya cambiada de verdad
-    ptap 500 700; sleep 5; shot "${1}f4_pdf_fondo_cambiado"
+    adb shell input keyevent 111; sleep 2; ptap 500 600; sleep 5; shot "${1}f4_pdf_fondo_cambiado"
     tap_desc "Guardar"; sleep 8; shot "${1}f5_pdf_fondo_guardado"
   else echo "no encontrada: Página 1 de Fondo.pdf"; fi
   sleep 2
