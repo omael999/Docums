@@ -1,0 +1,5 @@
+0: Invitación al taller de diseño [Carlito-Bold 26.0 b5394]
+1: Te esperamos el sábado a las cuatro de la tarde en la sala principal. Trae tu cuaderno de [Carlito-Regular 13.0 1b2a49]
+2: bocetos y tus colores favoritos. [Carlito-Regular 13.0 1b2a49]
+3: Lugar: Casa de la Cultura, calle Morelos 25. [Carlito-Regular 13.0 1b2a49]
+4: Cupo limitado a veinte personas. Confirma tu asistencia antes del jueves. [Carlito-Regular 13.0 1b2a49]
