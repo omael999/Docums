@@ -200,7 +200,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 pageCount = withContext(Dispatchers.IO) { tools.pageCount(f, pw) }
                 password = pw; needsPassword = false
-                lines.clear(); loadingLines.clear()
+                lines.clear(); loadingLines.clear(); previews.clear()
                 thumbs?.close(); thumbs = PdfThumbnailer(f, pw, tools)
             } catch (e: PdfPasswordRequiredException) {
                 if (pw != null) error = "Contraseña incorrecta"
@@ -322,6 +322,77 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateActive(v: androidx.compose.ui.text.input.TextFieldValue) { active = active?.copy(value = v) }
 
+    // ------------------------------------------------------------------ vista previa real
+
+    /**
+     * Cada página con texto cambiado se dibuja a partir del PDF ya modificado (igual que al guardar),
+     * así no hace falta tapar nada con blanco: clave del contenido -> imagen de la página.
+     */
+    val previews = mutableStateMapOf<Int, Pair<String, Bitmap>>()
+    /** Letra del propio PDF del párrafo que se está escribiendo (null = una parecida del teléfono). */
+    var activeFont by mutableStateOf<FontFamily?>(null); private set
+    private val fontCache = HashMap<String, FontFamily?>()
+
+    /** Cambios de texto de una página para la vista previa; el párrafo que se escribe sale quitado. */
+    fun previewEdits(page: Int): List<PdfEdit> {
+        val a = active
+        val list = edits.filter { it.page == page && (it is PdfEdit.ReplaceText || it is PdfEdit.Text) && (a == null || groupOf(it) != a.group) }
+            .toMutableList()
+        if (a != null && a.page == page) a.para?.lines?.forEach { list += PdfEdit.ReplaceText(page, it, "", a.group) }
+        return list
+    }
+
+    fun previewKey(list: List<PdfEdit>, widthPx: Int): String = "$widthPx|" + list.joinToString("¦") { e ->
+        when (e) {
+            is PdfEdit.ReplaceText -> "r${e.line.id}=${e.text}"
+            is PdfEdit.Text -> "t${e.x},${e.y},${e.sizePt},${e.rgb},${e.bold},${e.italic},${e.serif}=${e.text}"
+            else -> ""
+        }
+    }
+
+    suspend fun renderPreview(page: Int, key: String, list: List<PdfEdit>, widthPx: Int) {
+        val f = file ?: return
+        if (list.isEmpty()) { previews.remove(page); return }
+        if (previews[page]?.first == key) return
+        val bmp = withContext(Dispatchers.IO) {
+            val out = files.newTempFile(".pdf")
+            try {
+                tools.previewPage(f, password, page, list, out)
+                android.os.ParcelFileDescriptor.open(out, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    android.graphics.pdf.PdfRenderer(pfd).use { r ->
+                        r.openPage(0).use { pg ->
+                            val h = (widthPx * pg.height / pg.width.toFloat()).toInt().coerceIn(1, widthPx * 4)
+                            Bitmap.createBitmap(widthPx, h, Bitmap.Config.ARGB_8888).also {
+                                it.eraseColor(android.graphics.Color.WHITE)
+                                pg.render(it, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null } finally { out.delete() }
+        }
+        if (bmp != null && file == f) previews[page] = key to bmp
+    }
+
+    /** Carga la letra del PDF del párrafo para escribir con ella (si el PDF la trae y sirve). */
+    private fun loadActiveFont(p: PdfPara) {
+        val f = file ?: return
+        val k = "${p.page}:${p.first.fontName}:${p.first.bold}:${p.first.italic}"
+        if (fontCache.containsKey(k)) { activeFont = fontCache[k]; return }
+        viewModelScope.launch {
+            val fam = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = tools.lineFont(f, password, p.page, p.first.id, p.original) ?: return@runCatching null
+                    val tf = files.newTempFile(".ttf").apply { writeBytes(bytes) }
+                    val t = android.graphics.Typeface.createFromFile(tf)
+                    if (t == null || t == android.graphics.Typeface.DEFAULT) null else FontFamily(androidx.compose.ui.text.font.Typeface(t))
+                }.getOrNull()
+            }
+            fontCache[k] = fam
+            if (active?.group == p.key) activeFont = fam
+        }
+    }
+
     /** Toque sobre la página con la herramienta de escribir: abre el párrafo tocado o un texto nuevo. */
     fun tapToWrite(page: Int, pos: Offset, pageSize: Pair<Float, Float>) {
         val a = active
@@ -331,6 +402,8 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
             val text = paraText[p.key] ?: p.original
             active = ActiveText.forPara(p, text, if (paraText.containsKey(p.key)) text.length else p.caretAt(pos), pageSize)
             activeHeight = p.bottom - p.y
+            activeFont = null
+            loadActiveFont(p)
             return
         }
         // Una imagen: se selecciona (con sus controladores) en lugar de abrir un texto nuevo encima
@@ -397,7 +470,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
                 val wroteOriginal = target != null && runCatching { files.exportTo(out, target) }.isSuccess
                 onDone(out)
                 if (wroteOriginal) {
-                    edits.clear(); paraText.clear(); paraCache.clear(); active = null; selImage = null; images.clear(); ownBitmaps.clear()
+                    edits.clear(); paraText.clear(); paraCache.clear(); previews.clear(); active = null; selImage = null; images.clear(); ownBitmaps.clear()
                     file = out; loaded = out.absolutePath
                     open(null)
                     saved = "Guardado en \"$name\""
@@ -432,7 +505,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { files.tryPersistPermission(target) }
                     uri = target; name = files.displayName(target)
                     onDone(out)
-                    edits.clear(); paraText.clear(); paraCache.clear(); active = null; selImage = null; images.clear(); ownBitmaps.clear()
+                    edits.clear(); paraText.clear(); paraCache.clear(); previews.clear(); active = null; selImage = null; images.clear(); ownBitmaps.clear()
                     file = out; loaded = out.absolutePath
                     open(null)
                     saved = "Guardado en \"$name\""
@@ -736,7 +809,13 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
             val density = LocalDensity.current
             val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
             val ptToPx = sizePt?.let { wPx / it.first } ?: (wPx / 595f)
-            bmp?.let { Image(it.asImageBitmap(), "Página ${index + 1}", Modifier.fillMaxSize()) }
+            // Con texto cambiado se ve la página ya modificada de verdad (sin tapar nada con blanco)
+            val pvList = vm.previewEdits(index)
+            val pvKey = vm.previewKey(pvList, res)
+            LaunchedEffect(pvKey) { vm.renderPreview(index, pvKey, pvList, res) }
+            val pv = vm.previews[index]?.takeIf { pvList.isNotEmpty() }
+            val fresh = pv?.first == pvKey
+            (pv?.second ?: bmp)?.let { Image(it.asImageBitmap(), "Página ${index + 1}", Modifier.fillMaxSize()) }
             // Imágenes del PDF movidas, giradas o borradas: se tapa su sitio original y se dibujan en el nuevo
             for (img in vm.images[index].orEmpty()) key(img.id) {
                 val selected = (sel as? ImageSel.Own)?.img?.id == img.id
@@ -774,7 +853,7 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
             // Vista previa de lo que se va a añadir (menos lo que se está escribiendo ahora)
             for (e in vm.edits.filter { it.page == index && (act == null || groupOf(it) != act.group) }) {
                 when (e) {
-                    is PdfEdit.ReplaceText -> {
+                    is PdfEdit.ReplaceText -> if (!fresh) {
                         val l = e.line
                         // Tapa la línea original y muestra el texto nuevo en el mismo sitio, tamaño y color
                         Box(Modifier.offset { IntOffset((l.x * wPx).roundToInt() - 1, (l.y * hPx).roundToInt() - 1) }
@@ -793,7 +872,7 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                     is PdfEdit.Highlight -> Box(Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) }
                         .size(with(density) { (e.w * wPx).toDp() }, with(density) { (e.h * hPx).toDp() })
                         .background(Color(0x61FFE34D)))
-                    is PdfEdit.Text -> Text(e.text, Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) },
+                    is PdfEdit.Text -> if (!fresh) Text(e.text, Modifier.offset { IntOffset((e.x * wPx).roundToInt(), (e.y * hPx).roundToInt()) },
                         color = Color(0xFF000000 or e.rgb.toLong()), fontSize = with(density) { (e.sizePt * ptToPx).toSp() },
                         lineHeight = with(density) { (e.sizePt * ptToPx * 1.25f).toSp() },
                         fontFamily = if (e.serif) FontFamily.Serif else FontFamily.SansSerif,
@@ -825,7 +904,8 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
             }
             // Escribiendo: se tapa el párrafo original y se escribe encima, con su letra, tamaño y color
             if (act != null) {
-                act.para?.let { p ->
+                // Solo mientras se prepara la página sin el párrafo (un instante) se tapa el original
+                if (!fresh) act.para?.let { p ->
                     Box(Modifier.offset { IntOffset((p.x * wPx).roundToInt() - 2, (p.y * hPx).roundToInt() - 2) }
                         .size(with(density) { ((p.right - p.x) * wPx + 4).toDp() }, with(density) { ((p.bottom - p.y) * hPx + 4).toDp() })
                         .background(Color.White))
@@ -837,17 +917,16 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                     value = act.value, onValueChange = { vm.updateActive(it) },
                     modifier = Modifier.offset { IntOffset((act.x * wPx).roundToInt(), (act.y * hPx).roundToInt()) }
                         .width(with(density) { (act.w * wPx).toDp() + 4.dp })
-                        .background(Color.White)
-                        .border(1.dp, DocType.PDF.tone().copy(alpha = 0.7f), RoundedCornerShape(2.dp))
                         .focusRequester(focus)
                         .onSizeChanged { vm.activeHeight = it.height / hPx },
                     textStyle = androidx.compose.ui.text.TextStyle(
                         color = Color(0xFF000000 or act.rgb.toLong()),
                         fontSize = with(density) { fontPx.toSp() },
                         lineHeight = with(density) { linePx.coerceAtLeast(fontPx).toSp() },
-                        fontFamily = if (act.serif) FontFamily.Serif else FontFamily.SansSerif,
-                        fontWeight = if (act.bold) FontWeight.Bold else FontWeight.Normal,
-                        fontStyle = if (act.italic) FontStyle.Italic else FontStyle.Normal,
+                        // La letra del propio PDF si se pudo cargar (ya trae su negrita o cursiva)
+                        fontFamily = vm.activeFont ?: if (act.serif) FontFamily.Serif else FontFamily.SansSerif,
+                        fontWeight = if (act.bold && vm.activeFont == null) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (act.italic && vm.activeFont == null) FontStyle.Italic else FontStyle.Normal,
                     ),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(DocType.PDF.tone()),
                 )

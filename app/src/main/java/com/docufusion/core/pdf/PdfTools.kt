@@ -391,7 +391,25 @@ class PdfTools(private val tempDir: File) {
         load(input, password).use { doc -> PdfImages.bitmap(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1), id) }
 
     /** Aplica todas las ediciones en una sola pasada y guarda el resultado en [output]. */
-    fun applyEdits(input: File, password: String?, output: File, edits: List<PdfEdit>) = editAndSave(input, password, output) { doc ->
+    fun applyEdits(input: File, password: String?, output: File, edits: List<PdfEdit>) =
+        editAndSave(input, password, output) { doc -> applyTo(doc, edits) }
+
+    /**
+     * Vista previa real de una página con sus cambios de texto: un PDF de una sola página en [output],
+     * hecho igual que al guardar (el texto se cambia en el propio contenido, sin tapar nada).
+     */
+    fun previewPage(input: File, password: String?, pageIndex: Int, edits: List<PdfEdit>, output: File) =
+        editAndSave(input, password, output) { doc ->
+            val pi = pageIndex.coerceIn(0, doc.numberOfPages - 1)
+            applyTo(doc, edits.filter { it.page == pageIndex })
+            for (i in doc.numberOfPages - 1 downTo 0) if (i != pi) doc.removePage(i)
+        }
+
+    /** Programa de la letra de una línea (para escribir con ella en la pantalla) o null si no sirve. */
+    fun lineFont(input: File, password: String?, pageIndex: Int, lineId: Int, sample: String): ByteArray? =
+        runCatching { load(input, password).use { doc -> PdfTextEditor.fontProgram(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1), lineId, sample) } }.getOrNull()
+
+    private fun applyTo(doc: PDDocument, edits: List<PdfEdit>) {
         val font by lazy { loadFont(doc) }
         for ((pageIndex, list) in edits.groupBy { it.page }) {
             val pi = pageIndex.coerceIn(0, doc.numberOfPages - 1)

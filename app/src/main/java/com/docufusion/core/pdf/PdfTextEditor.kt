@@ -255,6 +255,26 @@ object PdfTextEditor {
     private val BOLD = Regex("Bold|Black|Heavy|Semibold|SemiBold|Demi|Extrabold", RegexOption.IGNORE_CASE)
     private val ITALIC = Regex("Italic|Oblique|Kursiv|Cursiva", RegexOption.IGNORE_CASE)
 
+    /**
+     * Archivo de la letra (TrueType) que usa una línea, para escribir en pantalla con la misma letra.
+     * Solo si su tabla Unicode tiene todas las letras de [sample] (si no, se vería con otras letras).
+     */
+    fun fontProgram(doc: PDDocument, pageIndex: Int, lineId: Int, sample: String): ByteArray? = runCatching {
+        val font = analyze(doc, pageIndex).lines.getOrNull(lineId)?.font ?: return null
+        val ttf = when (font) {
+            is com.tom_roush.pdfbox.pdmodel.font.PDTrueTypeFont -> font.getTrueTypeFont()
+            is PDType0Font -> (font.getDescendantFont() as? com.tom_roush.pdfbox.pdmodel.font.PDCIDFontType2)?.getTrueTypeFont()
+            else -> null
+        } ?: return null
+        val cmap = ttf.getUnicodeCmapLookup(false) ?: return null
+        var i = 0
+        while (i < sample.length) {
+            val cp = sample.codePointAt(i); i += Character.charCount(cp)
+            if (!Character.isWhitespace(cp) && cp != 0xA0 && cmap.getGlyphId(cp) <= 0) return null
+        }
+        font.fontDescriptor?.fontFile2?.toByteArray()
+    }.getOrNull()
+
     /** Líneas editables de una página. */
     fun lines(doc: PDDocument, pageIndex: Int): List<PdfTextLine> = analyze(doc, pageIndex).lines.map { it.info }
 

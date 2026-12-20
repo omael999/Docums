@@ -130,6 +130,25 @@ class PdfTextEditorTest {
         File(out, "lineas.txt").writeText(after.joinToString("\n") { "${it.id}: ${it.text} [${it.fontName} ${it.sizePt}]" })
     }
 
+    /** Vista previa de la página mientras se escribe: el texto se cambia de verdad, sin taparlo con blanco. */
+    @Test fun previewsOnePageWithTheRealChange() {
+        val src = res("Informe.pdf")
+        val lines = tools.textLines(src, null, 0)
+        val intro = lines.first { it.text.startsWith("Introducción B") }
+        val pv = File(out, "vista_previa.pdf")
+        tools.previewPage(src, null, 0, listOf(PdfEdit.ReplaceText(0, intro, "")), pv)
+        assertEquals(1, tools.pageCount(pv))
+        val t = text(pv)
+        assertFalse(t, t.contains("Introducción B"))
+        assertTrue(t, t.contains("Documento B - Anexo"))
+        // Sin rectángulos blancos añadidos: el contenido no gana operadores de relleno "re ... f"
+        val content = PDDocument.load(pv).use { d -> d.getPage(0).contents.readBytes().toString(Charsets.ISO_8859_1) }
+        assertFalse("no debe taparse con blanco", Regex("""1 1 1 rg\s[^Q]*re\s+f""").containsMatchIn(content))
+        // La letra del PDF se puede usar en pantalla para escribir (TrueType incrustada con tabla Unicode)
+        val font = tools.lineFont(src, null, 0, intro.id, intro.text)
+        println("Letra del PDF para escribir: ${font?.size ?: 0} bytes (${intro.fontName})")
+    }
+
     @Test fun drawsWordArt() {
         val src = sample()
         val edited = File(out, "muestra_wordart.pdf")
