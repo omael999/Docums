@@ -264,22 +264,31 @@ pdf_fondo() {
   sleep 2
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Fondo.pdf" -t application/pdf
   sleep 10; shot "${1}f0_pdf_fondo"
-  read -r X1 Y1 X2 Y2 <<< "$(bounds_desc "Página 1")"
-  if [ -n "$X1" ]; then
-    PW=$(( X2 - X1 )); PH=$(( PW * 842 / 595 ))
-    qx() { echo $(( X1 + PW * $1 / 1000 )); }; qy() { echo $(( Y1 + PH * $1 / 1000 )); }
-    # Párrafo "Cupo limitado a veinte personas…": se toca y se cambia "veinte" por "treinta"
-    adb shell input tap $(qx 300) $(qy 242); sleep 4; shot "${1}f1_pdf_fondo_tocado"
-    adb shell input keycombination 113 29 2>/dev/null; sleep 1
-    adb shell input text "Cupo%slimitado%sa%streinta%spersonas.%sConfirma%stu%sasistencia%santes%sdel%sjueves."; sleep 3
-    shot "${1}f2_pdf_fondo_escribiendo"
-    # Línea del recuadro amarillo: otro número de calle
-    adb shell input tap $(qx 500) $(qy 600); sleep 4
-    adb shell input tap $(qx 300) $(qy 203); sleep 4
-    adb shell input keycombination 113 29 2>/dev/null; sleep 1
-    adb shell input text "Lugar:%sCasa%sde%sla%sCultura,%scalle%sMorelos%s52."; sleep 3; shot "${1}f3_pdf_fondo_recuadro"
+  # Posición en la página (en milésimas); se vuelve a medir cada vez porque la página se desplaza con el teclado
+  pg() {
+    local X1 Y1 X2 Y2
+    read -r X1 Y1 X2 Y2 <<< "$(bounds_desc "Página 1")"
+    [ -z "$X1" ] && return 1
+    local PW=$(( X2 - X1 )); local PH=$(( PW * 842 / 595 ))
+    # El borde de arriba de la página está justo debajo del rótulo "Página 1" (la imagen puede salir recortada)
+    local L
+    L=$(adb shell cat /sdcard/ui.xml | grep -o 'text="Página 1"[^>]*bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | head -1 | grep -o '\]\[[0-9]*,[0-9]*\]' | grep -o ',[0-9]*' | tr -d ,)
+    [ -n "$L" ] && Y1=$(( L + 4 * 420 / 160 ))
+    echo "$(( X1 + PW * $1 / 1000 )) $(( Y1 + PH * $2 / 1000 ))"
+  }
+  ptap() { local P; P=$(pg $1 $2) && adb shell input tap $P; }
+  plong() { local P; P=$(pg $1 $2) && adb shell input swipe $P $P 900; }
+  if pg 500 500 >/dev/null; then
+    # Párrafo "Cupo limitado a veinte personas…": se toca, se selecciona "veinte" y se escribe "treinta"
+    ptap 290 247; sleep 4; shot "${1}f1_pdf_fondo_tocado"
+    plong 290 247; sleep 3; shot "${1}f1b_pdf_fondo_palabra"
+    adb shell input text "treinta"; sleep 3; shot "${1}f2_pdf_fondo_escribiendo"
+    # Tocar fuera para terminar; luego el recuadro amarillo: "25" -> "52"
+    ptap 500 700; sleep 5; shot "${1}f2b_pdf_fondo_listo"
+    ptap 488 207; sleep 4; plong 488 207; sleep 3
+    adb shell input text "52"; sleep 3; shot "${1}f3_pdf_fondo_recuadro"
     # Tocar fuera: la página se ve ya cambiada de verdad
-    adb shell input tap $(qx 500) $(qy 600); sleep 5; shot "${1}f4_pdf_fondo_cambiado"
+    ptap 500 700; sleep 5; shot "${1}f4_pdf_fondo_cambiado"
     tap_desc "Guardar"; sleep 8; shot "${1}f5_pdf_fondo_guardado"
   else echo "no encontrada: Página 1 de Fondo.pdf"; fi
   sleep 2
