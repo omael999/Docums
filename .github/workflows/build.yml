@@ -2,7 +2,8 @@ name: Compilar APK
 
 on:
   push:
-    branches: [ main ]
+    # main publica la versión; las ramas "mejoras-…" solo se compilan y prueban (capturas en "capturas-<rama>")
+    branches: [ main, 'mejoras-*' ]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +45,7 @@ jobs:
             Docums-debug.apk
 
       - name: Publicar descarga
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
@@ -70,6 +72,13 @@ jobs:
 
       - name: Pruebas del motor de documentos
         run: gradle :app:testDebugUnitTest --no-daemon
+      - name: Publicar el informe de las pruebas si fallan (rama "pruebas-<rama>")
+        if: failure() && github.ref != 'refs/heads/main'
+        run: |
+          mkdir -p /tmp/inf && cp app/build/test-results/testDebugUnitTest/*.xml /tmp/inf/ 2>/dev/null || true
+          cd /tmp/inf && git init -q && git config user.name "github-actions" && git config user.email "actions@github.com"
+          git add -A && git commit -qm "Informe de pruebas ($GITHUB_SHA)"
+          git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:"pruebas-$GITHUB_REF_NAME"
 
       - name: Guardar las presentaciones de la prueba de resistencia
         if: always()
@@ -160,13 +169,15 @@ jobs:
           git checkout -q --orphan capturas
           git rm -rfq .
           cp shots/*.png . || true
+          cp shots/*.mp4 . 2>/dev/null || true
           cp pdf-check/*.pdf pdf-check/*.txt . 2>/dev/null || true
           mkdir -p stress && cp pdf-check/stress_*.pptx stress/ 2>/dev/null || true
           cp shots/*.pptx stress/ 2>/dev/null || true
           mkdir -p pc && cp pc-check/*.png pc/ 2>/dev/null || true
-          for p in *.png *.pdf *.txt pc stress; do if [ -e "$p" ]; then git add "$p"; fi; done
+          for p in *.png *.mp4 *.pdf *.txt pc stress; do if [ -e "$p" ]; then git add "$p"; fi; done
           git commit -qm "Capturas del emulador ($GITHUB_SHA)"
-          git push -fq origin capturas
+          CAP=capturas; [ "$GITHUB_REF_NAME" != main ] && CAP="capturas-$GITHUB_REF_NAME"
+          git push -fq origin HEAD:"$CAP"
 
   # Teléfono antiguo: Android 7.0 (lo mínimo que admite la app)
   smoke-android7:
@@ -198,6 +209,7 @@ jobs:
           git config user.email "actions@github.com"
           mkdir -p /tmp/a7 && cp shots/*.png /tmp/a7/ 2>/dev/null || true
           cp shots/logcat.txt /tmp/a7/logcat_android7.txt 2>/dev/null || true
-          git fetch -q origin capturas && git checkout -q -B capturas origin/capturas
+          CAP=capturas; [ "$GITHUB_REF_NAME" != main ] && CAP="capturas-$GITHUB_REF_NAME"
+          git fetch -q origin "$CAP" && git checkout -q -B "$CAP" origin/"$CAP"
           mkdir -p android7 && cp /tmp/a7/* android7/ 2>/dev/null || true
-          git add android7 && git commit -qm "Capturas en Android 7.0 ($GITHUB_SHA)" && git push -q origin capturas || true
+          git add android7 && git commit -qm "Capturas en Android 7.0 ($GITHUB_SHA)" && git push -q origin "$CAP" || true

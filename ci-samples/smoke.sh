@@ -251,6 +251,38 @@ new_features() {
     tap_text "Aceptar"; sleep 2; shot "${1}n8_pdf_de_${d%.*}"
   done
 }
+# PDF con fondo de color: se cambia el texto que ya está, en su sitio y con su letra (sin barras blancas).
+# Se graba en video (shots/demo_pdf_texto.mp4).
+pdf_fondo() {
+  adb shell am force-stop $PKG
+  adb shell rm -f /sdcard/demo.mp4
+  adb shell screenrecord --bit-rate 6000000 --time-limit 120 /sdcard/demo.mp4 &
+  REC=$!
+  sleep 2
+  adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Fondo.pdf" -t application/pdf
+  sleep 10; shot "${1}f0_pdf_fondo"
+  read -r X1 Y1 X2 Y2 <<< "$(bounds_desc "Página 1")"
+  if [ -n "$X1" ]; then
+    PW=$(( X2 - X1 )); PH=$(( PW * 842 / 595 ))
+    qx() { echo $(( X1 + PW * $1 / 1000 )); }; qy() { echo $(( Y1 + PH * $1 / 1000 )); }
+    # Párrafo "Cupo limitado a veinte personas…": se toca y se cambia "veinte" por "treinta"
+    adb shell input tap $(qx 300) $(qy 242); sleep 4; shot "${1}f1_pdf_fondo_tocado"
+    adb shell input keycombination 113 29 2>/dev/null; sleep 1
+    adb shell input text "Cupo%slimitado%sa%streinta%spersonas.%sConfirma%stu%sasistencia%santes%sdel%sjueves."; sleep 3
+    shot "${1}f2_pdf_fondo_escribiendo"
+    # Línea del recuadro amarillo: otro número de calle
+    adb shell input tap $(qx 300) $(qy 203); sleep 4
+    adb shell input keycombination 113 29 2>/dev/null; sleep 1
+    adb shell input text "Lugar:%sCasa%sde%sla%sCultura,%scalle%sMorelos%s52."; sleep 3; shot "${1}f3_pdf_fondo_recuadro"
+    # Tocar fuera: la página se ve ya cambiada de verdad
+    adb shell input tap $(qx 500) $(qy 600); sleep 5; shot "${1}f4_pdf_fondo_cambiado"
+    tap_desc "Guardar"; sleep 8; shot "${1}f5_pdf_fondo_guardado"
+  else echo "no encontrada: Página 1 de Fondo.pdf"; fi
+  sleep 2
+  adb shell pkill -INT screenrecord; sleep 3; kill $REC 2>/dev/null
+  adb pull /sdcard/demo.mp4 shots/demo_pdf_texto.mp4 || true
+  adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 2; tap_text "Salir sin guardar"; sleep 2
+}
 # Formatos que se convierten al abrirlos (OpenDocument, CSV, TXT, RTF y los antiguos .doc/.xls/.ppt)
 open_converted() {
   for f in $(adb shell run-as $PKG ls files/muestras | tr -d '\r' | grep -E '\.(odt|ods|odp|csv|txt|rtf|doc|xls|ppt)$'); do
@@ -270,6 +302,7 @@ if [ "$MODO" = "rapido" ]; then
 else
   adb shell cmd uimode night no
   run_pass "1"
+  pdf_fondo "1"
   new_features "1"
   open_converted "1"
   adb shell cmd uimode night yes
