@@ -183,6 +183,12 @@ class PdfTextEditorTest {
         val edits = com.docufusion.app.ui.pdf.commitToEdits(a)
         assertEquals(edits.joinToString { it.javaClass.simpleName }, 1, edits.size)
         assertEquals("Lugar: Casa de la Cultura, calle Morelos 52.", (edits[0] as PdfEdit.ReplaceText).text)
+        // Una palabra más larga en un párrafo de una línea: cabe hasta el margen, no baja de renglón
+        val cupo = paras.first { it.original.startsWith("Cupo") }
+        val c = com.docufusion.app.ui.pdf.ActiveText.forPara(cupo, cupo.original.replace("veinte", "treinta"), 0, 595.28f to 841.89f)
+        val e3 = com.docufusion.app.ui.pdf.commitToEdits(c)
+        assertEquals(e3.joinToString { it.javaClass.simpleName }, 1, e3.size)
+        assertTrue(cupo.limit > cupo.right + 0.05f)
         // Un párrafo de dos líneas, con una palabra cambiada, sigue en dos líneas
         val te = paras.first { it.original.startsWith("Te esperamos") }
         val b = com.docufusion.app.ui.pdf.ActiveText.forPara(te, te.original.replace("cuatro", "cinco"), 0, 595.28f to 841.89f)

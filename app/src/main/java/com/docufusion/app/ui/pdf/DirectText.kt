@@ -18,10 +18,12 @@ import kotlin.math.min
  */
 
 /** Párrafo de una página: líneas seguidas con el mismo formato. Medidas en fracciones de la página. */
-class PdfPara(val page: Int, val key: String, val lines: List<PdfTextLine>) {
+class PdfPara(val page: Int, val key: String, val lines: List<PdfTextLine>, limit: Float? = null) {
     val x = lines.minOf { it.x }
     val y = lines.minOf { it.y }
     val right = lines.maxOf { it.x + it.w }
+    /** Hasta dónde puede llegar el texto al escribir: el margen derecho o el texto vecino (como en Word). */
+    val limit: Float = maxOf(limit ?: right, right)
     val bottom = lines.maxOf { it.y + it.h }
     val first get() = lines.first()
     /** Distancia entre líneas (fracción del alto de la página). */
@@ -74,7 +76,18 @@ fun groupParagraphs(page: Int, lines: List<PdfTextLine>): List<PdfPara> {
         }
         if (target != null) target += l else groups += mutableListOf(l)
     }
-    return groups.map { g -> PdfPara(page, "p$page:${g.first().id}", g) }
+    // Hasta dónde puede crecer cada párrafo: el margen derecho del texto de la página, o el texto que
+    // tenga a su derecha en la misma altura (celdas de una tabla, columnas)
+    val pageRight = lines.maxOfOrNull { it.x + it.w } ?: 1f
+    return groups.map { g ->
+        val right = g.maxOf { it.x + it.w }
+        var limit = pageRight
+        for (o in lines) {
+            if (o in g || o.x < right - 0.002f) continue
+            if (g.any { abs(it.y - o.y) < max(it.h, o.h) * 0.6f }) limit = min(limit, o.x - 0.012f)
+        }
+        PdfPara(page, "p$page:${g.first().id}", g, limit)
+    }
 }
 
 /** Lo que se está escribiendo ahora mismo: un párrafo del PDF o un texto nuevo. */
@@ -100,17 +113,18 @@ data class ActiveText(
 
     companion object {
         fun forPara(p: PdfPara, text: String, caret: Int, pageSize: Pair<Float, Float>) = ActiveText(
-            p.page, p, p.x, p.y, (p.right - p.x).coerceAtLeast(0.12f), p.first.sizePt, p.first.rgb,
+            p.page, p, p.x, p.y, (p.limit - p.x).coerceAtLeast(0.12f), p.first.sizePt, p.first.rgb,
             p.first.serif, p.first.bold, p.first.italic, TextFieldValue(text, TextRange(caret.coerceIn(0, text.length))),
             p.key, p.pitch, pageSize, widthScale(p, pageSize.first))
 
         /** Ancho real de las líneas del PDF / ancho con la letra del teléfono (al mismo tamaño). */
         fun widthScale(p: PdfPara, pageWidthPt: Float): Float {
-            val paint = phonePaint(p.first.sizePt, p.first.serif, p.first.bold, p.first.italic)
+            // Se mide a tamaño grande y se escala: a tamaños pequeños el teléfono redondea los anchos
+            val paint = phonePaint(MEASURE_SIZE, p.first.serif, p.first.bold, p.first.italic)
             var real = 0f; var phone = 0f
             for (l in p.lines) {
                 if (l.text.trim().length < 4) continue
-                real += l.w * pageWidthPt; phone += paint.measureText(l.text)
+                real += l.w * pageWidthPt; phone += paint.measureText(l.text) * p.first.sizePt / MEASURE_SIZE
             }
             if (real <= 0f || phone <= 0f) return 1f
             return (real / phone).coerceIn(0.6f, 1.6f)
@@ -122,8 +136,11 @@ data class ActiveText(
     }
 }
 
+/** Tamaño al que se miden los textos (luego se escala al de la letra). */
+private const val MEASURE_SIZE = 100f
+
 /** Pincel con la letra del teléfono más parecida a la del PDF. */
-fun phonePaint(sizePt: Float, serif: Boolean, bold: Boolean, italic: Boolean) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+fun phonePaint(sizePt: Float, serif: Boolean, bold: Boolean, italic: Boolean) = Paint(Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
     textSize = sizePt
     typeface = Typeface.create(if (serif) Typeface.SERIF else Typeface.SANS_SERIF,
         when { bold && italic -> Typeface.BOLD_ITALIC; bold -> Typeface.BOLD; italic -> Typeface.ITALIC; else -> Typeface.NORMAL })
@@ -143,8 +160,9 @@ fun groupOf(e: PdfEdit): String? = when (e) {
 fun commitToEdits(a: ActiveText): List<PdfEdit> {
     val text = a.value.text
     val (pw, ph) = a.pageSize
-    // Letra del teléfono ajustada al ancho real de la del PDF
-    val paint = phonePaint(a.sizePt * a.scale, a.serif, a.bold, a.italic)
+    // Letra del teléfono ajustada al ancho real de la del PDF; se mide a tamaño grande (anchos exactos)
+    val paint = phonePaint(MEASURE_SIZE, a.serif, a.bold, a.italic)
+    val toMeasure = MEASURE_SIZE / (a.sizePt * a.scale)
     val p = a.para
     if (p == null) {
         if (text.isBlank()) return emptyList()
@@ -154,8 +172,8 @@ fun commitToEdits(a: ActiveText): List<PdfEdit> {
     // Ancho disponible de cada línea (en puntos), con un pequeño margen de seguridad
     val widthOf = { i: Int ->
         val startX = p.lines.getOrNull(i)?.x ?: p.lines.last().x.coerceAtMost(p.x + 0.001f)
-        // (medido ya con el ancho real: un poco de holgura para que una línea llena no se parta)
-        ((p.right - startX) * pw + a.sizePt * 0.3f).coerceAtLeast(a.sizePt * 3)
+        // (hasta el margen o el texto vecino; medido ya con el ancho real, con un poco de holgura)
+        ((p.limit - startX) * pw + a.sizePt * 0.3f).coerceAtLeast(a.sizePt * 3) * toMeasure
     }
     val wrapped = wrap(text, widthOf, paint)
     val out = ArrayList<PdfEdit>()
