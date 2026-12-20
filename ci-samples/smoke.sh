@@ -63,7 +63,7 @@ tap_desc() {
 # Toca un botón de la cinta; si está fuera de la pantalla, desplaza la cinta hacia la izquierda y lo vuelve a buscar
 ribbon_tap() {
   local A1 B1 A2 B2 k
-  for k in 1 2 3 4 5 6; do
+  for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
     adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
     read -r A1 B1 A2 B2 <<< "$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | tr '[],' '   ')"
     if [ -n "$A1" ] && [ "$A2" -le "$W" ] && [ "$A2" -gt "$A1" ]; then adb shell input tap $(( (A1 + A2) / 2 )) $(( (B1 + B2) / 2 )); return 0; fi
@@ -74,7 +74,10 @@ ribbon_tap() {
       local T; T=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"Herramientas\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\]\[[0-9]*,[0-9]*\]' | grep -o ',[0-9]*' | tr -d ,)
       Y=$(( ${T:-$(( H - $(dp 90) ))} + $(dp 30) ))
     fi
-    adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300; sleep 1
+    # Primero hacia el final de la cinta; si no aparece, de vuelta hacia el principio
+    if [ $k -le 6 ]; then adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300
+    else adb shell input swipe $(( W * 15 / 100 )) $Y $(( W * 85 / 100 )) $Y 300; fi
+    sleep 1
   done
   echo "no encontrado en la cinta: $1"
 }
@@ -200,6 +203,10 @@ new_features() {
   tap_text "Negrita"; sleep 2; tap_text "Cursiva"; sleep 2
   ribbon_tap "Bordes"; sleep 1; tap_text "Todos los bordes"; sleep 2
   ribbon_tap "Relleno"; sleep 1; tap_desc "Azul pálido"; sleep 3; shot "${1}x2_calcula_formato"
+  # Copiar formato (brocha): de "Precio" a "Café"
+  # (copia el formato de B1:D1, que sigue seleccionado, y lo aplica a partir de "Té")
+  ribbon_tap "Copiar formato"; sleep 2; shot "${1}x2b_calcula_brocha"
+  tap_text "Té"; sleep 3; shot "${1}x2c_calcula_formato_copiado"
   tap_text "Datos"; sleep 2; shot "${1}x3_calcula_datos"
   tap_text "Vista"; sleep 2; shot "${1}x4_calcula_vista"
   tap_text "Fórmulas"; sleep 1; tap_text "Insertar función"; sleep 2; adb shell input text "BUSCARX"; sleep 2; shot "${1}x5_calcula_funciones"
@@ -209,6 +216,17 @@ new_features() {
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/Tema.pptx" -t application/vnd.openxmlformats-officedocument.presentationml.presentation
   sleep 10; tap_text "Insertar"; sleep 2; tap_text "Formas"; sleep 2; shot "${1}y0_presenta_galeria_formas"; tap_desc "Estrella"; sleep 4; shot "${1}y1_presenta_forma"
   ribbon_tap "Relleno de forma"; sleep 1; tap_desc "Verde"; sleep 3; ribbon_tap "Girar 90°"; sleep 3; shot "${1}y2_presenta_formato"
+  # Mover la forma con el dedo y cambiar su tamaño por la esquina
+  read -r A1 B1 A2 B2 <<< "$(bounds_desc "Forma seleccionada. Arrástrala para moverla")"
+  if [ -n "$A1" ]; then
+    CX=$(( (A1 + A2) / 2 )); CY=$(( (B1 + B2) / 2 ))
+    adb shell input swipe $CX $CY $(( CX - (A2 - A1) )) $(( CY + (B2 - B1) / 3 )) 900; sleep 4; shot "${1}y2b_presenta_forma_movida"
+  else echo "no encontrado: marco de la forma"; fi
+  read -r A1 B1 A2 B2 <<< "$(bounds_desc "Cambiar tamaño desde la esquina inferior derecha")"
+  if [ -n "$A1" ]; then
+    CX=$(( (A1 + A2) / 2 )); CY=$(( (B1 + B2) / 2 ))
+    adb shell input swipe $CX $CY $(( CX + $(dp 70) )) $(( CY + $(dp 40) )) 900; sleep 4; shot "${1}y2c_presenta_forma_agrandada"
+  else echo "no encontrado: esquina de la forma"; fi
   ribbon_tap "Quitar selección"; sleep 2; tap_text "Diseño"; sleep 2; tap_text "Temas"; sleep 2; tap_desc "Tema Verde"; sleep 4; shot "${1}y3_presenta_tema"
   tap_desc "Presentar desde aquí"; sleep 6; shot "${1}y3b_presentando"
   tap_desc "Vista del moderador"; sleep 4; shot "${1}y4_presenta_moderador"
@@ -299,6 +317,24 @@ pdf_fondo() {
   adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 2; tap_text "Salir sin guardar"; sleep 2
   adb shell wm size reset; adb shell wm density reset; W=$OW; H=$OH; sleep 3
 }
+# Unir Word con PDF: se eligen A.docx e Informe.pdf de Descargas con el selector de Android
+merge_mixed() {
+  adb shell content call --method scan_volume --uri content://media --arg external_primary >/dev/null 2>&1 || true
+  adb shell am force-stop $PKG
+  adb shell am start -W -n $PKG/.app.MainActivity; sleep 6
+  adb shell input tap $(( W * 5 / 8 )) $TAB_Y; sleep 3
+  tap_text " Añadir archivos"; sleep 5; shot "${1}m0_selector"
+  [ -z "$(bounds_desc "Informe.pdf")$(adb shell cat /sdcard/ui.xml | grep -o 'text="Informe.pdf"')" ] && { tap_desc "Show roots"; sleep 2; tap_text "Downloads"; sleep 4; }
+  long_text "A.docx"; sleep 2; tap_text "Informe.pdf"; sleep 2; shot "${1}m1_seleccion"
+  tap_text "Select"; sleep 8; shot "${1}m2_lista_word_y_pdf"
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  if adb shell cat /sdcard/ui.xml | grep -q 'text="Unir 2"'; then tap_text "Unir 2"
+  else adb shell input tap $(( W * 78 / 100 )) $(( H * 80 / 100 )); fi
+  sleep 25
+  adb shell input swipe $(( W / 2 )) $(( H * 70 / 100 )) $(( W / 2 )) $(( H * 25 / 100 )) 300; sleep 2; shot "${1}m3_unido_en_pdf"
+  tap_text "Organizar páginas"; sleep 8; shot "${1}m4_paginas_del_unido"
+  adb shell input keyevent 4; sleep 2
+}
 # Formatos que se convierten al abrirlos (OpenDocument, CSV, TXT, RTF y los antiguos .doc/.xls/.ppt)
 open_converted() {
   for f in $(adb shell run-as $PKG ls files/muestras | tr -d '\r' | grep -E '\.(odt|ods|odp|csv|txt|rtf|doc|xls|ppt)$'); do
@@ -320,6 +356,7 @@ else
   run_pass "1"
   pdf_fondo "1"
   new_features "1"
+  merge_mixed "1"
   open_converted "1"
   adb shell cmd uimode night yes
   sleep 3

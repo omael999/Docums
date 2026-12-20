@@ -91,6 +91,8 @@ class MergeViewModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
     var passwordFor by mutableStateOf<MergeItem?>(null)
     var result by mutableStateOf<File?>(null); private set
+    /** Documento de Word que se está convirtiendo a PDF (para el aviso de progreso). */
+    var converting by mutableStateOf<String?>(null); private set
     var resultType by mutableStateOf(DocType.PDF); private set
 
     // Opciones
@@ -102,9 +104,12 @@ class MergeViewModel(app: Application) : AndroidViewModel(app) {
     val kind: DocType? get() = when {
         items.isEmpty() -> null
         items.all { it.local.type == DocType.DOCX } -> DocType.DOCX
-        items.all { it.local.type == DocType.PDF || it.local.type == DocType.IMAGE } -> DocType.PDF
+        // PDF, imágenes y Word mezclados: los Word se convierten a PDF y todo se une en un PDF
+        items.all { it.local.type == DocType.PDF || it.local.type == DocType.IMAGE || it.local.type == DocType.DOCX } -> DocType.PDF
         else -> DocType.UNKNOWN
     }
+    /** Hay documentos de Word que se convertirán a PDF para unirlos con los demás. */
+    val mixed: Boolean get() = kind == DocType.PDF && items.any { it.local.type == DocType.DOCX }
 
     fun add(uris: List<Uri>) {
         viewModelScope.launch {
@@ -156,7 +161,7 @@ class MergeViewModel(app: Application) : AndroidViewModel(app) {
         val k = kind
         when {
             items.size < 2 -> { error = "Añade al menos dos documentos."; return }
-            k == DocType.UNKNOWN -> { error = "No se pueden mezclar documentos de texto con PDF. Une archivos del mismo tipo: todos .docx o todos PDF/imágenes."; return }
+            k == DocType.UNKNOWN -> { error = "Solo se pueden unir PDF, documentos de Word e imágenes."; return }
             items.any { it.locked } -> { passwordFor = items.first { it.locked }; return }
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date())
@@ -176,16 +181,38 @@ class MergeViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         f
                     } else {
-                        // Las imágenes se convierten primero en páginas PDF.
+                        // Las imágenes y los documentos de Word se convierten primero en páginas PDF.
+                        val toConvert = items.count { it.local.type == DocType.DOCX }
+                        var converted = 0
                         val inputs = items.map { item ->
-                            if (item.local.type == DocType.IMAGE) {
-                                val tmp = files.newTempFile(".pdf")
-                                pdf.imagesToPdf(listOf(item.local.file), tmp)
-                                PdfInput(tmp, item.local.name.substringBeforeLast('.'))
-                            } else PdfInput(item.local.file, item.local.name.substringBeforeLast('.'), item.password)
+                            val name = item.local.name.substringBeforeLast('.')
+                            when (item.local.type) {
+                                DocType.IMAGE -> {
+                                    val tmp = files.newTempFile(".pdf")
+                                    pdf.imagesToPdf(listOf(item.local.file), tmp)
+                                    PdfInput(tmp, name)
+                                }
+                                DocType.DOCX -> {
+                                    converting = item.local.name
+                                    val tmp = files.newTempFile(".pdf")
+                                    try {
+                                        tmp.outputStream().buffered().use { o -> com.docufusion.app.io.OfficePdf.docx(item.local.file, o) }
+                                    } catch (e: OutOfMemoryError) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        throw java.io.IOException("No se pudo convertir \"${item.local.name}\" a PDF: ${e.message ?: e}")
+                                    }
+                                    converted++
+                                    progress = 0.5f * converted / toConvert
+                                    PdfInput(tmp, name)
+                                }
+                                else -> PdfInput(item.local.file, name, item.password)
+                            }
                         }
+                        converting = null
+                        val base = if (toConvert > 0) 0.5f else 0f
                         val f = files.newExportFile("Unido_$stamp.pdf")
-                        pdf.merge(inputs, f, pdfBookmarks) { d, t -> progress = d.toFloat() / t }
+                        pdf.merge(inputs, f, pdfBookmarks) { d, t -> progress = base + (1f - base) * d.toFloat() / t }
                         f
                     }
                 }
@@ -197,7 +224,7 @@ class MergeViewModel(app: Application) : AndroidViewModel(app) {
                 error = "El teléfono se quedó sin memoria. Prueba uniendo menos documentos a la vez."
             } catch (e: Exception) {
                 error = e.message ?: e.toString()
-            } finally { busy = false }
+            } finally { busy = false; converting = null }
         }
     }
 }
@@ -219,7 +246,7 @@ fun MergeContent(app: AppViewModel) {
         LazyColumn(Modifier.fillMaxHeight().readable()) {
             item {
                 Text(
-                    "Elige varios PDF (o imágenes) o varios documentos de texto (.docx). Se unirán en este orden conservando la tipografía y el formato originales.",
+                    "Elige varios PDF, documentos de Word (.docx) o imágenes. Se unirán en este orden conservando la tipografía y el formato originales. Si mezclas Word con PDF, el resultado será un PDF.",
                     Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -270,7 +297,8 @@ fun MergeContent(app: AppViewModel) {
                 containerColor = AppTheme.colors.brand, contentColor = AppTheme.colors.onBrand,
             )
         }
-        BusyOverlay(vm.busy, if (vm.progress > 0f) "Uniendo documentos…" else "Preparando…", vm.progress.takeIf { it > 0f })
+        BusyOverlay(vm.busy, vm.converting?.let { "Convirtiendo \"$it\" a PDF…" } ?: if (vm.progress > 0f) "Uniendo documentos…" else "Preparando…",
+            vm.progress.takeIf { it > 0f })
         ErrorDialog(vm.error) { vm.error = null }
         vm.passwordFor?.let { item ->
             PasswordDialog(item.local.name, onConfirm = { vm.setPassword(item, it); vm.passwordFor = null }, onDismiss = { vm.passwordFor = null })
@@ -286,6 +314,8 @@ private fun OptionsCard(vm: MergeViewModel) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Opciones", style = MaterialTheme.typography.titleSmall)
             if (vm.kind == DocType.PDF) {
+                if (vm.mixed) Text("Los documentos de Word se convertirán a PDF y el resultado será un solo PDF.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SwitchRow("Marcador (índice) por cada documento", vm.pdfBookmarks) { vm.pdfBookmarks = it }
             } else {
                 SwitchRow("Conservar el formato de cada documento", vm.keepSourceFormatting) { vm.keepSourceFormatting = it }

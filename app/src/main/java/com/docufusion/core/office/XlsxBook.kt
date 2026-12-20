@@ -1685,6 +1685,25 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         afterEdit()
     }
 
+    /**
+     * Copiar formato (la brocha de Office): el formato de [from] se repite sobre [to] sin tocar los valores.
+     * Si el destino es más pequeño que el origen (por ejemplo, una celda), se amplía al tamaño del origen.
+     */
+    fun copyFormat(index: Int, from: CellRange, to: CellRange) {
+        val dest = CellRange(to.c1, to.r1, maxOf(to.c2, to.c1 + from.cols - 1), maxOf(to.r2, to.r1 + from.rows - 1))
+        if (dest.rows.toLong() * dest.cols > 60_000) throw DocxException("El rango es demasiado grande (más de 60.000 celdas)")
+        val map = raw(index)
+        for (r in dest.r1..dest.r2) for (c in dest.c1..dest.c2) {
+            val s = map[key(from.c1 + (c - dest.c1) % from.cols, from.r1 + (r - dest.r1) % from.rows)]?.style ?: 0
+            if (s == 0) {
+                val el = findCell(index, c, r) ?: continue
+                el.removeAttribute("s")
+                if (el.childElements().isEmpty()) el.parentNode.removeChild(el)
+            } else ensureCell(index, c, r).second.setAttribute("s", s.toString())
+        }
+        changed()
+    }
+
     /** Celdas copiadas (con su valor, fórmula y formato). */
     class Clip internal constructor(internal val book: XlsxBook, val range: CellRange, internal val cells: List<Triple<Int, Int, Element>>, val cut: Boolean, internal val sheet: Int)
 
