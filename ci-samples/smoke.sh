@@ -255,6 +255,9 @@ new_features() {
 # Se graba en video (shots/demo_pdf_texto.mp4).
 pdf_fondo() {
   adb shell am force-stop $PKG
+  # Pantalla como la de un teléfono actual para que el video se vea nítido
+  adb shell wm size 1080x2160; adb shell wm density 420; sleep 3
+  local OW=$W OH=$H; W=1080; H=2160
   adb shell rm -f /sdcard/demo.mp4
   adb shell screenrecord --bit-rate 6000000 --time-limit 120 /sdcard/demo.mp4 &
   REC=$!
@@ -271,6 +274,7 @@ pdf_fondo() {
     adb shell input text "Cupo%slimitado%sa%streinta%spersonas.%sConfirma%stu%sasistencia%santes%sdel%sjueves."; sleep 3
     shot "${1}f2_pdf_fondo_escribiendo"
     # Línea del recuadro amarillo: otro número de calle
+    adb shell input tap $(qx 500) $(qy 600); sleep 4
     adb shell input tap $(qx 300) $(qy 203); sleep 4
     adb shell input keycombination 113 29 2>/dev/null; sleep 1
     adb shell input text "Lugar:%sCasa%sde%sla%sCultura,%scalle%sMorelos%s52."; sleep 3; shot "${1}f3_pdf_fondo_recuadro"
@@ -282,6 +286,7 @@ pdf_fondo() {
   adb shell pkill -INT screenrecord; sleep 3; kill $REC 2>/dev/null
   adb pull /sdcard/demo.mp4 shots/demo_pdf_texto.mp4 || true
   adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 2; tap_text "Salir sin guardar"; sleep 2
+  adb shell wm size reset; adb shell wm density reset; W=$OW; H=$OH; sleep 3
 }
 # Formatos que se convierten al abrirlos (OpenDocument, CSV, TXT, RTF y los antiguos .doc/.xls/.ppt)
 open_converted() {

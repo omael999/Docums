@@ -149,6 +149,30 @@ class PdfTextEditorTest {
         println("Letra del PDF para escribir: ${font?.size ?: 0} bytes (${intro.fontName})")
     }
 
+    /** PDF con fondo de color (como uno de Word): el texto se cambia en su sitio y con su letra, sin tapar el fondo. */
+    @Test fun editsTextOnAColoredBackground() {
+        val src = res("Fondo.pdf")
+        val lines = tools.textLines(src, null, 0)
+        File(out, "fondo_lineas.txt").writeText(lines.joinToString("\n") { "${it.id}: ${it.text} [${it.fontName} ${it.sizePt} ${Integer.toHexString(it.rgb)}]" })
+        val cupo = lines.first { it.text.startsWith("Cupo") }
+        val lugar = lines.first { it.text.startsWith("Lugar") }
+        val edits = listOf(
+            PdfEdit.ReplaceText(0, cupo, "Cupo limitado a treinta personas. Confirma tu asistencia antes del jueves."),
+            PdfEdit.ReplaceText(0, lugar, "Lugar: Casa de la Cultura, calle Morelos 52."),
+        )
+        val saved = File(out, "fondo_editado.pdf")
+        tools.applyEdits(src, null, saved, edits)
+        tools.previewPage(src, null, 0, listOf(PdfEdit.ReplaceText(0, cupo, "")), File(out, "fondo_escribiendo.pdf"))
+        val after = tools.textLines(saved, null, 0)
+        val nuevo = after.first { it.text.startsWith("Cupo") }
+        assertEquals("Cupo limitado a treinta personas. Confirma tu asistencia antes del jueves.", nuevo.text)
+        assertEquals("misma letra", cupo.fontName, nuevo.fontName)
+        assertEquals("mismo color", cupo.rgb, nuevo.rgb)
+        assertEquals("misma letra", lugar.fontName, after.first { it.text.startsWith("Lugar") }.fontName)
+        val font = tools.lineFont(src, null, 0, cupo.id, cupo.text)
+        File(out, "fondo_letra.txt").writeText("letra para escribir: ${font?.size ?: 0} bytes")
+    }
+
     @Test fun drawsWordArt() {
         val src = sample()
         val edited = File(out, "muestra_wordart.pdf")
