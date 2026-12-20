@@ -911,7 +911,8 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                         .background(Color.White))
                 }
                 val focus = remember(act.group) { androidx.compose.ui.focus.FocusRequester() }
-                val fontPx = act.sizePt * ptToPx
+                // Con la letra del teléfono, ajustada para que ocupe lo mismo que la del PDF
+                val fontPx = act.sizePt * ptToPx * (if (vm.activeFont != null) 1f else act.scale)
                 val linePx = act.pitch?.let { it * hPx } ?: (fontPx * 1.2f)
                 androidx.compose.foundation.text.BasicTextField(
                     value = act.value, onValueChange = { vm.updateActive(it) },

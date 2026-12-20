@@ -173,6 +173,23 @@ class PdfTextEditorTest {
         File(out, "fondo_letra.txt").writeText("letra para escribir: ${font?.size ?: 0} bytes")
     }
 
+    /** Cambiar "25" por "52" en una línea que llena el renglón no la parte en dos (se mide con el ancho real). */
+    @Test fun editingAFullLineKeepsItOnOneLine() {
+        val src = res("Fondo.pdf")
+        val lines = tools.textLines(src, null, 0)
+        val paras = com.docufusion.app.ui.pdf.groupParagraphs(0, lines)
+        val lugar = paras.first { it.original.startsWith("Lugar") }
+        val a = com.docufusion.app.ui.pdf.ActiveText.forPara(lugar, lugar.original.replace("25.", "52."), 0, 595.28f to 841.89f)
+        val edits = com.docufusion.app.ui.pdf.commitToEdits(a)
+        assertEquals(edits.joinToString { it.javaClass.simpleName }, 1, edits.size)
+        assertEquals("Lugar: Casa de la Cultura, calle Morelos 52.", (edits[0] as PdfEdit.ReplaceText).text)
+        // Un párrafo de dos líneas, con una palabra cambiada, sigue en dos líneas
+        val te = paras.first { it.original.startsWith("Te esperamos") }
+        val b = com.docufusion.app.ui.pdf.ActiveText.forPara(te, te.original.replace("cuatro", "cinco"), 0, 595.28f to 841.89f)
+        val e2 = com.docufusion.app.ui.pdf.commitToEdits(b)
+        assertTrue(e2.joinToString { it.javaClass.simpleName }, e2.none { it is PdfEdit.Text })
+    }
+
     @Test fun drawsWordArt() {
         val src = sample()
         val edited = File(out, "muestra_wordart.pdf")
