@@ -609,7 +609,9 @@ class PdfTools(private val tempDir: File) {
                           level: CompressLevel, gray: Boolean): com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject? {
         val d = x.cosObject
         if (x.isStencil || x.bitsPerComponent <= 1) return null
-        if (d.getDictionaryObject(COSName.SMASK) != null || d.getDictionaryObject(COSName.MASK) != null) return null
+        if (d.getDictionaryObject(COSName.MASK) != null) return null
+        // Con transparencia solo se comprime si la máscara es del todo opaca (pasa mucho en PDF hechos en teléfonos)
+        if (d.getDictionaryObject(COSName.SMASK) != null && !opaqueMask(x)) return null
         if (x.width.toLong() * x.height < 160L * 160L) return null
         val before = d.length
         val bmp = x.image ?: return null
@@ -622,6 +624,23 @@ class PdfTools(private val tempDir: File) {
         // Solo si de verdad pesa menos
         return img.takeIf { it.cosObject.length < before * 0.92 }
     }
+
+    private fun opaqueMask(x: com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject): Boolean = runCatching {
+        val m = x.softMask ?: return true
+        val b = m.image ?: return false
+        val w = b.width; val h = b.height
+        val row = IntArray(w)
+        var y = 0
+        var opaque = true
+        while (y < h && opaque) {
+            b.getPixels(row, 0, w, 0, y, w, 1)
+            // Máscara en gris: blanco = opaco
+            for (i in 0 until w step 3) if ((row[i] and 0xFF) < 250 && (row[i] ushr 24) != 0) { opaque = false; break }
+            y += 3
+        }
+        b.recycle()
+        opaque
+    }.getOrDefault(false)
 
     private fun toGray(src: Bitmap): Bitmap {
         val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
