@@ -635,7 +635,10 @@ class PdfTools(private val tempDir: File) {
         while (y < h && opaque) {
             b.getPixels(row, 0, w, 0, y, w, 1)
             // Máscara en gris: blanco = opaco
-            for (i in 0 until w step 3) if ((row[i] and 0xFF) < 250 && (row[i] ushr 24) != 0) { opaque = false; break }
+            for (i in 0 until w step 3) {
+                val v = if (b.config == Bitmap.Config.ALPHA_8) row[i] ushr 24 else row[i] and 0xFF
+                if (v < 250) { opaque = false; break }
+            }
             y += 3
         }
         b.recycle()
