@@ -2,12 +2,17 @@
 
 **Descargar el APK:** en la pestaña [Releases](../../releases/latest) del repositorio, descarga `Docums.apk` desde el móvil e instálalo (Android 8.0 o superior; permite "instalar apps desconocidas"). Cada versión nueva se instala encima de la anterior.
 
-App nativa en **Kotlin + Jetpack Compose**. La pantalla principal funciona como la lista de chats de WhatsApp, pero cada "conversación" es un documento. Cada fila lleva el color de Office según el tipo (Word azul, PDF rojo, PowerPoint naranja, Excel verde) y su icono a la derecha.
+App nativa en **Kotlin + Jetpack Compose**. La pantalla principal funciona como la lista de chats de WhatsApp, pero cada "conversación" es un documento. Arriba tiene un saludo, **accesos directos** (Escanear, Abrir, Nuevo, Plantillas, Leer texto y Comprimir) y la tarjeta **Continuar** con el último documento; debajo, los documentos agrupados por día en tarjetas. Cada documento lleva el color de Office según el tipo (Word azul, PDF rojo, PowerPoint naranja, Excel verde). La pestaña **Herramientas** reúne todo por secciones: *Leer y convertir*, *Crear* y *Editar PDF*.
 
 ## Qué hace
 
 | Área | Funciones |
 |---|---|
+| **Escanear** | Fotografía hojas con el escáner de Google (detecta los bordes, endereza y mejora la imagen). Si el teléfono no lo tiene, usa la cámara normal y se recorta cada página arrastrando sus cuatro esquinas. Filtros *Original*, *Mejorada*, *Gris* y *Blanco y negro*, girar, añadir y quitar páginas. Crea un PDF y, si se quiere, **reconoce el texto** para que se pueda buscar y copiar. |
+| **Leer texto (OCR)** | Saca el texto de fotos, capturas o PDF escaneados, sin internet (letras latinas). Marca en la página las líneas encontradas; el texto se puede corregir, copiar, compartir, guardar como **documento de Escribe** o convertir el PDF en **PDF buscable** (texto invisible encima, sin cambiar su aspecto). |
+| **Comprimir PDF** | Tres niveles (Ligera, Recomendada, Máxima) y opción de fotos en blanco y negro. Reduce las fotos del PDF (el texto, los enlaces y los dibujos no cambian) y muestra el antes y el después. Nunca devuelve un archivo más grande. |
+| **Convertir** | PDF a Word, PDF a imágenes JPG (normal o alta calidad; se guardan en la Galería o se comparten), Word/Excel/PowerPoint a PDF, imágenes a PDF y foto a texto. |
+| **Plantillas** | Currículum, carta formal, acta de reunión, informe escolar, factura (con IVA y totales que se calculan solos), presupuesto mensual, presentación y proyecto escolar. Se crean como documentos normales con textos de ejemplo entre corchetes. |
 | **Unir PDF** | Une PDF (y fotos) en uno solo. Las páginas se copian tal cual, así que fuentes incrustadas, imágenes, enlaces y anotaciones se ven idénticas. Crea un marcador por documento y acepta PDF con contraseña. |
 | **Unir Word con PDF** | Mezcla en una sola lista PDF, documentos de Word e imágenes. Los Word se convierten a PDF y todo se une en orden en un único PDF, con un marcador por documento. |
 | **Unir Word (.docx)** | Une varios .docx **conservando la tipografía y el estilo de cada uno**: fuentes del tema, estilos (los que chocan se renombran, por ejemplo "Título 1 (2)"), listas con su numeración, tablas, imágenes, gráficos, encabezados y pies, notas al pie y finales, márgenes y orientación de página. Opción para usar los estilos del primer documento. |
