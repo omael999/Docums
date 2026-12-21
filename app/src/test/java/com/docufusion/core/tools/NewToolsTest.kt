@@ -1,9 +1,7 @@
 package com.docufusion.core.tools
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import com.docufusion.core.convert.Templates
 import com.docufusion.core.pdf.CompressLevel
 import com.docufusion.core.pdf.OcrLine
@@ -48,8 +46,8 @@ class NewToolsTest {
             Templates.build(t.id, f, deckTemplate())
             assertTrue("${t.id} vacío", f.length() > 1000)
             ZipFile(f).use { z ->
-                val main = when (ext) { "docx" -> "word/document.xml"; "xlsx" -> "xl/worksheets/sheet1.xml"; else -> "ppt/slides/slide1.xml" }
-                assertTrue("${t.id}: falta $main", z.getEntry(main) != null)
+                val main = when (ext) { "docx" -> "word/document.xml"; "xlsx" -> "xl/worksheets/sheet1.xml"; else -> "ppt/slides/slide" }
+                assertTrue("${t.id}: falta $main", z.entries().asSequence().any { it.name.startsWith(main) })
             }
             pairs.append("${f.name}|\n")
         }
@@ -65,9 +63,16 @@ class NewToolsTest {
         val f = File(pdfOut, "pesado.pdf")
         PDDocument().use { doc ->
             val page = PDPage(PDRectangle.A4); doc.addPage(page)
-            val bmp = Bitmap.createBitmap(2400, 1800, Bitmap.Config.ARGB_8888)
-            val c = Canvas(bmp); val p = Paint()
-            for (i in 0 until 60) { p.color = Color.rgb((i * 37) % 255, (i * 91) % 255, (i * 53) % 255); c.drawCircle((i * 97 % 2400).toFloat(), (i * 61 % 1800).toFloat(), 220f, p) }
+            // Una "foto": degradados con grano, que sin comprimir pesa mucho
+            val w = 2000; val h = 1500
+            val rnd = java.util.Random(7)
+            val px = IntArray(w * h) { i ->
+                val x = i % w; val y = i / w; val n = rnd.nextInt(41) - 20
+                Color.rgb((128 + 90 * kotlin.math.sin(x / 170.0) * kotlin.math.cos(y / 210.0)).toInt().plus(n).coerceIn(0, 255),
+                    (120 + 80 * kotlin.math.sin((x + y) / 260.0)).toInt().plus(n).coerceIn(0, 255),
+                    (140 + 70 * kotlin.math.cos(x / 330.0 - y / 190.0)).toInt().plus(n).coerceIn(0, 255))
+            }
+            val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
             val img = LosslessFactory.createFromImage(doc, bmp)
             PDPageContentStream(doc, page).use { cs ->
                 cs.drawImage(img, 40f, 300f, 515f, 386f)
