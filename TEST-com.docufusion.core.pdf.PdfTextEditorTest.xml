@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.docufusion.core.pdf.PdfTextEditorTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-12-21T23:56:29" hostname="runnervmee2he" time="0.607">
+  <properties/>
+  <testcase name="editsTextOnAColoredBackground" classname="com.docufusion.core.pdf.PdfTextEditorTest" time="0.108"/>
+  <testcase name="editingAFullLineKeepsItOnOneLine" classname="com.docufusion.core.pdf.PdfTextEditorTest" time="0.115"/>
+  <testcase name="previewsOnePageWithTheRealChange" classname="com.docufusion.core.pdf.PdfTextEditorTest" time="0.081"/>
+  <testcase name="deletesALine" classname="com.docufusion.core.pdf.PdfTextEditorTest" time="0.06"/>
+  <testcase name="replacesOnlyTheEditedLines" classname="com.docufusion.core.pdf.PdfTextEditorTest" time="0.043"/>
+  <testcase name="convertsToEscribe" classname="com.docufusion.core.pdf.PdfTextEditorTest" time="0.067"/>
+  <testcase name="drawsWordArt" classname="com.docufusion.core.pdf.PdfTextEditorTest" time="0.053"/>
+  <testcase name="editsARealPdfWithEmbeddedFonts" classname="com.docufusion.core.pdf.PdfTextEditorTest" time="0.078"/>
+  <system-out><![CDATA[Letra del PDF para escribir: 0 bytes (Anton-Regular)
+ANTES:
+  Encabezado del DOCUMENTO B (horizontal) [Gelasio-Regular 14.0]
+  Documento B - Anexo [Anton-Regular 26.00003]
+  Introducción B (Título 1 rojo) [Anton-Regular 24.0]
+  Texto normal de B: debe verse en Georgia 14 pt, no en Calibri. [Gelasio-Regular 14.0]
+  1. Uno B [Gelasio-Regular 14.0]
+  2. Dos B [Gelasio-Regular 14.0]
+  3. Tres B [Gelasio-Regular 14.0]
+  B1 [Gelasio-Regular 14.0]
+  B4 [Gelasio-Regular 14.0]
+DESPUES:
+  Encabezado del DOCUMENTO B (horizontal) [Gelasio-Regular 14.0]
+  Documento B - Anexo [Anton-Regular 26.00003]
+  Título introductorio (1) [Anton-Regular 24.0]
+  Texto cambiado desde Docums: XYZ 2026 ¿bien? [Times-Roman 14.0]
+  1. Uno B [Gelasio-Regular 14.0]
+  2. Dos B [Gelasio-Regular 14.0]
+  3. Tres B [Gelasio-Regular 14.0]
+  B1 [Gelasio-Regular 14.0]
+  B4 [Gelasio-Regular 14.0]
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
