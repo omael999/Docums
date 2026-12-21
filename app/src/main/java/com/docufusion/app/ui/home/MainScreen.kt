@@ -129,6 +129,13 @@ import java.util.Locale
 import com.docufusion.app.ui.theme.color
 import com.docufusion.app.ui.theme.WordmarkStyle
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.TextSnippet
+import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.foundation.clickable
 
 val OPENABLE_MIMES = arrayOf(
     Mime.PDF, Mime.DOCX,
@@ -153,7 +160,10 @@ fun MainScreen(app: AppViewModel) {
         topBar = {
             Column(Modifier.background(c.paper).statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (app.tab == MainTab.DOCS) Text("Docums", Modifier.weight(1f), style = WordmarkStyle, color = c.brand)
+                    if (app.tab == MainTab.DOCS) Column(Modifier.weight(1f)) {
+                        Text("Docums", style = WordmarkStyle, color = c.brand)
+                        Text(greeting(), style = MaterialTheme.typography.bodyMedium, color = c.muted)
+                    }
                     else Text(
                         when (app.tab) {
                             MainTab.PHONE -> "En el teléfono"; MainTab.MERGE -> "Unir documentos"
@@ -177,7 +187,7 @@ fun MainScreen(app: AppViewModel) {
                         placeholder = "Buscar en el teléfono")
                     MainTab.MERGE -> Text("Junta PDF, documentos de Word e imágenes en uno, sin perder el formato.",
                         Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
-                    MainTab.TOOLS -> Text("Modifica PDF y crea documentos nuevos.",
+                    MainTab.TOOLS -> Text("Escanea, convierte, comprime y crea documentos.",
                         Modifier.padding(end = 12.dp, top = 2.dp, bottom = 8.dp), color = c.muted, style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -208,7 +218,7 @@ fun MainScreen(app: AppViewModel) {
                 )
                 NavigationBarItem(
                     selected = app.tab == MainTab.TOOLS, onClick = { app.tab = MainTab.TOOLS }, colors = itemColors,
-                    icon = { Icon(Icons.Filled.Build, null) }, label = { NavLabel("Funciones") },
+                    icon = { Icon(Icons.Filled.Build, null) }, label = { NavLabel("Herramientas") },
                 )
             }
         },
@@ -219,8 +229,12 @@ fun MainScreen(app: AppViewModel) {
                     Icon(Icons.Filled.Add, "Nuevo")
                 }
                 DropdownMenu(fabMenu, { fabMenu = false }) {
+                    DropdownMenuItem(text = { Text("Escanear documento") }, leadingIcon = { Icon(Icons.Filled.DocumentScanner, null, tint = com.docufusion.app.ui.tools.ToolColors.Scan) },
+                        onClick = { fabMenu = false; app.push(Screen.Scan) })
                     DropdownMenuItem(text = { Text("Abrir documento") }, leadingIcon = { Icon(Icons.Filled.FolderOpen, null) },
                         onClick = { fabMenu = false; openDoc.launch(OPENABLE_MIMES) })
+                    DropdownMenuItem(text = { Text("Desde una plantilla") }, leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, tint = com.docufusion.app.ui.tools.ToolColors.Templates) },
+                        onClick = { fabMenu = false; app.push(Screen.Templates) })
                     DropdownMenuItem(text = { Text("Nuevo documento de texto") }, leadingIcon = { Icon(Icons.Filled.NoteAdd, null, tint = DocType.DOCX.tone()) },
                         onClick = { fabMenu = false; app.newDocument() })
                     DropdownMenuItem(text = { Text("Unir documentos") }, leadingIcon = { Icon(Icons.Filled.MergeType, null) },
@@ -290,6 +304,12 @@ internal fun dayGroup(millis: Long): String {
     }
 }
 
+/** Saludo según la hora, como el de una app de notas. */
+private fun greeting(): String {
+    val h = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    return when (h) { in 5..11 -> "Buenos días"; in 12..19 -> "Buenas tardes"; else -> "Buenas noches" } + ". ¿Qué hacemos hoy?"
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit, onCreate: () -> Unit) {
@@ -307,50 +327,130 @@ private fun DocumentsTab(app: AppViewModel, query: String, onOpenNew: () -> Unit
     val searched = items.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
     val shown = searched.filter { filter.matches(it) }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (f in Filter.entries) {
-                val n = searched.count { f.matches(it) }
-                FilterChip(
-                    selected = filter == f, onClick = { filter = f }, shape = CircleShape,
-                    label = { Text(if (n > 0 && f != Filter.ALL) "${f.label} $n" else f.label) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        labelColor = c.muted,
-                    ),
-                    border = if (filter == f) null else FilterChipDefaults.filterChipBorder(enabled = true, selected = false, borderColor = c.line),
-                )
+    if (items.isEmpty()) {
+        Column(Modifier.fillMaxSize()) {
+            QuickActions(app, onOpenNew)
+            Box(Modifier.weight(1f)) { EmptyState(hasAny = false, onOpen = onOpenNew, onCreate = onCreate) }
+        }
+        return
+    }
+    LazyColumn(Modifier.fillMaxHeight().readable(), contentPadding = PaddingValues(bottom = 96.dp)) {
+        if (query.isBlank()) {
+            item(key = "acciones") { QuickActions(app, onOpenNew) }
+            if (filter == Filter.ALL) items.firstOrNull()?.let { last ->
+                item(key = "continuar") { ContinueCard(last, previews[last.path]) { app.openRecent(last) } }
             }
         }
-        if (shown.isEmpty()) {
-            EmptyState(hasAny = items.isNotEmpty(), onOpen = onOpenNew, onCreate = onCreate)
-        } else LazyColumn(Modifier.fillMaxHeight().readable(), contentPadding = PaddingValues(bottom = 96.dp)) {
-            var lastGroup: String? = null
-            for (d in shown) {
-                val g = dayGroup(d.lastUsed)
-                if (g != lastGroup) {
-                    lastGroup = g
-                    item(key = "g-$g") {
-                        Text(g, Modifier.padding(start = 20.dp, top = 14.dp, bottom = 6.dp),
-                            style = MaterialTheme.typography.titleSmall, color = c.muted)
-                    }
+        item(key = "filtros") {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (f in Filter.entries) {
+                    val n = searched.count { f.matches(it) }
+                    FilterChip(
+                        selected = filter == f, onClick = { filter = f }, shape = CircleShape,
+                        label = { Text(if (n > 0 && f != Filter.ALL) "${f.label} $n" else f.label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            labelColor = c.muted,
+                        ),
+                        border = if (filter == f) null else FilterChipDefaults.filterChipBorder(enabled = true, selected = false, borderColor = c.line),
+                    )
                 }
-                item(key = d.id) {
-                    Box {
-                        DocumentRow(d, previews[d.path], onClick = { app.openRecent(d) }, onLongClick = { menuFor = d })
-                        DropdownMenu(menuFor?.id == d.id, { menuFor = null }) {
-                            DropdownMenuItem(text = { Text("Abrir") }, onClick = { menuFor = null; app.openRecent(d) })
-                            if (d.type != DocType.PDF && d.type != DocType.IMAGE && d.file.exists())
-                                DropdownMenuItem(text = { Text("Convertir a PDF") }, leadingIcon = { Icon(Icons.Filled.PictureAsPdf, null, tint = DocType.PDF.tone()) },
-                                    onClick = { menuFor = null; app.convertToPdf(com.docufusion.app.io.LocalFile(d.file, d.name, d.type, d.sourceUri)) })
-                            DropdownMenuItem(text = { Text("Quitar de la lista") }, onClick = { menuFor = null; app.removeRecent(d) })
+            }
+        }
+        if (shown.isEmpty()) item(key = "vacio") {
+            Box(Modifier.fillMaxWidth().height(300.dp)) { EmptyState(hasAny = true, onOpen = onOpenNew, onCreate = onCreate) }
+        }
+        // Cada grupo (Hoy, Ayer…) es una tarjeta con sus documentos
+        val groups = shown.groupBy { dayGroup(it.lastUsed) }
+        for ((g, docs) in groups) {
+            item(key = "g-$g") {
+                Text(g, Modifier.padding(start = 22.dp, top = 14.dp, bottom = 8.dp),
+                    style = MaterialTheme.typography.titleSmall, color = c.muted)
+            }
+            for ((i, d) in docs.withIndex()) item(key = d.id) {
+                val top = if (i == 0) 20.dp else 0.dp
+                val bottom = if (i == docs.lastIndex) 20.dp else 0.dp
+                Box(Modifier.padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom))
+                    .background(c.card)) {
+                    DocumentRow(d, previews[d.path], last = i == docs.lastIndex, onClick = { app.openRecent(d) }, onLongClick = { menuFor = d })
+                    DropdownMenu(menuFor?.id == d.id, { menuFor = null }) {
+                        DropdownMenuItem(text = { Text("Abrir") }, onClick = { menuFor = null; app.openRecent(d) })
+                        if (d.type != DocType.PDF && d.type != DocType.IMAGE && d.file.exists())
+                            DropdownMenuItem(text = { Text("Convertir a PDF") }, leadingIcon = { Icon(Icons.Filled.PictureAsPdf, null, tint = DocType.PDF.tone()) },
+                                onClick = { menuFor = null; app.convertToPdf(com.docufusion.app.io.LocalFile(d.file, d.name, d.type, d.sourceUri)) })
+                        if (d.type == DocType.PDF && d.file.exists()) {
+                            DropdownMenuItem(text = { Text("Comprimir") }, leadingIcon = { Icon(Icons.Filled.Compress, null, tint = com.docufusion.app.ui.tools.ToolColors.Compress) },
+                                onClick = { menuFor = null; app.push(Screen.Compress(com.docufusion.app.io.LocalFile(d.file, d.name, d.type, d.sourceUri))) })
+                            DropdownMenuItem(text = { Text("Leer el texto") }, leadingIcon = { Icon(Icons.Filled.TextSnippet, null, tint = com.docufusion.app.ui.tools.ToolColors.Ocr) },
+                                onClick = { menuFor = null; app.push(Screen.Ocr(com.docufusion.app.io.LocalFile(d.file, d.name, d.type, d.sourceUri))) })
                         }
+                        DropdownMenuItem(text = { Text("Quitar de la lista") }, onClick = { menuFor = null; app.removeRecent(d) })
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Fila de accesos directos con iconos de color: lo que más se hace en la app, a un toque. */
+@Composable
+private fun QuickActions(app: AppViewModel, onOpen: () -> Unit) {
+    val T = com.docufusion.app.ui.tools.ToolColors
+    val actions = listOf(
+        Triple(Icons.Filled.DocumentScanner, "Escanear", T.Scan) to { app.push(Screen.Scan) },
+        Triple(Icons.Filled.FolderOpen, "Abrir", Color(0xFF455A64)) to onOpen,
+        Triple(Icons.Filled.NoteAdd, "Nuevo", DocColors.Word) to { app.newDocument() },
+        Triple(Icons.Filled.AutoAwesome, "Plantillas", T.Templates) to { app.push(Screen.Templates) },
+        Triple(Icons.Filled.TextSnippet, "Leer texto", T.Ocr) to { app.push(Screen.Ocr()) },
+        Triple(Icons.Filled.Compress, "Comprimir", T.Compress) to { app.push(Screen.Compress()) },
+    )
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for ((a, onClick) in actions) QuickAction(a.first, a.second, a.third, onClick)
+    }
+}
+
+@Composable
+private fun QuickAction(icon: ImageVector, label: String, color: Color, onClick: () -> Unit) {
+    val c = AppTheme.colors
+    Column(Modifier.width(74.dp).clip(RoundedCornerShape(16.dp)).clickableNoRipple(onClick).padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(54.dp).background(
+            androidx.compose.ui.graphics.Brush.linearGradient(listOf(color, com.docufusion.app.ui.theme.lerpColor(color, Color.Black, 0.25f))),
+            RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(26.dp))
+        }
+        Text(label, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelMedium, color = c.ink, maxLines = 1)
+    }
+}
+
+private fun Modifier.clickableNoRipple(onClick: () -> Unit) = this.then(Modifier.clickable(onClick = onClick))
+
+/** "Continuar": el último documento, en grande, para volver a él de un toque. */
+@Composable
+private fun ContinueCard(d: RecentDoc, preview: Preview?, onOpen: () -> Unit) {
+    val c = AppTheme.colors
+    val tone = d.type.tone()
+    val thumb by produceState<android.graphics.Bitmap?>(null, preview?.thumb) {
+        value = preview?.thumb?.let { f -> withContext(Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(f.absolutePath) } }
+    }
+    Surface(onClick = onOpen, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(22.dp), color = d.type.color().copy(alpha = if (c.isDark) 0.2f else 0.08f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, d.type.color().copy(alpha = 0.25f))) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            DocSheet(d.name, d.type, thumb, size = 72)
+            Column(Modifier.weight(1f).padding(start = 16.dp)) {
+                Text("CONTINUAR", style = MaterialTheme.typography.labelSmall, color = tone)
+                Text(d.name, style = MaterialTheme.typography.titleMedium, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(docFacts(d, preview), style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1)
+            }
+            Box(Modifier.size(40.dp).background(d.type.color(), CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.ChevronRight, "Abrir", tint = Color.White)
             }
         }
     }
@@ -395,13 +495,13 @@ private fun EmptyState(hasAny: Boolean, onOpen: () -> Unit, onCreate: () -> Unit
 /** Una fila tipo "conversación": hoja cuadrada, nombre, última acción, extracto, hora e insignia del tipo a la derecha. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocumentRow(d: RecentDoc, preview: Preview?, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun DocumentRow(d: RecentDoc, preview: Preview?, last: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val c = AppTheme.colors
     val tone = d.type.tone()
-    Column(Modifier.background(d.type.color().copy(alpha = c.rowTint))) {
+    Column {
         Row(
             Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val thumb by produceState<android.graphics.Bitmap?>(null, preview?.thumb) {
@@ -433,7 +533,7 @@ private fun DocumentRow(d: RecentDoc, preview: Preview?, onClick: () -> Unit, on
                 TypeBadge(d.type, size = 26)
             }
         }
-        HorizontalDivider(Modifier.padding(start = 90.dp), color = c.line)
+        if (!last) HorizontalDivider(Modifier.padding(start = 84.dp), color = c.line)
     }
 }
 
@@ -469,47 +569,98 @@ private fun PdfTool.icon(): ImageVector = when (this) {
 @Composable
 private fun ToolsTab(app: AppViewModel) {
     val c = AppTheme.colors
+    val T = com.docufusion.app.ui.tools.ToolColors
+    val pdf = DocType.PDF.color()
     LazyVerticalGrid(
-        GridCells.Adaptive(170.dp), Modifier.fillMaxHeight().readable(),
+        GridCells.Adaptive(158.dp), Modifier.fillMaxHeight().readable(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(span = { GridItemSpan(2) }) {
-            ToolTile(Icons.Filled.NoteAdd, DocType.DOCX, "Nuevo documento de texto",
-                "Escribe con estilos, listas, tablas e imágenes", wide = true) { app.newDocument() }
+        item(span = { GridItemSpan(maxLineSpan) }) { ScanHero { app.push(Screen.Scan) } }
+        item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Leer y convertir") }
+        item { ToolTile(Icons.Filled.TextSnippet, T.Ocr, "Leer texto", "Saca el texto de fotos y PDF escaneados") { app.push(Screen.Ocr()) } }
+        item { ToolTile(Icons.Filled.SwapHoriz, T.Convert, "Convertir", "PDF a Word, a imágenes, Office a PDF…") { app.push(Screen.Convert) } }
+        item { ToolTile(Icons.Filled.Compress, T.Compress, "Comprimir PDF", "Menos peso para enviarlo") { app.push(Screen.Compress()) } }
+        item { ToolTile(Icons.Filled.MergeType, DocColors.Word, "Unir documentos", "PDF, Word e imágenes en uno") { app.tab = MainTab.MERGE } }
+        item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Crear") }
+        item(span = { GridItemSpan(maxLineSpan) }) { TemplatesStrip { app.push(Screen.Templates) } }
+        item { ToolTile(Icons.Filled.NoteAdd, DocColors.Word, "Documento en blanco", "Escribe con estilos, listas y tablas") { app.newDocument() } }
+        item { ToolTile(PdfTool.IMAGES_TO_PDF.icon(), DocColors.Image, PdfTool.IMAGES_TO_PDF.title, PdfTool.IMAGES_TO_PDF.subtitle) { app.push(Screen.Tool(PdfTool.IMAGES_TO_PDF)) } }
+        item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle("Editar PDF") }
+        val edit = PdfTool.entries.filter { it != PdfTool.IMAGES_TO_PDF && it != PdfTool.TO_PDF }
+        items(edit.size) { i -> val t = edit[i]; ToolTile(t.icon(), pdf, t.title, t.subtitle) { app.push(Screen.Tool(t)) } }
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Text("Todo se hace en tu teléfono: tus documentos no se suben a internet.",
+                Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = c.muted)
         }
-        item(span = { GridItemSpan(2) }) {
-            Text("PDF", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleLarge, color = c.ink)
-        }
-        gridItems(PdfTool.entries) { t ->
-            ToolTile(t.icon(), if (t == PdfTool.IMAGES_TO_PDF) DocType.IMAGE else DocType.PDF, t.title, t.subtitle) {
-                app.push(Screen.Tool(t))
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleLarge, color = AppTheme.colors.ink)
+}
+
+/** Portada de la pestaña: escanear, en grande y con degradado. */
+@Composable
+private fun ScanHero(onClick: () -> Unit) {
+    val base = com.docufusion.app.ui.tools.ToolColors.Scan
+    val deep = com.docufusion.app.ui.theme.lerpColor(base, Color(0xFF02221C), 0.45f)
+    Surface(onClick = onClick, shape = RoundedCornerShape(24.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
+        Box(Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(base, deep))).padding(20.dp)) {
+            // Hojas decorativas
+            Box(Modifier.align(Alignment.CenterEnd).size(96.dp, 110.dp)) {
+                Box(Modifier.size(64.dp, 86.dp).align(Alignment.CenterEnd).rotate(12f).background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(8.dp)))
+                Box(Modifier.size(64.dp, 86.dp).align(Alignment.CenterStart).rotate(-6f).background(Color.White.copy(alpha = 0.9f), RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.DocumentScanner, null, tint = base, modifier = Modifier.size(34.dp))
+                }
             }
+            Column(Modifier.fillMaxWidth(0.62f)) {
+                Text("Escanear documento", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Text("Fotografía hojas y crea un PDF nítido, enderezado y con texto que se puede buscar.",
+                    Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.9f))
+                Row(Modifier.padding(top = 14.dp).background(Color.White, CircleShape).padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.CameraAlt, null, tint = base, modifier = Modifier.size(18.dp))
+                    Text("  Empezar", style = MaterialTheme.typography.labelLarge, color = base)
+                }
+            }
+        }
+    }
+}
+
+/** Tira con tres plantillas en miniatura que lleva a la galería completa. */
+@Composable
+private fun TemplatesStrip(onClick: () -> Unit) {
+    val c = AppTheme.colors
+    Surface(onClick = onClick, color = c.card, shape = RoundedCornerShape(20.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, c.line), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (id in listOf("cv", "factura", "informe")) com.docufusion.app.ui.tools.TemplatePreview(
+                    com.docufusion.core.convert.Templates.byId(id), Modifier.width(38.dp))
+            }
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Text("Plantillas", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text("Currículum, factura, informe, presentación…", style = MaterialTheme.typography.bodySmall, color = c.muted)
+            }
+            Icon(Icons.Filled.ChevronRight, null, tint = c.muted)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ToolTile(icon: ImageVector, type: DocType, title: String, subtitle: String, wide: Boolean = false, onClick: () -> Unit) {
+private fun ToolTile(icon: ImageVector, color: Color, title: String, subtitle: String, onClick: () -> Unit) {
     val c = AppTheme.colors
-    Surface(onClick = onClick, color = c.card, shape = RoundedCornerShape(18.dp),
+    Surface(onClick = onClick, color = c.card, shape = RoundedCornerShape(20.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, c.line), modifier = Modifier.fillMaxWidth()) {
-        val content: @Composable () -> Unit = {
-            Box(Modifier.size(44.dp).background(type.color().copy(alpha = if (c.isDark) 0.28f else 0.12f), RoundedCornerShape(12.dp)),
+        Column(Modifier.padding(14.dp).height(118.dp)) {
+            Box(Modifier.size(44.dp).background(color.copy(alpha = if (c.isDark) 0.28f else 0.12f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = type.tone())
+                Icon(icon, null, tint = if (c.isDark) com.docufusion.app.ui.theme.lerpColor(color, Color.White, 0.35f) else color)
             }
-        }
-        if (wide) Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            content()
-            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = c.ink)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted)
-            }
-            Icon(Icons.Filled.ChevronRight, null, tint = c.muted)
-        } else Column(Modifier.padding(14.dp).height(118.dp)) {
-            content()
             Spacer(Modifier.height(12.dp))
             Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)

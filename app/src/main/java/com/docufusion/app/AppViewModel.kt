@@ -28,6 +28,12 @@ sealed interface Screen {
     data class Tool(val tool: PdfTool, val input: LocalFile? = null) : Screen
     data class Viewer(val file: File, val name: String, val type: DocType, val uri: Uri? = null) : Screen
     data class PdfSign(val file: File, val name: String, val uri: Uri?) : Screen
+    /** Herramientas nuevas: escanear, leer texto (OCR), comprimir, convertir y plantillas. */
+    data object Scan : Screen
+    data class Ocr(val input: LocalFile? = null) : Screen
+    data class Compress(val input: LocalFile? = null) : Screen
+    data object Convert : Screen
+    data object Templates : Screen
 }
 
 enum class MainTab { DOCS, PHONE, MERGE, TOOLS }

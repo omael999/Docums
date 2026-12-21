@@ -317,6 +317,74 @@ pdf_fondo() {
   adb shell input keyevent 4; sleep 1; adb shell input keyevent 4; sleep 2; tap_text "Salir sin guardar"; sleep 2
   adb shell wm size reset; adb shell wm density reset; W=$OW; H=$OH; sleep 3
 }
+# Recorrido por el diseño nuevo y las herramientas (escanear, leer texto, comprimir, convertir, plantillas),
+# como lo haría alguien que abre la app por primera vez. En alta resolución y grabado en video.
+tools_tour() {
+  adb shell am force-stop $PKG
+  adb shell wm size 1080x2160; adb shell wm density 420; sleep 3
+  local OW=$W OH=$H OD=$DENS OT=$TAB_Y; W=1080; H=2160; DENS=420; TAB_Y=$(( H - $(dp 64) ))
+  up() { adb shell input swipe $(( W / 2 )) $(( H * 72 / 100 )) $(( W / 2 )) $(( H * 30 / 100 )) 450; sleep 2; }
+  down() { adb shell input swipe $(( W / 2 )) $(( H * 30 / 100 )) $(( W / 2 )) $(( H * 80 / 100 )) 300; sleep 1; }
+  adb push ci-samples/hoja.jpg /sdcard/Download/hoja.jpg
+  adb shell content call --method scan_volume --uri content://media --arg external_primary >/dev/null 2>&1 || true
+  # Fotos.pdf a la lista (y Fondo.pdf el último, para que sea el de "Continuar")
+  for f in Fotos.pdf Fondo.pdf; do
+    adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/$f" -t application/pdf; sleep 8
+    adb shell input keyevent 4; sleep 2
+  done
+  adb shell rm -f /sdcard/demo1.mp4 /sdcard/demo2.mp4
+  adb shell screenrecord --bit-rate 6000000 --time-limit 175 /sdcard/demo1.mp4 &
+  local REC=$!
+  sleep 2
+  adb shell am start -W -n $PKG/.app.MainActivity; sleep 5; shot "${1}t0_inicio"
+  up; shot "${1}t0b_inicio_lista"; down; down
+  # Herramientas
+  adb shell input tap $(( W * 7 / 8 )) $TAB_Y; sleep 3; shot "${1}t1_herramientas"
+  up; shot "${1}t1b_herramientas"; up; shot "${1}t1c_herramientas"; down; down; down
+  # Plantillas
+  tap_text "Plantillas"; sleep 3; shot "${1}t2_plantillas"
+  up; shot "${1}t2a_plantillas"; down
+  tap_desc "Plantilla Currículum"; sleep 2; shot "${1}t2b_plantilla_cv"
+  tap_text "Usar plantilla"; sleep 9; shot "${1}t2c_plantilla_abierta"
+  adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
+  tap_desc "Plantilla Factura"; sleep 2; tap_text "Usar plantilla"; sleep 9; shot "${1}t2d_plantilla_factura"
+  adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
+  adb shell input keyevent 4; sleep 2
+  # Convertir
+  tap_text "Convertir"; sleep 3; shot "${1}t3_convertir"
+  adb shell input keyevent 4; sleep 2
+  # Comprimir Fotos.pdf desde la lista (mantener pulsado)
+  adb shell input tap $(( W / 8 )) $TAB_Y; sleep 2
+  long_text "Fotos.pdf"; sleep 2; tap_text "Comprimir"; sleep 4; shot "${1}t4_comprimir"
+  tap_text "Comprimir"; sleep 15; up; shot "${1}t4b_comprimido"
+  adb shell input keyevent 4; sleep 2
+  adb shell pkill -INT screenrecord; sleep 3; kill $REC 2>/dev/null
+  adb shell screenrecord --bit-rate 6000000 --time-limit 175 /sdcard/demo2.mp4 &
+  REC=$!
+  sleep 2
+  # Leer el texto de Informe.pdf
+  long_text "Informe.pdf"; sleep 2; tap_text "Leer el texto"; sleep 14; shot "${1}t5_leer_texto"
+  up; shot "${1}t5b_texto"
+  tap_text " PDF buscable"; sleep 8; up; shot "${1}t5c_pdf_buscable"
+  adb shell input keyevent 4; sleep 2
+  # Escanear una foto de la galería
+  adb shell input tap $(( W * 7 / 8 )) $TAB_Y; sleep 2
+  tap_text "Escanear documento"; sleep 3; shot "${1}t6_escanear"
+  tap_text "Elegir fotos de la galería"; sleep 5; shot "${1}t6a_selector"
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  if ! adb shell cat /sdcard/ui.xml | grep -q 'text="hoja.jpg"'; then tap_desc "Show roots"; sleep 2; tap_text "Downloads"; sleep 4; fi
+  tap_text "hoja.jpg"; sleep 6; shot "${1}t6b_pagina"
+  tap_desc "Página 1"; sleep 4; shot "${1}t6c_recortar"
+  tap_text "Blanco y negro"; sleep 2; shot "${1}t6d_filtro"
+  tap_text "Listo"; sleep 5
+  tap_text "Crear PDF"; sleep 20; up; shot "${1}t6e_pdf_creado"
+  tap_text "Abrir"; sleep 8; shot "${1}t6f_pdf_abierto"
+  adb shell input keyevent 4; sleep 2; adb shell input keyevent 4; sleep 2
+  adb shell pkill -INT screenrecord; sleep 3; kill $REC 2>/dev/null
+  adb pull /sdcard/demo1.mp4 shots/demo_herramientas_1.mp4 || true
+  adb pull /sdcard/demo2.mp4 shots/demo_herramientas_2.mp4 || true
+  adb shell wm size reset; adb shell wm density reset; W=$OW; H=$OH; DENS=$OD; TAB_Y=$OT; sleep 3
+}
 # Unir Word con PDF: se eligen A.docx e Informe.pdf de Descargas con el selector de Android
 merge_mixed() {
   adb shell content call --method scan_volume --uri content://media --arg external_primary >/dev/null 2>&1 || true
@@ -354,6 +422,7 @@ if [ "$MODO" = "rapido" ]; then
 else
   adb shell cmd uimode night no
   run_pass "1"
+  tools_tour "1"
   pdf_fondo "1"
   new_features "1"
   merge_mixed "1"

@@ -60,6 +60,8 @@ object DocxWriter {
             }
             if (breakNext) { pr.append("<w:pageBreakBefore/>"); breakNext = false }
             if (p.list != null) pr.append("""<w:numPr><w:ilvl w:val="${p.level.coerceIn(0, 8)}"/><w:numId w:val="${if (p.list == '1') 2 else 1}"/></w:numPr>""")
+            p.borderBottom?.let { pr.append("""<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="4" w:color="$it"/></w:pBdr>""") }
+            p.shade?.let { pr.append("""<w:shd w:val="clear" w:color="auto" w:fill="$it"/>""") }
             if (p.spaceBeforePt != null || p.spaceAfterPt != null || p.lineSpacing != null) {
                 pr.append("<w:spacing")
                 p.spaceBeforePt?.let { pr.append(""" w:before="${(it * 20).toInt().coerceIn(0, 31680)}"""") }

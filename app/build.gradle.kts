@@ -79,6 +79,9 @@ dependencies {
 
     // PDF: unir, organizar, marcas de agua, contraseñas… (Apache 2.0)
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // Escáner de documentos de Google (recorte y mejora automáticos) y lectura de texto sin conexión
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     // Formatos antiguos .doc, .xls y .ppt: se convierten al abrirlos (Apache 2.0).
     // 3.17 es la última versión que funciona desde Android 7 (las nuevas usan MethodHandle, de Android 8).

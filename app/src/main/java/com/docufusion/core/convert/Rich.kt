@@ -26,6 +26,9 @@ data class RPara(
     val spaceBeforePt: Float? = null,
     val spaceAfterPt: Float? = null,
     val lineSpacing: Float? = null,
+    /** Fondo del párrafo (hex RRGGBB) y línea debajo (hex), para títulos de plantillas. */
+    val shade: String? = null,
+    val borderBottom: String? = null,
 ) {
     val text: String get() = runs.joinToString("") { it.text }
 }

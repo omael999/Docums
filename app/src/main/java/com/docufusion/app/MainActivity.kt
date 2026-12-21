@@ -33,7 +33,9 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxSize()) {
                         // El editor y el organizador gestionan su propio "atrás" (avisos de cambios sin guardar).
-                        BackHandler(enabled = app.current is Screen.Main && app.tab != MainTab.DOCS || app.current is Screen.Tool) { app.back() }
+                        BackHandler(enabled = app.current is Screen.Main && app.tab != MainTab.DOCS || app.current is Screen.Tool ||
+                            app.current is Screen.Ocr || app.current is Screen.Compress || app.current is Screen.Convert ||
+                            app.current is Screen.Templates) { app.back() }
                         when (val s = app.current) {
                             Screen.Main -> MainScreen(app)
                             is Screen.Editor -> EditorScreen(app, s)
@@ -41,6 +43,11 @@ class MainActivity : ComponentActivity() {
                             is Screen.Tool -> ToolScreen(app, s)
                             is Screen.Viewer -> OfficeViewerScreen(app, s)
                             is Screen.PdfSign -> com.docufusion.app.ui.pdf.FillSignScreen(app, s)
+                            Screen.Scan -> com.docufusion.app.ui.tools.ScanScreen(app)
+                            is Screen.Ocr -> com.docufusion.app.ui.tools.OcrScreen(app, s)
+                            is Screen.Compress -> com.docufusion.app.ui.tools.CompressScreen(app, s)
+                            Screen.Convert -> com.docufusion.app.ui.tools.ConvertScreen(app)
+                            Screen.Templates -> com.docufusion.app.ui.tools.TemplatesScreen(app)
                         }
                         BusyOverlay(app.busy, "Abriendo…")
                         ErrorDialog(app.error) { app.error = null }

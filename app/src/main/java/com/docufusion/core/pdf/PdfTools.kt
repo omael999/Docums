@@ -560,6 +560,116 @@ class PdfTools(private val tempDir: File) {
         }
     }
 
+    // ------------------------------------------------------------------ comprimir
+
+    /**
+     * Reduce el peso del PDF volviendo a guardar sus fotos más pequeñas y en JPEG (el texto y los dibujos
+     * no cambian). Las imágenes con transparencia o máscara se dejan igual. Nunca devuelve un archivo
+     * más grande que el original.
+     */
+    fun compress(input: File, password: String?, output: File, level: CompressLevel, grayscale: Boolean = false,
+                 onProgress: (Int, Int) -> Unit = { _, _ -> }): CompressResult {
+        var count = 0
+        editAndSave(input, password, output) { doc ->
+            val done = IdentityHashMap<COSBase, com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject>()
+            val seen = java.util.Collections.newSetFromMap(IdentityHashMap<COSBase, Boolean>())
+            val n = doc.numberOfPages
+            for ((i, page) in doc.pages.withIndex()) {
+                page.resources?.let { count += shrinkImages(doc, it, level, grayscale, done, seen) }
+                onProgress(i + 1, n)
+            }
+        }
+        if (output.length() >= input.length() && password == null) input.copyTo(output, overwrite = true)
+        return CompressResult(input.length(), output.length(), count)
+    }
+
+    private fun shrinkImages(doc: PDDocument, res: PDResources, level: CompressLevel, gray: Boolean,
+                             done: IdentityHashMap<COSBase, com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject>,
+                             seen: MutableSet<COSBase>): Int {
+        var count = 0
+        for (name in res.xObjectNames.toList()) {
+            val x = runCatching { res.getXObject(name) }.getOrNull() ?: continue
+            when (x) {
+                is com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject ->
+                    if (seen.add(x.cosObject)) x.resources?.let { count += shrinkImages(doc, it, level, gray, done, seen) }
+                is com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject -> {
+                    val prev = done[x.cosObject]
+                    if (prev != null) { res.put(name, prev); continue }
+                    val small = runCatching { shrinkOne(doc, x, level, gray) }.getOrNull() ?: continue
+                    done[x.cosObject] = small
+                    res.put(name, small)
+                    count++
+                }
+            }
+        }
+        return count
+    }
+
+    private fun shrinkOne(doc: PDDocument, x: com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject,
+                          level: CompressLevel, gray: Boolean): com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject? {
+        val d = x.cosObject
+        if (x.isStencil || x.bitsPerComponent <= 1) return null
+        if (d.getDictionaryObject(COSName.SMASK) != null || d.getDictionaryObject(COSName.MASK) != null) return null
+        if (x.width.toLong() * x.height < 160L * 160L) return null
+        val before = d.length
+        val bmp = x.image ?: return null
+        val k = minOf(1f, level.maxSide.toFloat() / maxOf(bmp.width, bmp.height))
+        var out = if (k < 1f) Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * k).toInt()), maxOf(1, (bmp.height * k).toInt()), true) else bmp
+        if (gray) out = toGray(out)
+        val img = JPEGFactory.createFromImage(doc, out, level.quality)
+        if (out !== bmp) out.recycle()
+        bmp.recycle()
+        // Solo si de verdad pesa menos
+        return img.takeIf { it.cosObject.length < before * 0.92 }
+    }
+
+    private fun toGray(src: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(out)
+        val p = android.graphics.Paint().apply {
+            colorFilter = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
+        }
+        c.drawBitmap(src, 0f, 0f, p)
+        return out
+    }
+
+    // ------------------------------------------------------------------ texto reconocido (OCR)
+
+    /**
+     * Añade a cada página una capa de texto invisible con las líneas reconocidas, para que el PDF
+     * escaneado se pueda buscar, seleccionar y copiar. El aspecto de las páginas no cambia.
+     */
+    fun addTextLayer(input: File, password: String?, output: File, pages: Map<Int, List<OcrLine>>) =
+        editAndSave(input, password, output) { doc -> addTextLayer(doc, pages) }
+
+    /** Lo mismo sobre un PDF ya abierto. */
+    fun addTextLayer(doc: PDDocument, pages: Map<Int, List<OcrLine>>) {
+        val font = loadFont(doc)
+        for ((pi, lines) in pages) {
+            val page = doc.pages.takeIf { pi in 0 until doc.numberOfPages }?.get(pi) ?: continue
+            if (lines.isEmpty()) continue
+            val (pw, ph) = visualSize(page)
+            PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+                applyVisualTransform(cs, page)
+                cs.beginText()
+                cs.setRenderingMode(com.tom_roush.pdfbox.pdmodel.graphics.state.RenderingMode.NEITHER)
+                for (l in lines) {
+                    val text = safeText(font, l.text.replace(Regex("\\s+"), " ").trim())
+                    if (text.isBlank()) continue
+                    val size = (l.h * ph * 0.82f).coerceIn(2f, 200f)
+                    val natural = runCatching { font.getStringWidth(text) / 1000f * size }.getOrNull() ?: continue
+                    if (natural <= 0f) continue
+                    val scale = (l.w * pw / natural * 100f).coerceIn(10f, 1000f)
+                    cs.setFont(font, size)
+                    cs.setHorizontalScaling(scale)
+                    cs.setTextMatrix(Matrix(1f, 0f, 0f, 1f, l.x * pw, ph - (l.y + l.h) * ph + l.h * ph * 0.2f))
+                    runCatching { cs.showText(text) }
+                }
+                cs.endText()
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ utilidades
 
     private inline fun editAndSave(input: File, password: String?, output: File, block: (PDDocument) -> Unit) {
@@ -653,3 +763,17 @@ class PdfTools(private val tempDir: File) {
         private val N_NEXT = COSName.getPDFName("Next")
     }
 }
+
+/** Cuánto se reduce el PDF: tamaño máximo de las fotos (lado largo, en píxeles) y calidad JPEG. */
+enum class CompressLevel(val label: String, val detail: String, val maxSide: Int, val quality: Float) {
+    LIGHT("Ligera", "Casi sin diferencia visible", 2400, 0.85f),
+    RECOMMENDED("Recomendada", "Buen equilibrio entre peso y calidad", 1600, 0.7f),
+    STRONG("Máxima", "El menor peso; fotos algo más suaves", 1100, 0.5f),
+}
+
+data class CompressResult(val before: Long, val after: Long, val images: Int) {
+    val saved: Float get() = if (before <= 0) 0f else (1f - after.toFloat() / before).coerceAtLeast(0f)
+}
+
+/** Línea de texto reconocida, en fracciones de la página (origen arriba a la izquierda). */
+data class OcrLine(val text: String, val x: Float, val y: Float, val w: Float, val h: Float)
