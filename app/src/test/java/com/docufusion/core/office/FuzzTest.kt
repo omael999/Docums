@@ -51,6 +51,34 @@ class FuzzTest {
         }
     }
 
+    @Test fun word() {
+        for (seed in 1..15) for (file in listOf("A.docx", "B.docx", "C.docx")) {
+            val rnd = Random(seed); val log = ArrayList<String>()
+            com.docufusion.core.docx.DocxDocument.open(res(file)).use { d ->
+                fun dump(x: com.docufusion.core.docx.DocxDocument) = x.allParagraphs().joinToString("|") { x.text(it) }
+                val start = dump(d); var steps = 0
+                repeat(30) { step ->
+                    val ps = d.allParagraphs(); val p = ps.random(rnd); val len = d.text(p).length; val a = rnd.nextInt(len + 1); val b = rnd.nextInt(a, len + 1); val k = rnd.nextInt(20); log += "$k [$a,$b] de $len"
+                    d.checkpoint(); steps++
+                    try {
+                        when (k) {
+                            0, 1 -> d.setText(p, d.text(p).let { it.substring(0, a) + "ñá X" + it.substring(b) }); 2 -> d.setText(p, ""); 3 -> d.splitParagraph(p, a); 4 -> d.mergeWithPrevious(p)
+                            5 -> d.applyFormat(p, a, b, com.docufusion.core.docx.RunFormat.Bold(rnd.nextBoolean())); 6 -> d.applyFormat(p, a, b, com.docufusion.core.docx.RunFormat.Size(20f)); 7 -> d.toggleList(p, rnd.nextBoolean())
+                            8 -> d.changeIndent(p, 720); 9 -> d.insertHyperlink(p, a, b, "https://a.mx"); 10 -> d.insertText(p, a, "hoy"); 11 -> d.insertParagraphAfter(p, "Nuevo"); 12 -> d.topLevelBlockOf(p)?.let { d.insertTableAfter(it, 2, 2) }
+                            13 -> d.topLevelBlockOf(p)?.let { d.insertPageBreakAfter(it) }; 14 -> d.topLevelBlockOf(p)?.let { d.moveBlock(it, rnd.nextBoolean()) }; 15 -> if (d.blocks().size > 2) d.topLevelBlockOf(p)?.let { d.deleteBlock(it) }
+                            16 -> d.topLevelBlockOf(p)?.let { d.duplicateBlock(it) }; 17 -> d.setHeading(p, rnd.nextInt(4)); 18 -> d.setOrientation(rnd.nextBoolean()); 19 -> d.find("a", false)
+                        }
+                    } catch (e: Throwable) { throw AssertionError("semilla $seed $file paso $step: ${log.takeLast(4)}", e) }
+                }
+                val end = dump(d); val f = File.createTempFile("fuzz", ".docx"); f.outputStream().use { d.save(it) }
+                com.docufusion.core.docx.DocxDocument.open(f).use { o -> assertEquals("al reabrir $seed $file $log", end, dump(o)) }
+                if (seed <= 3) f.copyTo(File("build/ooxml-check/fuzz_${seed}_$file"), true); f.delete()
+                var n = 0; while (n < steps && d.undo()) n++
+                if (n == steps) assertEquals("al deshacer $seed $file", start, dump(d))
+            }
+        }
+    }
+
     @Test fun powerpoint() {
         for (seed in 1..10) for (file in listOf("P.pptx", "Tema.pptx", "Prueba_completa.pptx")) {
             val rnd = Random(seed); val log = ArrayList<String>()
@@ -80,7 +108,8 @@ class FuzzTest {
                 assertEquals("al deshacer $seed $file", start, dump(d)); assertTrue(d.history.canRedo)
             }
         }
-        File("build/ooxml-check/pares_fuzz.txt").writeText((1..3).joinToString("") { s -> listOf("P.pptx", "Tema.pptx", "Prueba_completa.pptx", "X.xlsx", "F.xlsx").joinToString("") { "fuzz_${s}_$it|orig_$it\n" } })
+        File("build/ooxml-check/pares_fuzz.txt").writeText((1..3).joinToString("") { s -> listOf("P.pptx", "Tema.pptx", "Prueba_completa.pptx", "X.xlsx", "F.xlsx", "A.docx", "B.docx", "C.docx").joinToString("") { "fuzz_${s}_$it|orig_$it\n" } })
+        for (n in listOf("A.docx", "B.docx", "C.docx")) res(n).copyTo(File("build/ooxml-check/orig_$n"), true)
         res("F.xlsx").copyTo(File("build/ooxml-check/orig_F.xlsx"), true)
     }
 }

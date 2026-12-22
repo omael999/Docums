@@ -213,6 +213,11 @@ data class ActiveText(
         while (pre < maxPre && old[pre] == new[pre]) pre++
         var suf = 0
         while (suf < min(old.length, new.length) - pre && old[old.length - 1 - suf] == new[new.length - 1 - suf]) suf++
+        // Un cambio lejos del cursor (corrector, reemplazo): se busca dónde empieza de verdad
+        if (old.length - suf - pre > (old.length - new.length).coerceAtLeast(0)) {
+            pre = 0; while (pre < min(old.length, new.length) && old[pre] == new[pre]) pre++
+            suf = 0; while (suf < min(old.length, new.length) - pre && old[old.length - 1 - suf] == new[new.length - 1 - suf]) suf++
+        }
         val look = styles.getOrNull(pre - 1) ?: styles.getOrNull(pre) ?: 0
         val st = ArrayList<Int>(new.length)
         st.addAll(styles.subList(0, pre)); repeat(new.length - pre - suf) { st += look }; st.addAll(styles.subList(old.length - suf, old.length))

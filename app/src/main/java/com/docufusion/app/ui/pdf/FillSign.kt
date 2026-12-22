@@ -392,19 +392,22 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         val f = file ?: return
         activeFonts = emptyMap()
         viewModelScope.launch {
-            for ((i, st) in p.styles.withIndex()) {
-                val k = "${f.absolutePath}:${p.page}:${st.look.fontName}"
-                if (!fontCache.containsKey(k)) fontCache[k] = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val bytes = tools.lineFont(f, password, p.page, st.line, st.span) ?: return@runCatching null
-                        val tf = files.newTempFile(".ttf").apply { writeBytes(bytes) }
-                        val t = android.graphics.Typeface.createFromFile(tf)
-                        if (t == null || t == android.graphics.Typeface.DEFAULT) null else FontFamily(androidx.compose.ui.text.font.Typeface(t))
-                    }.getOrNull()
+            fun key(i: Int) = "${f.absolutePath}:${p.page}:${p.styles[i].look.fontName}"
+            val missing = p.styles.indices.filter { !fontCache.containsKey(key(it)) }.distinctBy { key(it) }
+            if (missing.isNotEmpty()) {
+                val loaded = withContext(Dispatchers.IO) {
+                    tools.lineFonts(f, password, p.page, missing.map { p.styles[it].line to p.styles[it].span }).map { bytes ->
+                        runCatching {
+                            val tf = files.newTempFile(".ttf").apply { writeBytes(bytes ?: return@runCatching null) }
+                            val t = android.graphics.Typeface.createFromFile(tf)
+                            if (t == null || t == android.graphics.Typeface.DEFAULT) null else FontFamily(androidx.compose.ui.text.font.Typeface(t))
+                        }.getOrNull()
+                    }
                 }
-                if (active?.group != p.key) return@launch
-                fontCache[k]?.let { activeFonts = activeFonts + (i to it) }
+                missing.forEachIndexed { n, i -> fontCache[key(i)] = loaded[n] }
             }
+            if (active?.group != p.key) return@launch
+            activeFonts = p.styles.indices.mapNotNull { i -> fontCache[key(i)]?.let { i to it } }.toMap()
         }
     }
 
@@ -413,6 +416,16 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         val a = active
         if (a != null && a.page == page && a.contains(pos, activeHeight)) return   // el propio cuadro mueve el cursor
         commitActive()
+        // Si la página aún se está leyendo, se espera: antes se abría un texto nuevo encima del que ya había
+        if (tool == SignTool.EDIT && lines[page] == null) {
+            loadLines(page); busy = true
+            viewModelScope.launch {
+                var n = 0; while (lines[page] == null && n++ < 200) kotlinx.coroutines.delay(100)
+                busy = false
+                if (lines[page] != null) tapToWrite(page, pos, pageSize)
+            }
+            return
+        }
         if (tool == SignTool.EDIT) paragraphs(page).mapNotNull { p -> p.distance(pos)?.let { p to it } }.minByOrNull { it.second }?.first?.let { p ->
             val typed = paraText[p.key]
             active = ActiveText.forPara(p, typed?.first ?: p.original, if (typed != null) typed.first.length else p.caretAt(pos, pageSize.first), pageSize, typed?.second)

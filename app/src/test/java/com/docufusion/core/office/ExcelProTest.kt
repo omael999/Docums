@@ -111,7 +111,7 @@ class ExcelProTest {
             b.setCell(s, 4, 1, "2000"); assertEquals("2,000.00", b.text(p.sheet, "B5"))
             val avg = b.pivot(s, t, 2, null, 3, PivotFn.AVERAGE)
             assertEquals("8.33", b.text(avg.sheet, "B4")); assertEquals("6.83", b.text(avg.sheet, "B6"))
-            val mx = b.pivot(s, t, 1, null, 3, PivotFn.MAX); assertEquals("12.00", b.text(mx.sheet, "B6"))
+            val mx = b.pivot(s, t, 1, null, 3, PivotFn.MAX); assertEquals("12", b.text(mx.sheet, "B6"))
             val st = b.describe(s, t); assertEquals("6.00", b.text(st, "C2").let { if (it == "6") "6.00" else it })
             assertEquals(3, b.subtotals(s, t, 1, listOf(3, 4), PivotFn.SUM))
             assertEquals(listOf("Total Centro", "8", "770.35"), listOf("B4", "D4", "E4").map { b.text(s, it) })

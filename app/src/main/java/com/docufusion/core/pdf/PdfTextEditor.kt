@@ -365,8 +365,13 @@ object PdfTextEditor {
      * La letra (TrueType) de un trozo de una línea, lista para escribir en pantalla con ella. Los PDF
      * suelen traerla sin la tabla que dice qué dibujo es cada letra: se rehace con la del propio PDF.
      */
-    fun fontProgram(doc: PDDocument, pageIndex: Int, lineId: Int, span: Int): ByteArray? = runCatching {
-        val font = analyze(doc, pageIndex).lines.getOrNull(lineId)?.styles?.getOrNull(span)?.font ?: return null
+    fun fontPrograms(doc: PDDocument, pageIndex: Int, wanted: List<Pair<Int, Int>>): List<ByteArray?> {
+        val a = analyze(doc, pageIndex)
+        return wanted.map { (line, span) -> fontProgram(a, line, span) }
+    }
+
+    private fun fontProgram(a: Analysis, lineId: Int, span: Int): ByteArray? = runCatching {
+        val font = a.lines.getOrNull(lineId)?.styles?.getOrNull(span)?.font ?: return null
         val file = font.fontDescriptor?.fontFile2?.toByteArray() ?: return null
         val map = java.util.TreeMap<Int, Int>()
         when (font) {
@@ -602,7 +607,10 @@ object PdfTextEditor {
         runCatching { (font !is PDVectorFont || !font.isEmbedded || font.hasGlyph(code)) && font.getWidth(code) > 0f }.getOrDefault(false)
 
     /** Texto -> bytes del código, según la fuente. */
-    private fun reverseMap(font: PDFont): Map<String, ByteArray>? {
+    private val maps = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, Map<String, ByteArray>>())
+    private fun reverseMap(font: PDFont): Map<String, ByteArray>? = maps[font.cosObject] ?: readMap(font)?.also { maps[font.cosObject] = it }
+
+    private fun readMap(font: PDFont): Map<String, ByteArray>? {
         val m = HashMap<String, ByteArray>()
         when {
             font is PDSimpleFont -> for (code in 0..255) {
@@ -610,10 +618,16 @@ object PdfTextEditor {
                 if (u.isEmpty() || m.containsKey(u) || !usable(font, code)) continue
                 m[u] = byteArrayOf(code.toByte())
             }
-            font is PDType0Font && font.cMap?.name?.startsWith("Identity") == true -> for (code in 0..0xFFFF) {
-                val u = runCatching { font.toUnicode(code) }.getOrNull() ?: continue
+            font is PDType0Font && font.cMap?.name?.startsWith("Identity") == true -> {
+                // La tabla de letras del PDF, leída directamente: preguntar a PdfBox por los 65536 códigos escribe un aviso
+                // en el registro del teléfono por cada uno que no existe y tardaba segundos
+                val table = runCatching { (font.cosObject.getDictionaryObject(com.tom_roush.pdfbox.cos.COSName.TO_UNICODE) as? com.tom_roush.pdfbox.cos.COSStream)
+                    ?.createInputStream()?.use { com.tom_roush.fontbox.cmap.CMapParser().parse(it) } }.getOrNull()
+                for (code in 0..0xFFFF) {
+                val u = (if (table != null) table.toUnicode(code) else if (usable(font, code)) runCatching { font.toUnicode(code) }.getOrNull() else null) ?: continue
                 if (u.isEmpty() || m.containsKey(u) || !usable(font, code)) continue
                 m[u] = byteArrayOf((code shr 8).toByte(), code.toByte())
+                }
             }
             else -> return null
         }

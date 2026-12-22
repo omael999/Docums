@@ -82,6 +82,8 @@ ribbon_tap() {
       local T; T=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"Herramientas\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\]\[[0-9]*,[0-9]*\]' | grep -o ',[0-9]*' | tr -d ,)
       Y=$(( ${T:-$(( H - $(dp 90) ))} + $(dp 30) ))
     fi
+    # Si la app ya no está abierta no hay nada que buscar
+    adb shell cat /sdcard/ui.xml | grep -q "package=\"$PKG" || { echo "la app no está a la vista: $1"; return 0; }
     # Primero hacia el final de la cinta; si no aparece, de vuelta hacia el principio
     if [ $k -le 12 ]; then adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300
     else adb shell input swipe $(( W * 15 / 100 )) $Y $(( W * 85 / 100 )) $Y 300; fi
@@ -522,6 +524,7 @@ else
 fi
 adb logcat -d > shots/logcat.txt
 if grep -q "FATAL EXCEPTION" shots/logcat.txt; then
+  grep -A 40 "FATAL EXCEPTION" shots/logcat.txt > shots/cierres.txt
   grep -A 30 "FATAL EXCEPTION" shots/logcat.txt
   exit 1
 fi

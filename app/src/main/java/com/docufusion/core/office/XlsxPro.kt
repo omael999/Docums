@@ -260,7 +260,8 @@ fun XlsxBook.pivot(index: Int, range: CellRange, rowCol: Int, colCol: Int?, valu
         formatRange(s, CellRange(lastCol, top, lastCol, tr), CellFormat(numberFormat = NumberFormatKind.PERCENT2))
     }
     formatRange(s, CellRange(0, 0, 0, 0), CellFormat(bold = true, fontSize = 14f))
-    val code = valueCode ?: if (fn == PivotFn.COUNT) "0" else "#,##0.##"
+    val whole = fn != PivotFn.AVERAGE && (r1..r2).all { numAt(calc, index, valueCol, it).let { v -> v == null || v == kotlin.math.floor(v) } }
+    val code = valueCode ?: if (fn == PivotFn.COUNT) "0" else if (whole) "#,##0" else "#,##0.##"
     formatRange(s, CellRange(1, top, if (cols.isEmpty()) 1 else tc, tr), CellFormat(customFormat = if (code == "#,##0.##") "#,##0.00" else code))
     rowCode?.let { formatRange(s, CellRange(0, top, 0, lastRow), CellFormat(customFormat = it, align = "left")) }
     if (cols.isNotEmpty()) colCode?.let { formatRange(s, CellRange(1, head, nCols, head), CellFormat(customFormat = it)) }

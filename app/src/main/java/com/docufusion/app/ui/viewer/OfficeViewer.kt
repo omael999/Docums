@@ -98,6 +98,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -131,6 +132,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -955,7 +958,7 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
             title = {
                 val shown = vm.displayName.ifEmpty { screen.name }
                 RenamableTitle(shown + if (vm.dirty) " •" else "",
-                    deck?.let { "${it.slideCount} diapositivas" } ?: vm.book?.let { "${it.sheets.size} hojas" } ?: "Cargando…") { newBase ->
+                    deck?.takeIf { vm.version >= 0 }?.let { if (it.slideCount == 1) "1 diapositiva" else "${it.slideCount} diapositivas" } ?: vm.book?.takeIf { vm.version >= 0 }?.let { if (it.sheets.size == 1) "1 hoja" else "${it.sheets.size} hojas" } ?: "Cargando…") { newBase ->
                     app.rename(screen.file, shown, vm.uri, newBase) { n, u -> vm.renamed(n, u) }
                 }
             },
@@ -1513,7 +1516,10 @@ private fun SheetView(vm: ViewerViewModel, book: XlsxBook) {
         // Pestañas de hojas: tocar para ver, mantener pulsada para cambiar nombre, duplicar o eliminar; "+" añade una hoja
         Row(verticalAlignment = Alignment.CenterVertically) {
             val names = if (vm.version >= 0) book.sheets.map { it.first } else emptyList()
-            ScrollableTabRow(selectedTabIndex = vm.sheetIndex.coerceIn(0, maxOf(0, names.size - 1)), edgePadding = 8.dp, modifier = Modifier.weight(1f)) {
+            val selTab = vm.sheetIndex.coerceIn(0, maxOf(0, names.size - 1))
+            ScrollableTabRow(selectedTabIndex = selTab, edgePadding = 8.dp, modifier = Modifier.weight(1f),
+                // Al añadir una hoja, su pestaña tarda un instante en tener sitio: sin esta comprobación la app se cerraba
+                indicator = { pos -> pos.getOrNull(selTab)?.let { androidx.compose.material3.TabRowDefaults.SecondaryIndicator(Modifier.tabIndicatorOffset(it)) } }) {
                 names.forEachIndexed { i, name ->
                     Box {
                         Tab(selected = vm.sheetIndex == i, onClick = {}, text = {
@@ -1545,7 +1551,7 @@ private fun SheetView(vm: ViewerViewModel, book: XlsxBook) {
         val sheet = data
         if (sheet == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else SheetGrid(vm, idx, sheet)
+        } else androidx.compose.runtime.key(sheet.name) { SheetGrid(vm, idx, sheet) }   // cada hoja empieza arriba del todo
     }
 }
 
@@ -1624,7 +1630,16 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
         val isFilterHeader = sheet.filter?.let { rowIndex == it.r1 && c in it.c1..it.c2 } == true
         val tone = DocType.XLSX.tone()
         val ink = if (ac.isDark) Color(0xFFE0E0E0) else Color(0xFF000000)
-        Box(Modifier.width(width).height(rowH(rowIndex))
+        // Un texto largo sigue por encima de las celdas vacías de la derecha, como en Excel
+        var spill = 0.dp
+        if (cell != null && merge == null && !cell.wrap && !cell.numeric && cell.align != "right" && cell.align != "center" && !isFilterHeader && cell.text.length * 7.5f * z > width.value) {
+            var k = c + 1; val row = byIndex[rowIndex]?.cells
+            while (k < colCount && spill < 600.dp && row?.get(k)?.text.isNullOrEmpty() && (k to rowIndex) !in sheet.sparks && (k to rowIndex) !in mergedInner && (k to rowIndex) !in mergeStart) {
+                if (k !in sheet.hiddenCols) spill += widths.getOrNull(k) ?: 0.dp
+                k++
+            }
+        }
+        Box((if (spill > 0.dp) Modifier.zIndex(1f) else Modifier).width(width).height(rowH(rowIndex))
             .background(hex(cell?.fillHex)?.let { if (ac.isDark) it.copy(alpha = 0.5f).compositeOver(ac.docPaper) else it } ?: cellBg)
             .border(if (selected) 2.dp else 0.5.dp, if (selected) tone else line)
             .then(if (inRange && !selected) Modifier.background(tone.copy(alpha = 0.13f)) else Modifier)
@@ -1653,7 +1668,7 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
                 Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(f).height(22.dp * z).padding(start = 2.dp)
                     .background(hex(cell.barHex)?.copy(alpha = 0.55f) ?: Color(0x88638EC6), RoundedCornerShape(2.dp)))
             }
-            if (cell != null) Text(cell.text, Modifier.padding(horizontal = 4.dp).padding(start = (cell.indent * 9).dp * z, end = if (isFilterHeader) 18.dp else 0.dp),
+            if (cell != null) Text(cell.text, (if (spill > 0.dp) Modifier.wrapContentWidth(Alignment.Start, unbounded = true).widthIn(max = width + spill) else Modifier).padding(horizontal = 4.dp).padding(start = (cell.indent * 9).dp * z, end = if (isFilterHeader) 18.dp else 0.dp),
                 fontSize = (13 * z * ((cell.sizePt ?: 11f) / 11f).coerceIn(0.6f, 2.5f)).sp,
                 maxLines = if (cell.wrap) 6 else 1, overflow = TextOverflow.Ellipsis,
                 lineHeight = (15 * z * ((cell.sizePt ?: 11f) / 11f).coerceIn(0.6f, 2.5f)).sp,
@@ -1703,7 +1718,13 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
         for (r in 0 until frozenRows) if (r !in sheet.hiddenRows) GridRow(r)
         if (frozenRows > 0) HorizontalDivider(thickness = 1.5.dp, color = DocType.XLSX.tone().copy(alpha = 0.5f))
         val visible = remember(sheet, lastRow, frozenRows) { (frozenRows until lastRow + 21).filter { it !in sheet.hiddenRows } }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        val list = androidx.compose.foundation.lazy.rememberLazyListState()
+        // La celda activa siempre a la vista (al bajar con Intro o al ir a un resultado)
+        LaunchedEffect(vm.selRow) {
+            val at = visible.indexOf(vm.selRow); val seen = list.layoutInfo.visibleItemsInfo
+            if (at >= 0 && seen.isNotEmpty() && (at < seen.first().index || at >= seen.last().index)) list.animateScrollToItem((at - 3).coerceAtLeast(0))
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
             items(visible, key = { it }) { rowIndex -> GridRow(rowIndex) }
             if (sheet.truncated) item {
                 Text("Se muestran las primeras ${sheet.rows.size} filas.", Modifier.padding(12.dp), color = AppTheme.colors.muted)

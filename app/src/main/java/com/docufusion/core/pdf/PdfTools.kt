@@ -410,8 +410,11 @@ class PdfTools(private val tempDir: File) {
         }
 
     /** Programa de la letra de un trozo de una línea (para escribir con ella en la pantalla) o null si no sirve. */
-    fun lineFont(input: File, password: String?, pageIndex: Int, lineId: Int, span: Int = 0): ByteArray? =
-        runCatching { load(input, password).use { doc -> PdfTextEditor.fontProgram(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1), lineId, span) } }.getOrNull()
+    fun lineFont(input: File, password: String?, pageIndex: Int, lineId: Int, span: Int = 0): ByteArray? = lineFonts(input, password, pageIndex, listOf(lineId to span))[0]
+
+    /** Lo mismo para varios trozos (línea, trozo) con una sola lectura del PDF. */
+    fun lineFonts(input: File, password: String?, pageIndex: Int, wanted: List<Pair<Int, Int>>): List<ByteArray?> =
+        runCatching { load(input, password).use { doc -> PdfTextEditor.fontPrograms(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1), wanted) } }.getOrDefault(wanted.map { null })
 
     private fun applyTo(doc: PDDocument, edits: List<PdfEdit>) {
         val font by lazy { loadFont(doc) }
