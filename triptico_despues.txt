@@ -1,0 +1,30 @@
+0.024-0.062 y0.046 Helvetica-Bold SOMOS
+0.357-0.469 y0.046 Poppins-Bold PROYECTO ESCOLAR
+0.690-0.742 y0.046 Poppins-Bold PORTADA
+0.024-0.097 y0.067 LiberationSerif-Bold ¿Qué
+0.690-0.830 y0.067 LiberationSerif-Bold VerdeVivo
+0.357-0.445 y0.068 LiberationSerif-Bold Nuestro
+0.357-0.429 y0.108 LiberationSerif-BoldItalic equipo
+0.024-0.122 y0.117 LiberationSerif-BoldItalic somos?
+0.704-0.962 y0.153 Poppins-Light Este cuadro es semitransparente y Chrome lo
+0.704-0.959 y0.178 Poppins-Light guarda en un grupo aparte del contenido de
+0.357-0.452 y0.201 Poppins-Medium Ana Pérez Torres
+0.704-0.760 y0.202 Poppins-Light la página.
+0.024-0.273 y0.212 Poppins-Light Verde Vivo somos un equipo de estudiantes
+0.024-0.257 y0.238 Poppins-Regular dedicada a elaborar y entregar comidas
+0.357-0.458 y0.243 Poppins-Medium Luis García Torres
+0.024-0.282 y0.263 Poppins-Light saludables, adaptadas completamente a tus
+0.357-0.482 y0.284 Poppins-Medium Marta Ruiz Hernández
+0.024-0.266 y0.287 Poppins-Light necesidades. Trabajamos tanto con dietas
+0.024-0.286 y0.312 Poppins-Light diseñadas por profesionales de la salud como
+0.024-0.305 y0.337 Poppins-Light con opciones personalizadas que tú mismo elijas,
+0.024-0.304 y0.362 Poppins-Light ya sea para bajar de peso, subirlo o simplemente
+0.024-0.253 y0.388 Poppins-Light mantener una alimentación equilibrada.
+0.412-0.597 y0.394 LiberationSerif-BoldItalic Comer muy sano, práctico,
+0.024-0.245 y0.427 Poppins-Light Nosotros preparamos cada platillo con
+0.446-0.554 y0.427 LiberationSerif-BoldItalic rico y accesible.
+0.024-0.260 y0.452 Poppins-Light ingredientes de calidad y te lo llevamos a
+0.024-0.308 y0.477 Poppins-Regular domicilio de forma semanal, con las cantidades y
+0.024-0.288 y0.501 Poppins-Light porciones que mejor se ajusten a tu plan, para
+0.024-0.285 y0.526 Poppins-Light que comer sano sea práctico, rico y accesible
+0.024-0.104 y0.552 Poppins-Light todos los días.

@@ -1,0 +1,16 @@
+[0.024-0.093 lim 0.308 suelo 0.065 LEFT] CONÓCENOS
+[0.357-0.469 lim 0.482 suelo 0.066 LEFT] PROYECTO ESCOLAR
+[0.690-0.742 lim 0.961 suelo 0.065 LEFT] PORTADA
+[0.024-0.097 lim 0.308 suelo 0.115 LEFT] ¿Qué
+[0.690-0.830 lim 0.961 suelo 0.151 LEFT] VerdeVivo
+[0.357-0.445 lim 0.482 suelo 0.106 LEFT] Nuestro
+[0.357-0.429 lim 0.482 suelo 0.199 LEFT] equipo
+[0.024-0.122 lim 0.308 suelo 0.210 LEFT] somos?
+[0.704-0.961 lim 0.961 suelo 0.983 LEFT] Este recuadro es semitransparente y Chrome lo guarda en un grupo aparte del contenido de la página.
+[0.357-0.449 lim 0.482 suelo 0.241 LEFT] Ana Pérez López
+[0.024-0.296 lim 0.308 suelo 0.425 LEFT] Verde Vivo somos una empresa dedicada a elaborar y entregar comidas saludables, adaptadas completamente a tus necesidades. Trabajamos tanto con dietas diseñadas por profesionales de la salud como con opciones personalizadas que tú mismo elijas, ya sea para bajar de peso, subirlo o simplemente mantener una alimentación equilibrada.
+[0.357-0.458 lim 0.482 suelo 0.282 LEFT] Luis García Torres
+[0.357-0.482 lim 0.482 suelo 0.392 LEFT] Marta Ruiz Hernández
+[0.425-0.575 lim 0.650 suelo 0.983 CENTER] Comer sano, práctico,
+rico y accesible.
+[0.024-0.308 lim 0.308 suelo 0.983 LEFT] Nosotros preparamos cada platillo con ingredientes de calidad y te lo llevamos a domicilio de forma semanal, con las cantidades y porciones que mejor se ajusten a tu plan, para que comer sano sea práctico, rico y accesible todos los días.
