@@ -382,7 +382,7 @@ private fun CropDialog(vm: ScanViewModel, page: ScanPage, onDone: (ScanPage) -> 
                         Canvas(Modifier.fillMaxSize()) {
                             val pts = quad.map { Offset(ox + it.x * w, oy + it.y * h) }
                             val path = Path().apply { moveTo(pts[0].x, pts[0].y); pts.drop(1).forEach { lineTo(it.x, it.y) }; close() }
-                            drawPath(path, accent.copy(alpha = 0.18f))
+                            drawPath(path, accent.copy(alpha = 0.07f))
                             drawPath(path, accent, style = Stroke(width = 2.dp.toPx()))
                         }
                         val handle = 44.dp
