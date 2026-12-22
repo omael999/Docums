@@ -133,6 +133,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -609,7 +611,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     var styleBrush by mutableStateOf<Pair<Int, String>?>(null)
     var tableCell by mutableStateOf<Triple<Int, String, Pair<Int, Int>>?>(null)
     fun toggleMulti() {
-        commitInline(); multiMode = !multiMode
+        commitInline(); multiMode = !multiMode; if (multiMode) jumpTo = currentSlide
         multi = if (multiMode) selShape?.takeIf { it.first == currentSlide }?.let { listOf(it.second) } ?: emptyList() else emptyList()
         selShape = null
     }
@@ -628,7 +630,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun deckEdit(then: () -> Unit = {}, block: (PptxDeck) -> String?) {
         val pending = takeInline()
         viewModelScope.launch {
-            try { val d = deck ?: return@launch; val msg = mutate { pending?.invoke(); block(d) }; changed(); msg?.let { message = it }; then() }
+            try { val d = deck ?: return@launch; val msg = mutate { pending?.invoke(); block(d) }; changed(); msg?.let { message = it }; jumpTo = currentSlide; then() }
             catch (e: Exception) { error = e.message ?: e.toString() }
         }
     }
@@ -753,7 +755,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         if (all) for (i in 0 until d.slideCount) d.setTransition(i, t) else d.setTransition(slide, t)
         slides.evictAll()
     }
-    fun addSlide(after: Int, layout: NewSlideLayout) = edit { deck?.addSlide(after, layout)?.let { currentSlide = it }; slides.evictAll() }
+    fun addSlide(after: Int, layout: NewSlideLayout) = edit { deck?.addSlide(after, layout)?.let { currentSlide = it; viewModelScope.launch { jumpTo = it } }; slides.evictAll() }
     fun addTextBox(slide: Int, onCreated: (String) -> Unit) = edit {
         val id = deck?.addTextBox(slide, "Texto") ?: return@edit
         slides.evictAll()
@@ -791,11 +793,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteSelected() = withShape { d, s, id -> d.deleteShape(s, id); viewModelScope.launch { selShape = null } }
     fun addShape(slide: Int, kind: com.docufusion.core.office.ShapeKind) = edit {
         val id = deck?.addShape(slide, kind) ?: return@edit; slides.evictAll()
-        viewModelScope.launch { selShape = slide to id; message = "Forma insertada. Arrástrala para moverla y usa las esquinas para cambiar su tamaño" }
+        viewModelScope.launch { selShape = slide to id; jumpTo = slide; message = "Forma insertada. Arrástrala para moverla y usa las esquinas para cambiar su tamaño" }
     }
     fun addTable(slide: Int, rows: Int, cols: Int) = edit {
         val id = deck?.addTable(slide, rows, cols) ?: return@edit; slides.evictAll()
-        viewModelScope.launch { selShape = slide to id; message = "Tabla insertada. Tócala para escribir en sus celdas" }
+        viewModelScope.launch { selShape = slide to id; jumpTo = slide; message = "Tabla insertada. Tócala para escribir en sus celdas" }
     }
     suspend fun tableText(slide: Int, id: String): String = withContext(Dispatchers.IO) { lock.withLock { deck?.tableText(slide, id) ?: "" } }
     fun setTableText(slide: Int, id: String, text: String) = edit { deck?.setTableText(slide, id, text); slides.evictAll() }
@@ -1037,7 +1039,13 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
     Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
     Box(Modifier.width(maxOf(viewW, baseW * z)).fillMaxHeight()) {
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(vm.jumpTo) { vm.jumpTo?.let { list.animateScrollToItem(it.coerceIn(0, deck.slideCount - 1)); vm.jumpTo = null } }
+    // Lo que se acaba de insertar se ve entero, sin tener que buscarlo
+    LaunchedEffect(vm.jumpTo) { vm.jumpTo?.let { j ->
+        val i = j.coerceIn(0, deck.slideCount - 1); val info = list.layoutInfo
+        val it0 = info.visibleItemsInfo.firstOrNull { it.index == i }
+        if (it0 == null || it0.offset < 0 || it0.offset + it0.size > info.viewportEndOffset) list.animateScrollToItem(i)
+        vm.jumpTo = null
+    } }
     LazyColumn(Modifier.align(Alignment.TopCenter).width(baseW * z).fillMaxHeight(), state = list, contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         items((0 until deck.slideCount).toList(), key = { "$it-${vm.version}" }) { i ->
@@ -1801,6 +1809,7 @@ private val FILL_COLORS = listOf("" to "Sin relleno", "FFF2CC" to "Amarillo", "E
 
 /** Cinta de Excel: Inicio, Insertar, Fórmulas, Datos, Revisar y Vista (como en Excel). */
 @Composable
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 private fun XlsxRibbon(vm: ViewerViewModel) {
     val tone = DocType.XLSX.tone()
     val sheet = vm.sheetIndex
@@ -1825,7 +1834,8 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
         Column(Modifier.navigationBarsPadding()) {
             HorizontalDivider(color = AppTheme.colors.line)
             RibbonTabs(listOf("Inicio", "Insertar", "Fórmulas", "Datos", "Revisar", "Vista"), tab, tone, onTools = { tools = true }) { tab = it }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
+            // Con el teclado abierto se guardan los botones, para que se vea la hoja mientras se escribe
+            if (!WindowInsets.isImeVisible) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
                 when (tab) {
                     0 -> {
                         B(I.FormatBold, "Negrita", look.bold) { vm.toggleBold(sheet) }
@@ -1973,7 +1983,8 @@ private fun ExcelToolsHost(vm: ViewerViewModel, showTools: Boolean, onCloseTools
         }
     }
     // Herramientas pedidas desde la cinta de opciones
-    LaunchedEffect(vm.pendingTool) { vm.pendingTool?.let { t -> vm.pendingTool = null; open(t) } }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(vm.pendingTool) { vm.pendingTool?.let { t -> focus.clearFocus(); vm.pendingTool = null; open(t) } }
     if (showTools) {
         val I = Icons.Filled
         fun pro(t: ProTool) = com.docufusion.app.ui.common.ToolItem(t.icon, t.label, t.hint) { vm.proTool = t }

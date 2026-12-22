@@ -137,6 +137,8 @@ internal fun ExcelProHost(vm: ViewerViewModel) {
     val tool = vm.proTool ?: return
     val sheet = vm.sheetIndex
     val close = { vm.proTool = null }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(tool) { focus.clearFocus() }     // sin teclado, para que se vea el resultado
     // Rango de trabajo y títulos de sus columnas
     val base by produceState<CellRange?>(null, tool) { value = vm.selRange?.takeIf { it.rows > 1 || it.cols > 1 } ?: vm.region(sheet) }
     val r0 = base ?: return

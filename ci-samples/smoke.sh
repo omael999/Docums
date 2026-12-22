@@ -446,15 +446,15 @@ pro_tools() {
   # Calcula
   grabar pro2
   abrir Ventas.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
-  tap_text "Zona"; sleep 1; tap_text "Insertar"; sleep 1; tap_text "Tabla dinámica"; sleep 3; shot "${1}u1_dinamica_cuadro"
+  tap_last "Zona"; sleep 1; tap_text "Insertar"; sleep 1; tap_text "Tabla dinámica"; sleep 3; shot "${1}u1_dinamica_cuadro"
   tap_text "Crear"; sleep 5; shot "${1}u2_dinamica"
-  tap_text "Ventas"; sleep 3; tap_text "Zona"; sleep 1
+  tap_text "Ventas"; sleep 3; tap_last "Zona"; sleep 1
   ribbon_tap "Minigráficos"; sleep 3; tap_last "Insertar"; sleep 4
   tap_text "Inicio"; sleep 1; ribbon_tap "Dar formato como tabla"; sleep 3; tap_text "Añadir fila de totales"; sleep 1; shot "${1}u3_tabla_cuadro"; tap_text "Aplicar"; sleep 4; shot "${1}u4_tabla_y_minigraficos"
-  tap_text "Enero"; sleep 1; long_text "Total"; sleep 3; shot "${1}u5_barra_de_estado"
+  tap_last "430"; sleep 1; long_text "705"; sleep 3; shot "${1}u5_barra_de_estado"
   tap_desc "Deshacer"; sleep 3; shot "${1}u6_deshacer"
   tap_text "Datos"; sleep 1; ribbon_tap "Subtotales"; sleep 3; shot "${1}u7_subtotales_cuadro"; tap_text "Añadir"; sleep 4; shot "${1}u8_subtotales"
-  tap_text "Café"; sleep 1; ribbon_tap "Buscar objetivo"; sleep 2; shot "${1}u9_buscar_objetivo"; tap_text "Cancelar"; sleep 1
+  tap_last "Café"; sleep 1; ribbon_tap "Buscar objetivo"; sleep 2; shot "${1}u9_buscar_objetivo"; tap_text "Cancelar"; sleep 1
   tap_text "Revisar"; sleep 1; ribbon_tap "Nota"; sleep 2; tap_text "Escribe la nota"; adb shell input text "Revisar%sprecio"; sleep 1; tap_text "Guardar"; sleep 3; shot "${1}ua_nota"
   parar pro2
   adb shell am force-stop $PKG
