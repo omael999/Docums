@@ -356,7 +356,8 @@ tools_tour() {
   tap_desc "Plantilla Currículum"; sleep 2; shot "${1}t2b_plantilla_cv"
   tap_text "Usar plantilla"; sleep 9; shot "${1}t2c_plantilla_abierta"
   adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
-  up; tap_desc "Plantilla Factura"; sleep 2; tap_text "Usar plantilla"; sleep 9; shot "${1}t2d_plantilla_factura"
+  front; tap_text "Herramientas"; sleep 2; tap_text "Plantillas"; sleep 3; up
+  tap_desc "Plantilla Factura"; sleep 2; tap_text "Usar plantilla"; sleep 9; shot "${1}t2d_plantilla_factura"
   adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
   adb shell input keyevent 4; sleep 2
   # Convertir (cada sección vuelve primero a la app y a su pestaña)
@@ -383,9 +384,14 @@ tools_tour() {
   front; tap_text "Herramientas"; sleep 2
   tap_text "Escanear documento"; sleep 3; shot "${1}t6_escanear"
   tap_text "Elegir fotos de la galería"; sleep 5; shot "${1}t6a_selector"
+  # Selector de fotos de Android 14 (sin nombres): la primera foto y "Añadir"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-  if ! adb shell cat /sdcard/ui.xml | grep -q 'text="hoja.jpg"'; then tap_desc "Show roots"; sleep 2; tap_text "Downloads"; sleep 4; fi
-  tap_text "hoja.jpg"; sleep 6; shot "${1}t6b_pagina"
+  if adb shell cat /sdcard/ui.xml | grep -q 'text="hoja.jpg"'; then tap_text "hoja.jpg"
+  else
+    adb shell input tap $(( W * 16 / 100 )) $(( H * 39 / 100 )); sleep 2
+    tap_last "Add (1)"; tap_last "Add"; tap_last "Done"
+  fi
+  sleep 6; shot "${1}t6b_pagina"
   tap_desc "Página 1"; sleep 4; shot "${1}t6c_recortar"
   tap_text "Blanco y negro"; sleep 2; shot "${1}t6d_filtro"
   tap_text "Listo"; sleep 5
