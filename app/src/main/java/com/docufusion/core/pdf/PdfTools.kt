@@ -69,7 +69,11 @@ sealed class PdfEdit(val page: Int) {
     class Note(page: Int, val x: Float, val y: Float, val text: String) : PdfEdit(page)
     class Stamp(page: Int, val x: Float, val y: Float, val label: String, val rgb: Int = 0xC62828) : PdfEdit(page)
     /** Cambia el texto de una línea existente del PDF (vacío = borrarla). */
-    class ReplaceText(page: Int, val line: PdfTextLine, val text: String, val group: String? = null) : PdfEdit(page)
+    class ReplaceText(page: Int, val line: PdfTextLine, val text: String, val group: String? = null,
+                      /** Renglones con el formato de cada trozo (null = todo con el formato de la línea). */
+                      val pieces: List<PdfPiece>? = null,
+                      /** Tamaño de la letra respecto al original (menos de 1 = se redujo para que quepa). */
+                      val scale: Float = 1f) : PdfEdit(page)
 }
 
 /**
@@ -405,9 +409,9 @@ class PdfTools(private val tempDir: File) {
             for (i in doc.numberOfPages - 1 downTo 0) if (i != pi) doc.removePage(i)
         }
 
-    /** Programa de la letra de una línea (para escribir con ella en la pantalla) o null si no sirve. */
-    fun lineFont(input: File, password: String?, pageIndex: Int, lineId: Int, sample: String): ByteArray? =
-        runCatching { load(input, password).use { doc -> PdfTextEditor.fontProgram(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1), lineId, sample) } }.getOrNull()
+    /** Programa de la letra de un trozo de una línea (para escribir con ella en la pantalla) o null si no sirve. */
+    fun lineFont(input: File, password: String?, pageIndex: Int, lineId: Int, span: Int = 0): ByteArray? =
+        runCatching { load(input, password).use { doc -> PdfTextEditor.fontProgram(doc, pageIndex.coerceIn(0, doc.numberOfPages - 1), lineId, span) } }.getOrNull()
 
     private fun applyTo(doc: PDDocument, edits: List<PdfEdit>) {
         val font by lazy { loadFont(doc) }
@@ -418,7 +422,7 @@ class PdfTools(private val tempDir: File) {
             // Primero el texto propio del PDF (necesita el contenido original de la página)
             val replaced = list.filterIsInstance<PdfEdit.ReplaceText>()
             if (replaced.isNotEmpty()) PdfTextEditor.replace(
-                doc, pi, replaced.associate { it.line.id to it.text }, replaced.associate { it.line.id to it.line.text },
+                doc, pi, replaced.associateBy { it.line.id }.values.map { LineChange(it.line.id, it.line.text, it.text, it.pieces, it.scale) },
             ) { font }
             // Imágenes del PDF movidas o borradas (solo cuenta el último cambio de cada una)
             val moves = list.filterIsInstance<PdfEdit.MoveImage>().associateBy { it.image.id }.values

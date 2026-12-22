@@ -145,7 +145,7 @@ class PdfTextEditorTest {
         val content = PDDocument.load(pv).use { d -> d.getPage(0).contents.readBytes().toString(Charsets.ISO_8859_1) }
         assertFalse("no debe taparse con blanco", Regex("""1 1 1 rg\s[^Q]*re\s+f""").containsMatchIn(content))
         // La letra del PDF se puede usar en pantalla para escribir (TrueType incrustada con tabla Unicode)
-        val font = tools.lineFont(src, null, 0, intro.id, intro.text)
+        val font = tools.lineFont(src, null, 0, intro.id)
         println("Letra del PDF para escribir: ${font?.size ?: 0} bytes (${intro.fontName})")
     }
 
@@ -169,7 +169,7 @@ class PdfTextEditorTest {
         assertEquals("misma letra", cupo.fontName, nuevo.fontName)
         assertEquals("mismo color", cupo.rgb, nuevo.rgb)
         assertEquals("misma letra", lugar.fontName, after.first { it.text.startsWith("Lugar") }.fontName)
-        val font = tools.lineFont(src, null, 0, cupo.id, cupo.text)
+        val font = tools.lineFont(src, null, 0, cupo.id)
         File(out, "fondo_letra.txt").writeText("letra para escribir: ${font?.size ?: 0} bytes")
     }
 
@@ -194,6 +194,73 @@ class PdfTextEditorTest {
         val b = com.docufusion.app.ui.pdf.ActiveText.forPara(te, te.original.replace("cuatro", "cinco"), 0, 595.28f to 841.89f)
         val e2 = com.docufusion.app.ui.pdf.commitToEdits(b)
         assertTrue(e2.joinToString { it.javaClass.simpleName }, e2.none { it is PdfEdit.Text })
+    }
+
+    private fun edit(p: com.docufusion.app.ui.pdf.PdfPara, w: Float, h: Float, from: String, to: String): List<PdfEdit> {
+        assertTrue("«$from» no está en: ${p.original}", p.original.contains(from))
+        return com.docufusion.app.ui.pdf.commitToEdits(com.docufusion.app.ui.pdf.ActiveText.forPara(p, p.original.replace(from, to), 0, w to h))
+    }
+
+    /** Tríptico (tres columnas, negritas dentro del párrafo, rótulos espaciados y un grupo semitransparente). */
+    @Test fun editsAThreeColumnLeaflet() {
+        val src = res("Triptico.pdf")
+        val w = 841.92f; val h = 594.96f
+        val lines = tools.textLines(src, null, 0)
+        val paras = com.docufusion.app.ui.pdf.groupParagraphs(0, lines)
+        File(out, "triptico.txt").writeText(paras.joinToString("\n") { p -> "[%.3f-%.3f lim %.3f suelo %.3f %s] %s".format(p.x, p.right, p.limit, p.floor, p.align, p.original) })
+        fun para(s: String) = paras.firstOrNull { it.original.startsWith(s) } ?: throw AssertionError("falta «$s» en:\n" + paras.joinToString("\n") { it.original })
+        // Rótulo con letras separadas: se lee como una palabra
+        para("CONÓCENOS"); para("PROYECTO ESCOLAR")
+        // El párrafo con negritas es uno solo y no sale de su columna
+        val quien = para("Verde Vivo somos")
+        assertTrue(quien.original, quien.original.endsWith("alimentación equilibrada."))
+        assertEquals(2, quien.styles.size)
+        assertTrue("límite ${quien.limit}", quien.limit < 0.33f)
+        // El texto del recuadro semitransparente (grupo aparte) también se detecta
+        val box = para("Este recuadro")
+        val lema = para("Comer sano")
+        assertEquals(com.docufusion.app.ui.pdf.ParaAlign.CENTER, lema.align)
+
+        val saved = File(out, "triptico_editado.pdf")
+        tools.applyEdits(src, null, saved, edit(quien, w, h, "una empresa", "un equipo de estudiantes") +
+            edit(box, w, h, "Este recuadro", "Este cuadro") + edit(lema, w, h, "Comer sano", "Comer muy sano") +
+            edit(para("Ana Pérez"), w, h, "López", "Torres") + edit(para("CONÓCENOS"), w, h, "CONÓCENOS", "SOMOS"))
+        val after = tools.textLines(saved, null, 0)
+        File(out, "triptico_despues.txt").writeText(after.joinToString("\n") { "%.3f-%.3f y%.3f %s %s".format(it.x, it.x + it.w, it.y, it.fontName, it.text) })
+        val left = after.filter { it.x < 0.3f }
+        assertTrue("sale de la columna: " + left.maxOf { it.x + it.w }, left.all { it.x + it.w < 0.325f })
+        val again = com.docufusion.app.ui.pdf.groupParagraphs(0, after)
+        val nuevo = again.first { it.original.startsWith("Verde Vivo somos") }
+        assertEquals(quien.original.replace("una empresa", "un equipo de estudiantes"), nuevo.original.replace('\n', ' '))
+        assertTrue("conserva la negrita", nuevo.lines.any { l -> l.spans.any { it.fontName == "Poppins-Regular" && l.text.substring(it.start, it.end).contains("elaborar") } })
+        assertTrue(again.any { it.original.startsWith("Este cuadro") })
+        assertFalse(text(saved).contains("Este recuadro"))
+        // Nada encimado: las líneas de la columna no se pisan
+        val ys = left.sortedBy { it.y }
+        for (i in 1 until ys.size) assertTrue("${ys[i - 1].text} / ${ys[i].text}", ys[i].y > ys[i - 1].y + ys[i - 1].h * 0.6f)
+        // La letra del PDF sirve para escribir en pantalla
+        assertTrue(tools.lineFont(src, null, 0, quien.first.id)!!.size > 1000)
+    }
+
+    /** T*, TD y ' hacen saltos de línea por dentro: el texto se cambia sin tapar con blanco. */
+    @Test fun editsTextWrittenWithLineOperators() {
+        val f = File(out, "operadores.pdf")
+        PDDocument().use { d ->
+            val pg = com.tom_roush.pdfbox.pdmodel.PDPage(); d.addPage(pg)
+            val r = com.tom_roush.pdfbox.pdmodel.PDResources(); pg.resources = r
+            val n = r.add(com.tom_roush.pdfbox.pdmodel.font.PDType1Font.HELVETICA).name
+            val st = com.tom_roush.pdfbox.pdmodel.common.PDStream(d)
+            st.createOutputStream().use { it.write("BT /$n 12 Tf 72 700 Td (Primera linea) Tj 0 -30 TD (Segunda linea) Tj T* (Tercera linea) Tj (Cuarta linea) ' ET".toByteArray()) }
+            pg.setContents(st); d.save(f)
+        }
+        val ls = tools.textLines(f, null, 0)
+        assertEquals(4, ls.size)
+        val o = File(out, "operadores_editado.pdf")
+        tools.applyEdits(f, null, o, listOf(PdfEdit.ReplaceText(0, ls[1], "Dos"), PdfEdit.ReplaceText(0, ls[3], "Cuatro")))
+        assertEquals(listOf("Primera linea", "Dos", "Tercera linea", "Cuatro"), tools.textLines(o, null, 0).map { it.text })
+        assertFalse(text(o).contains("Segunda"))
+        val content = PDDocument.load(o).use { d -> d.getPage(0).contents.readBytes().toString(Charsets.ISO_8859_1) }
+        assertFalse("tapado con blanco", Regex("""\bre\b""").containsMatchIn(content))
     }
 
     @Test fun drawsWordArt() {

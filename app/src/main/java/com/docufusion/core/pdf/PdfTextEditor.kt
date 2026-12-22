@@ -9,6 +9,7 @@ import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceGra
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingDeviceRGBColor
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSBase
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSFloat
 import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.cos.COSNumber
@@ -18,6 +19,7 @@ import com.tom_roush.pdfbox.pdfwriter.ContentStreamWriter
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.PDResources
 import com.tom_roush.pdfbox.pdmodel.common.PDStream
 import com.tom_roush.pdfbox.pdmodel.font.PDFont
 import com.tom_roush.pdfbox.pdmodel.font.PDSimpleFont
@@ -52,7 +54,31 @@ data class PdfTextLine(
     val serif: Boolean,
     val bold: Boolean,
     val italic: Boolean,
+    /** Trozos con distinto formato (una palabra en negrita, otra de color…), en orden. */
+    val spans: List<PdfSpan> = emptyList(),
 )
+
+/** Trozo de una línea con el mismo formato: de [start] a [end] dentro del texto de la línea. */
+class PdfSpan(
+    val start: Int, val end: Int, val fontName: String, val sizePt: Float, val rgb: Int,
+    val serif: Boolean, val bold: Boolean, val italic: Boolean,
+    /** Separación extra entre letras (en tamaños de letra), como la de los rótulos espaciados. */
+    val tracking: Float,
+    /** Ancho real de cada letra de esta fuente vista en la página (en tamaños de letra). */
+    val widths: Map<Char, Float>,
+) {
+    /** Dos trozos con la misma clave se ven igual. */
+    val key: String get() = "$fontName|${Math.round(sizePt * 4)}|$rgb|$bold|$italic"
+}
+
+/** Texto con el formato del trozo [span] de la línea [line] del PDF original. */
+data class PdfRun(val text: String, val line: Int, val span: Int)
+
+/** Un renglón que se escribe desplazado ([dx], [dy] en fracciones de la página) respecto a la línea original. */
+data class PdfPiece(val runs: List<PdfRun>, val dx: Float = 0f, val dy: Float = 0f)
+
+/** Cambio de una línea: [pieces] null = todo el [text] con el formato principal de la línea. */
+class LineChange(val lineId: Int, val expected: String, val text: String, val pieces: List<PdfPiece>? = null, val scale: Float = 1f)
 
 /**
  * Edición del texto de un PDF "como en Word": se quitan del contenido de la página los caracteres
@@ -71,20 +97,38 @@ object PdfTextEditor {
     /** Estado del texto en el momento de un operador que dibuja texto (Tj, TJ, ' y "). */
     private class OpInfo(
         val name: String, val font: PDFont?, val fontSize: Float, val charSpacing: Float,
-        val wordSpacing: Float, val rgb: Int,
+        val wordSpacing: Float, val rgb: Int, val alpha: Float,
     ) { var glyphs = 0 }
 
-    private class Line(val info: PdfTextLine, val glyphs: List<Glyph>, val trm: Matrix, val font: PDFont?)
+    /** Formato de un trozo: matriz (tamaño e inclinación), fuente, color, opacidad y separación de letras. */
+    private class Style(val trm: Matrix, val font: PDFont?, val rgb: Int, val alpha: Float, val tracking: Float)
 
-    private class Analysis(val lines: List<Line>, val ops: Map<Int, OpInfo>, val visW: Float, val visH: Float)
+    private class Line(val info: PdfTextLine, val glyphs: List<Glyph>, val trm: Matrix, val main: Style, val styles: List<Style>) {
+        val font get() = main.font
+    }
+
+    /**
+     * Contenido que dibuja texto: la página o un grupo (Form XObject) dentro de ella. Los operadores
+     * se numeran por contenido: (id << 20) + posición.
+     */
+    private class Ctx(val id: Int, val parent: Ctx?, val name: COSName?, val form: PDFormXObject?, val alpha: Float) {
+        var opIndex = -1
+        var nest = 0
+        var curOp = -1
+        /** Se dibuja más de una vez en la página: cambiar una copia cambiaría todas, así que no se edita. */
+        var repeated = false
+        val editable: Boolean get() = !repeated && (parent?.editable ?: true)
+    }
+
+    private class Analysis(val lines: List<Line>, val ops: Map<Int, OpInfo>, val ctxs: List<Ctx>, val visW: Float, val visH: Float)
 
     /** Recorre la página con el motor de PdfBox y anota cada carácter con el operador que lo dibuja. */
     private class Collector(private val page: PDPage) : PDFTextStripper() {
         val glyphs = ArrayList<Glyph>()
         val ops = HashMap<Int, OpInfo>()
-        private var depth = 0
-        private var opIndex = -1
-        private var curOp = -1
+        val ctxs = ArrayList<Ctx>()
+        private var ctx = Ctx(0, null, null, null, 1f)
+        private var doName: COSName? = null
 
         init {
             addOperator(SetNonStrokingColorSpace())
@@ -96,46 +140,57 @@ object PdfTextEditor {
         }
 
         override fun processPage(page: PDPage) {
-            opIndex = -1; depth = 0; curOp = -1
+            ctx = Ctx(0, null, null, null, 1f)
+            ctxs.clear(); ctxs += ctx
             super.processPage(page)
         }
 
-        // El texto de formularios XObject no pertenece al contenido directo de la página: no se edita.
-        override fun showForm(form: PDFormXObject) {
-            depth++
-            try { super.showForm(form) } finally { depth-- }
+        override fun showForm(form: PDFormXObject) = inside(form, 1f) { super.showForm(form) }
+
+        override fun showTransparencyGroup(form: PDTransparencyGroup) =
+            inside(form, runCatching { graphicsState.nonStrokeAlphaConstant.toFloat() }.getOrDefault(1f)) { super.showTransparencyGroup(form) }
+
+        private inline fun inside(form: PDFormXObject, alpha: Float, block: () -> Unit) {
+            val outer = ctx
+            val seen = ctxs.firstOrNull { it.form?.cosObject === form.cosObject }
+            if (seen != null) seen.repeated = true
+            ctx = Ctx(ctxs.size, outer, doName, form, outer.alpha * alpha).also { it.repeated = seen != null; ctxs += it }
+            try { block() } finally { ctx = outer }
         }
 
-        override fun showTransparencyGroup(form: PDTransparencyGroup) {
-            depth++
-            try { super.showTransparencyGroup(form) } finally { depth-- }
-        }
-
-        override fun processOperator(operator: Operator, operands: MutableList<COSBase>) {
-            if (depth == 0) {
-                opIndex++
+        override fun processOperator(operator: Operator, operands: MutableList<COSBase>?) {
+            val c = ctx
+            // T*, TD, ' y " llaman por dentro a otros operadores que no están en el contenido: no se cuentan
+            if (c.nest == 0) {
+                c.opIndex++
                 val n = operator.name
-                curOp = if (n == "Tj" || n == "TJ" || n == "'" || n == "\"") {
+                if (n == "Do") doName = operands?.firstOrNull() as? COSName
+                c.curOp = if (c.opIndex < (1 shl 20) && c.id < 2000 && (n == "Tj" || n == "TJ" || n == "'" || n == "\"")) {
                     val gs = graphicsState
                     val ts = gs.textState
                     val rgb = runCatching { gs.nonStrokingColor.toRGB() }.getOrDefault(0)
                     var tc = ts.characterSpacing
                     var tw = ts.wordSpacing
-                    if (n == "\"" && operands.size >= 3) {
+                    if (n == "\"" && operands != null && operands.size >= 3) {
                         tw = (operands[0] as? COSNumber)?.floatValue() ?: tw
                         tc = (operands[1] as? COSNumber)?.floatValue() ?: tc
                     }
-                    ops[opIndex] = OpInfo(n, ts.font, ts.fontSize, tc, tw, rgb and 0xFFFFFF)
-                    opIndex
+                    val alpha = runCatching { gs.nonStrokeAlphaConstant.toFloat() }.getOrDefault(1f) * c.alpha
+                    val key = (c.id shl 20) + c.opIndex
+                    ops[key] = OpInfo(n, ts.font, ts.fontSize, tc, tw, rgb and 0xFFFFFF, alpha.coerceIn(0f, 1f))
+                    key
                 } else -1
             }
-            try { super.processOperator(operator, operands) } finally { if (depth == 0) curOp = -1 }
+            c.nest++
+            try { super.processOperator(operator, operands) } finally { c.nest--; if (c.nest == 0) c.curOp = -1 }
         }
 
         override fun showGlyph(textRenderingMatrix: Matrix, font: PDFont, code: Int, displacement: Vector) {
-            if (depth != 0 || curOp < 0) return
+            val curOp = ctx.curOp
+            if (curOp < 0) return
             val info = ops[curOp] ?: return
             val idx = info.glyphs++
+            if (info.alpha < 0.02f) return
             val mode = graphicsState.textState.renderingMode
             if (mode == RenderingMode.NEITHER || mode == RenderingMode.NEITHER_CLIP) return   // texto invisible (OCR)
             val trm = textRenderingMatrix.clone()
@@ -179,7 +234,8 @@ object PdfTextEditor {
         c.setStartPage(pageIndex + 1)
         c.setEndPage(pageIndex + 1)
         c.getText(doc)
-        return Analysis(groupLines(c.glyphs, c.ops, visW, visH), c.ops, visW, visH)
+        val usable = c.glyphs.filter { c.ctxs[it.op ushr 20].editable }
+        return Analysis(groupLines(usable, c.ops, visW, visH), c.ops, c.ctxs, visW, visH)
     }
 
     /** Agrupa los caracteres en líneas: misma línea base y sin huecos grandes (columnas, celdas). */
@@ -202,41 +258,91 @@ object PdfTextEditor {
             }
             if (cur.isNotEmpty()) segments += cur
         }
+        // Ancho real de cada letra, por fuente
+        val widths = java.util.IdentityHashMap<Any, HashMap<Char, Float>>()
+        for (g in all) if (g.unicode.length == 1) ops[g.op]?.font?.let { f ->
+            widths.getOrPut(f.cosObject) { HashMap() }.getOrPut(g.unicode[0]) { (g.x1 - g.x0) / g.size }
+        }
+        val looks = java.util.IdentityHashMap<Any, Look>()
         val lines = ArrayList<Line>()
         for (seg in segments) {
+            val track = trackingOf(seg)
             val text = StringBuilder()
+            // Trozos: inicio, primera letra (con su operador) y tamaño
+            class Part(val start: Int, val g: Glyph, var end: Int = start)
+            val parts = ArrayList<Part>()
+            fun sameLook(a: Glyph, b: Glyph): Boolean {
+                val x = ops[a.op]; val y = ops[b.op]
+                return x?.font?.cosObject === y?.font?.cosObject && x?.rgb == y?.rgb && x?.alpha == y?.alpha && abs(a.size - b.size) < 0.06f * a.size
+            }
             var prev: Glyph? = null
             for (g in seg) {
+                val blank = g.unicode.isBlank()
+                if (text.isEmpty() && blank) continue                     // espacios sueltos al principio
                 if (prev != null) {
                     // Negrita simulada (el mismo carácter dibujado dos veces casi en el mismo sitio)
                     if (g.unicode == prev.unicode && abs(g.x0 - prev.x0) < 0.2f * g.size) continue
                     val gap = g.x0 - prev.x1
-                    if (gap > 0.18f * g.size && !text.endsWith(" ") && g.unicode.isNotBlank()) text.append(' ')
+                    if (gap > (0.18f + track) * g.size && !text.endsWith(" ") && !blank) text.append(' ')
                 }
-                text.append(g.unicode)
+                val cur = parts.lastOrNull()
+                if (cur == null || (!blank && !sameLook(cur.g, g))) { cur?.end = text.length; parts += Part(text.length, g) }
+                text.append(if (blank) " " else g.unicode)
+                parts.last().end = text.length
                 prev = g
             }
-            val clean = text.toString().replace(' ', ' ').trimEnd()
+            val clean = text.toString().trimEnd()
             if (clean.isBlank()) continue
-            val first = seg.firstOrNull { it.unicode.isNotBlank() } ?: seg[0]
-            val size = seg.maxOf { it.size }
-            val left = seg.minOf { it.x0 }; val right = seg.maxOf { it.x1 }
+            val first = seg.first { it.unicode.isNotBlank() }
+            val solid = seg.filter { it.unicode.isNotBlank() }
+            val left = solid.minOf { it.x0 }; val right = solid.maxOf { it.x1 }
             val top = seg.maxOf { it.baseline + it.size * 0.82f }; val bottom = seg.minOf { it.baseline - it.size * 0.24f }
-            val info = ops[first.op]
-            val font = info?.font
-            val fname = font?.name.orEmpty().substringAfter('+')
-            val desc = runCatching { font?.fontDescriptor }.getOrNull()
-            val serif = desc?.isSerif == true || SERIF.containsMatchIn(fname) || panoseSerif(font) == true
-            val bold = desc?.isForceBold == true || BOLD.containsMatchIn(fname) || (desc?.fontWeight ?: 0f) >= 600f
-            val italic = desc?.isItalic == true || ITALIC.containsMatchIn(fname)
+            val spans = ArrayList<PdfSpan>(); val styles = ArrayList<Style>()
+            for (pt in parts) {
+                val end = min(pt.end, clean.length)
+                if (pt.start >= end) continue
+                val info = ops[pt.g.op]
+                val font = info?.font
+                val look = if (font == null) Look("", false, false, false) else looks.getOrPut(font.cosObject) { lookOf(font) }
+                spans += PdfSpan(pt.start, end, look.name, pt.g.size, info?.rgb ?: 0, look.serif, look.bold, look.italic, track,
+                    font?.let { widths[it.cosObject] } ?: emptyMap())
+                styles += Style(pt.g.trm, font, info?.rgb ?: 0, info?.alpha ?: 1f, track)
+            }
+            if (spans.isEmpty()) continue
+            // El formato principal de la línea es el del trozo más largo
+            val mi = spans.indices.maxByOrNull { spans[it].end - spans[it].start }!!
+            val m = spans[mi]
             lines += Line(
                 PdfTextLine(0, clean, left / visW, (visH - top) / visH, (right - left).coerceAtLeast(1f) / visW,
-                    (top - bottom) / visH, size, info?.rgb ?: 0, fname, serif, bold, italic),
-                seg, first.trm, font,
+                    (top - bottom) / visH, m.sizePt, m.rgb, m.fontName, m.serif, m.bold, m.italic, spans),
+                seg, first.trm, styles[mi], styles,
             )
         }
         lines.sortWith(compareBy<Line> { it.info.y }.thenBy { it.info.x })
-        return lines.mapIndexed { i, l -> Line(l.info.copy(id = i), l.glyphs, l.trm, l.font) }
+        return lines.mapIndexed { i, l -> Line(l.info.copy(id = i), l.glyphs, l.trm, l.main, l.styles) }
+    }
+
+    /** Separación extra constante entre las letras (rótulos "E S P A C I A D O S"), en tamaños de letra. */
+    private fun trackingOf(seg: List<Glyph>): Float {
+        val gaps = ArrayList<Float>()
+        for (i in 1 until seg.size) {
+            val a = seg[i - 1]; val b = seg[i]
+            if (a.unicode.isNotBlank() && b.unicode.isNotBlank()) gaps += (b.x0 - a.x1) / b.size
+        }
+        if (gaps.size < 3) return 0f
+        gaps.sort()
+        val mid = gaps[gaps.size / 2]
+        return if (mid > 0.04f && gaps[gaps.size / 5] > mid * 0.6f) mid else 0f
+    }
+
+    private class Look(val name: String, val serif: Boolean, val bold: Boolean, val italic: Boolean)
+
+    private fun lookOf(font: PDFont): Look {
+        val fname = font.name.orEmpty().substringAfter('+')
+        val desc = runCatching { font.fontDescriptor }.getOrNull()
+        return Look(fname, desc?.isSerif == true || SERIF.containsMatchIn(fname) || panoseSerif(font) == true,
+            desc?.isForceBold == true || BOLD.containsMatchIn(fname) || (desc?.fontWeight ?: 0f) >= 600f,
+            desc?.isItalic == true || ITALIC.containsMatchIn(fname))
     }
 
     private val SERIF = Regex("Times|Serif|Roman|Georgia|Gelasio|Garamond|Cambria|Constantia|Book|Minion|Palatino|Caslon|Bodoni|Baskerville|Century|Bitter|Merriweather|Lora|Charter|Crimson|Playfair|Literata|Didot", RegexOption.IGNORE_CASE)
@@ -256,128 +362,241 @@ object PdfTextEditor {
     private val ITALIC = Regex("Italic|Oblique|Kursiv|Cursiva", RegexOption.IGNORE_CASE)
 
     /**
-     * Archivo de la letra (TrueType) que usa una línea, para escribir en pantalla con la misma letra.
-     * Solo si su tabla Unicode tiene todas las letras de [sample] (si no, se vería con otras letras).
+     * La letra (TrueType) de un trozo de una línea, lista para escribir en pantalla con ella. Los PDF
+     * suelen traerla sin la tabla que dice qué dibujo es cada letra: se rehace con la del propio PDF.
      */
-    fun fontProgram(doc: PDDocument, pageIndex: Int, lineId: Int, sample: String): ByteArray? = runCatching {
-        val font = analyze(doc, pageIndex).lines.getOrNull(lineId)?.font ?: return null
-        val ttf = when (font) {
-            is com.tom_roush.pdfbox.pdmodel.font.PDTrueTypeFont -> font.getTrueTypeFont()
-            is PDType0Font -> (font.getDescendantFont() as? com.tom_roush.pdfbox.pdmodel.font.PDCIDFontType2)?.getTrueTypeFont()
-            else -> null
-        } ?: return null
-        val cmap = ttf.getUnicodeCmapLookup(false) ?: return null
-        var i = 0
-        while (i < sample.length) {
-            val cp = sample.codePointAt(i); i += Character.charCount(cp)
-            if (!Character.isWhitespace(cp) && cp != 0xA0 && cmap.getGlyphId(cp) <= 0) return null
+    fun fontProgram(doc: PDDocument, pageIndex: Int, lineId: Int, span: Int): ByteArray? = runCatching {
+        val font = analyze(doc, pageIndex).lines.getOrNull(lineId)?.styles?.getOrNull(span)?.font ?: return null
+        val file = font.fontDescriptor?.fontFile2?.toByteArray() ?: return null
+        val map = java.util.TreeMap<Int, Int>()
+        when (font) {
+            is PDType0Font -> for ((u, bytes) in reverseMap(font) ?: return null) {
+                if (u.codePointCount(0, u.length) != 1 || bytes.size != 2) continue
+                val code = ((bytes[0].toInt() and 0xFF) shl 8) or (bytes[1].toInt() and 0xFF)
+                map[u.codePointAt(0)] = font.codeToGID(code)
+            }
+            is com.tom_roush.pdfbox.pdmodel.font.PDTrueTypeFont -> for ((u, bytes) in reverseMap(font) ?: return null) {
+                if (u.codePointCount(0, u.length) != 1) continue
+                map[u.codePointAt(0)] = font.codeToGID(bytes[0].toInt() and 0xFF)
+            }
+            else -> return null
         }
-        font.fontDescriptor?.fontFile2?.toByteArray()
+        map.values.removeAll { it <= 0 }
+        if (map.isEmpty()) null else TtfCmap.withCmap(file, map)
     }.getOrNull()
 
     /** Líneas editables de una página. */
     fun lines(doc: PDDocument, pageIndex: Int): List<PdfTextLine> = analyze(doc, pageIndex).lines.map { it.info }
 
+    /** Texto listo para dibujar: con códigos ([codes]) o, si hace falta una letra de fuera, como [text]. */
+    private class Draw(val font: PDFont, val codes: COSArray?, val text: String, val m: Matrix, val rgb: Int, val alpha: Float, val tracking: Float)
+
     /**
-     * Sustituye el texto de las líneas indicadas ([lineId] -> texto nuevo; vacío borra la línea).
-     * [expected] lleva el texto original de cada línea para comprobar que es la misma.
+     * Cambia el texto de las líneas indicadas: quita sus caracteres del contenido (de la página o del
+     * grupo donde estén) y escribe el nuevo con la letra, el tamaño y el color de cada trozo original.
      */
-    fun replace(doc: PDDocument, pageIndex: Int, changes: Map<Int, String>, expected: Map<Int, String>, fallbackFont: () -> PDFont) {
+    fun replace(doc: PDDocument, pageIndex: Int, changes: List<LineChange>, fallbackFont: () -> PDFont) {
         if (changes.isEmpty()) return
         val page = doc.getPage(pageIndex)
         val a = analyze(doc, pageIndex)
-        val targets = changes.keys.mapNotNull { id ->
-            val l = a.lines.getOrNull(id) ?: return@mapNotNull null
-            if (expected[id] != null && expected[id] != l.info.text) null else l
-        }
+        val targets = changes.mapNotNull { c -> a.lines.getOrNull(c.lineId)?.takeIf { it.info.text == c.expected }?.let { it to c } }
         if (targets.isEmpty()) throw java.io.IOException("El PDF cambió y no se encontraron las líneas editadas.")
+        val sources = PageFonts(a.lines)
 
-        // 1) Quitar del contenido los caracteres de las líneas editadas.
-        val remove = HashMap<Int, MutableSet<Int>>()
-        for (l in targets) for (g in l.glyphs) remove.getOrPut(g.op) { HashSet() } += g.index
-        val tokens = removeGlyphs(page, a.ops, remove)
-        // 2) El texto nuevo: con la fuente original (sus mismos códigos) cuando tiene todas las letras.
-        val withOriginal = ArrayList<Pair<Line, List<COSArray>>>()
-        val others = ArrayList<Line>()
-        for (l in targets) {
-            val t = changes[l.info.id] ?: continue
-            if (t.isBlank()) continue
-            val arrays = if (tokens != null) l.font?.let { encodeWithFont(it, t) } else null
-            if (arrays != null) withOriginal += l to arrays else others += l
+        // 1) Quitar los caracteres originales de cada contenido
+        val remove = HashMap<Int, HashMap<Int, MutableSet<Int>>>()
+        for ((l, _) in targets) for (g in l.glyphs)
+            remove.getOrPut(g.op ushr 20) { HashMap() }.getOrPut(g.op) { HashSet() } += g.index
+        val failed = HashSet<Int>()
+        var wrapped = false
+        val cloned = HashMap<Int, PDFormXObject>()
+        for ((cid, byOp) in remove) {
+            val ctx = a.ctxs[cid]
+            val tokens = removeGlyphs(ctx.form ?: page, cid, a.ops, byOp)
+            if (tokens == null) { failed += cid; continue }
+            if (cid == 0) {
+                val out = ArrayList<Any>(tokens.size + 2)
+                out.add(Operator.getOperator("q")); out.addAll(tokens); out.add(Operator.getOperator("Q"))
+                page.setContents(streamOf(doc, out))
+                wrapped = true
+            } else {
+                val copy = runCatching { cloneForm(doc, page, ctx, cloned) }.getOrNull()
+                if (copy == null) { failed += cid; continue }
+                copy.cosObject.createOutputStream(COSName.FLATE_DECODE).use { ContentStreamWriter(it).writeTokens(tokens) }
+            }
         }
-        if (tokens != null) {
-            val out = ArrayList<Any>(tokens.size + 40)
-            out.add(Operator.getOperator("q")); out.addAll(tokens); out.add(Operator.getOperator("Q"))
-            for ((l, arrays) in withOriginal) appendText(out, page, l, arrays)
-            val stream = PDStream(doc)
-            stream.createOutputStream(COSName.FLATE_DECODE).use { os -> ContentStreamWriter(os).writeTokens(out) }
-            page.setContents(stream)
+        // Si algún contenido no se pudo modificar, sus líneas se tapan (último recurso)
+        val covered = targets.filter { (l, _) -> l.glyphs.any { it.op ushr 20 in failed } }
+        if (!wrapped || covered.isNotEmpty()) PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+            for ((l, _) in covered) {
+                cs.saveGraphicsState()
+                cs.setNonStrokingColor(1f, 1f, 1f)
+                val i = l.info
+                val (ux, uy, uw, uh) = visualRectToUser(page, a.visW, a.visH, i.x, i.y, i.w, i.h)
+                cs.addRect(ux, uy, uw, uh); cs.fill()
+                cs.restoreGraphicsState()
+            }
         }
-        // 3) El resto (o todo, si el contenido no se pudo modificar): fuente estándar parecida.
-        if (tokens == null || others.isNotEmpty()) {
-            PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
-                if (tokens == null) for (l in targets) {
-                    cs.saveGraphicsState()
-                    cs.setNonStrokingColor(1f, 1f, 1f)
-                    val i = l.info
-                    val (ux, uy, uw, uh) = visualRectToUser(page, a.visW, a.visH, i.x, i.y, i.w, i.h)
-                    cs.addRect(ux, uy, uw, uh); cs.fill()
-                    cs.restoreGraphicsState()
+
+        // 2) El texto nuevo
+        val draws = ArrayList<Draw>()
+        for ((l, c) in targets) {
+            val pieces = c.pieces ?: c.text.replace("\r", "").split('\n').mapIndexed { i, row ->
+                val main = l.styles.indexOf(l.main)
+                PdfPiece(listOf(PdfRun(row, l.info.id, main)), 0f, i * 1.2f * l.info.sizePt / a.visH)
+            }
+            for (pc in pieces) {
+                val off = visualVector(page, pc.dx * a.visW, -pc.dy * a.visH)
+                var ox = l.trm.getValue(2, 0) + off.first; var oy = l.trm.getValue(2, 1) + off.second
+                for (run in pc.runs) {
+                    if (run.text.isEmpty()) continue
+                    val st = a.lines.getOrNull(run.line)?.styles?.getOrNull(run.span) ?: l.main
+                    val look = a.lines.getOrNull(run.line)?.info ?: l.info
+                    for ((font, codes, text, w) in sources.layout(st, look, run.span, run.text, fallbackFont)) {
+                        val m = Matrix(st.trm.getValue(0, 0) * c.scale, st.trm.getValue(0, 1) * c.scale,
+                            st.trm.getValue(1, 0) * c.scale, st.trm.getValue(1, 1) * c.scale, ox, oy)
+                        draws += Draw(font, codes, text, m, st.rgb, st.alpha, st.tracking)
+                        val adv = w + st.tracking * text.length
+                        ox += adv * m.getValue(0, 0); oy += adv * m.getValue(0, 1)
+                    }
                 }
-                for (l in others) drawLine(cs, l, changes.getValue(l.info.id), fallbackFont)
+            }
+        }
+        val coded = draws.filter { it.codes != null }
+        if (coded.isNotEmpty()) {
+            val out = ArrayList<Any>()
+            for (d in coded) appendText(out, page, d)
+            page.setContents(page.contentStreams.asSequence().toList() + streamOf(doc, out))
+        }
+        val plain = draws.filter { it.codes == null }
+        if (plain.isNotEmpty()) PDPageContentStream(doc, page, PDPageContentStream.AppendMode.APPEND, true, true).use { cs ->
+            for (d in plain) {
+                cs.saveGraphicsState()
+                cs.setNonStrokingColor((d.rgb shr 16 and 255) / 255f, (d.rgb shr 8 and 255) / 255f, (d.rgb and 255) / 255f)
+                cs.beginText(); cs.setFont(d.font, 1f); cs.setTextMatrix(d.m)
+                runCatching { cs.showText(d.text) }
+                cs.endText(); cs.restoreGraphicsState()
             }
         }
     }
 
-    /** Añade al contenido el texto nuevo con la fuente original, en la misma matriz y color. */
-    private fun appendText(out: MutableList<Any>, page: PDPage, l: Line, rows: List<COSArray>) {
-        val font = l.font ?: return
-        val res = page.resources ?: com.tom_roush.pdfbox.pdmodel.PDResources().also { page.resources = it }
-        val name = res.fontNames.firstOrNull { n -> runCatching { res.getFont(n)?.cosObject === font.cosObject }.getOrDefault(false) }
-            ?: res.add(font)
-        val rgb = l.info.rgb
-        val m = l.trm
-        out.add(Operator.getOperator("q"))
-        out.add(COSFloat((rgb shr 16 and 255) / 255f)); out.add(COSFloat((rgb shr 8 and 255) / 255f)); out.add(COSFloat((rgb and 255) / 255f))
-        out.add(Operator.getOperator("rg"))
-        out.add(Operator.getOperator("BT"))
-        out.add(name); out.add(COSFloat(1f)); out.add(Operator.getOperator("Tf"))
-        for (v in listOf(m.getValue(0, 0), m.getValue(0, 1), m.getValue(1, 0), m.getValue(1, 1), m.getValue(2, 0), m.getValue(2, 1))) out.add(COSFloat(v))
-        out.add(Operator.getOperator("Tm"))
-        rows.forEachIndexed { i, arr ->
-            if (i > 0) { out.add(COSFloat(0f)); out.add(COSFloat(-1.2f)); out.add(Operator.getOperator("Td")) }
-            out.add(arr); out.add(Operator.getOperator("TJ"))
-        }
-        out.add(Operator.getOperator("ET"))
-        out.add(Operator.getOperator("Q"))
+    private fun streamOf(doc: PDDocument, tokens: List<Any>): PDStream {
+        val stream = PDStream(doc)
+        stream.createOutputStream(COSName.FLATE_DECODE).use { ContentStreamWriter(it).writeTokens(tokens) }
+        return stream
     }
 
-    /**
-     * Codifica [text] con los códigos que la propia fuente del PDF ya usa (su tabla ToUnicode).
-     * Así funciona también con fuentes incrustadas como subconjunto. Null si falta alguna letra.
-     */
-    private fun encodeWithFont(font: PDFont, text: String): List<COSArray>? = runCatching {
-        val map = reverseMap(font) ?: return null
-        text.replace("\r", "").split('\n').map { row ->
-            val arr = COSArray()
-            val buf = ByteArrayOutputStream()
+    /** Copia del grupo para esta página (otras páginas pueden usar el mismo) y de los que lo contienen. */
+    private fun cloneForm(doc: PDDocument, page: PDPage, ctx: Ctx, done: HashMap<Int, PDFormXObject>): PDFormXObject = done.getOrPut(ctx.id) {
+        val form = ctx.form!!; val name = ctx.name!!
+        val parent = ctx.parent!!
+        val res: PDResources = if (parent.id == 0) ownResources(page.resources) { page.resources = it }
+            else cloneForm(doc, page, parent, done).let { p -> ownResources(p.resources ?: PDResources()) { p.resources = it } }
+        val src = form.cosObject
+        val copy = doc.document.createCOSStream()
+        for (k in src.keySet()) if (k != COSName.LENGTH && k != COSName.FILTER && k != COSName.DECODE_PARMS) copy.setItem(k, src.getItem(k))
+        copy.createOutputStream(COSName.FLATE_DECODE).use { o -> src.createInputStream().use { it.copyTo(o) } }
+        (res.cosObject.getDictionaryObject(COSName.XOBJECT) as COSDictionary).setItem(name, copy)
+        PDFormXObject(copy)
+    }
+
+    /** Recursos propios (sin compartir) con su lista de objetos también copiada. */
+    private fun ownResources(r: PDResources, set: (PDResources) -> Unit): PDResources {
+        val d = COSDictionary(r.cosObject)
+        d.setItem(COSName.XOBJECT, COSDictionary(d.getDictionaryObject(COSName.XOBJECT) as? COSDictionary ?: COSDictionary()))
+        return PDResources(d).also(set)
+    }
+
+    /** Desplazamiento visual (x derecha, y arriba) en las coordenadas de la página girada. */
+    private fun visualVector(page: PDPage, vx: Float, vy: Float): Pair<Float, Float> = when (page.rotation) {
+        90 -> -vy to vx
+        180 -> -vx to -vy
+        270 -> vy to -vx
+        else -> vx to vy
+    }
+
+    private data class Laid(val font: PDFont, val codes: COSArray?, val text: String, val width: Float)
+
+    /** Fuentes de la página, para completar las letras que falten en una con otra de la misma familia. */
+    private class PageFonts(lines: List<Line>) {
+        private class F(val font: PDFont, val look: Look)
+        private val fonts = ArrayList<F>().apply {
+            for (l in lines) for (st in l.styles) { val f = st.font ?: continue
+                if (none { it.font.cosObject === f.cosObject }) add(F(f, lookOf(f))) }
+        }
+        private val maps = java.util.IdentityHashMap<Any, Map<String, ByteArray>?>()
+        private fun map(f: PDFont) = maps.getOrPut(f.cosObject) { reverseMap(f) }
+
+        /** Reparte [text] por palabras: con su fuente si tiene las letras; si no, una hermana; si no, una estándar. */
+        fun layout(st: Style, line: PdfTextLine, span: Int, text: String, fallback: () -> PDFont): List<Laid> {
+            val own = st.font
+            if (own != null) encode(own, text)?.let { return listOf(it) }
+            val sp = line.spans.getOrNull(span)
+            val family = sp?.fontName?.substringBefore('-').orEmpty()
+            val mine = own?.let { lookOf(it) }
+            val sisters = fonts.filter { it.font !== own && it.look.name.substringBefore('-') == family }
+                .sortedBy { (if (it.look.bold != mine?.bold) 2 else 0) + (if (it.look.italic != mine?.italic) 2 else 0) }
+            val out = ArrayList<Laid>()
+            for (word in Regex(" *[^ ]+| +").findAll(text).map { it.value }) {
+                val laid = own?.let { encode(it, word) }
+                    ?: sisters.firstNotNullOfOrNull { encode(it.font, word) }
+                    ?: standard(sp ?: PdfSpan(0, 0, line.fontName, line.sizePt, line.rgb, line.serif, line.bold, line.italic, 0f, emptyMap()), word, fallback)
+                val last = out.lastOrNull()
+                if (last != null && last.codes != null && laid.codes != null && last.font === laid.font) {
+                    for (e in laid.codes) last.codes.add(e)
+                    out[out.size - 1] = Laid(last.font, last.codes, last.text + laid.text, last.width + laid.width)
+                } else out += laid
+            }
+            return out
+        }
+
+        private fun encode(font: PDFont, text: String): Laid? = runCatching {
+            val m = map(font) ?: return null
+            val arr = COSArray(); val buf = ByteArrayOutputStream(); var w = 0f
             fun flush() { if (buf.size() > 0) { arr.add(COSString(buf.toByteArray())); buf.reset() } }
             var i = 0
-            while (i < row.length) {
-                val cp = row.codePointAt(i)
-                val ch = String(Character.toChars(cp))
-                i += ch.length
-                val bytes = map[ch] ?: map[java.text.Normalizer.normalize(ch, java.text.Normalizer.Form.NFC)]
+            while (i < text.length) {
+                val cp = text.codePointAt(i); val ch = String(Character.toChars(cp)); i += ch.length
+                val bytes = m[ch] ?: m[java.text.Normalizer.normalize(ch, java.text.Normalizer.Form.NFC)]
                 if (bytes == null) {
-                    if (cp == ' '.code || cp == 0xA0) { flush(); arr.add(COSFloat(-250f)); continue }   // espacio sin glifo
+                    if (cp == ' '.code || cp == 0xA0) { flush(); arr.add(COSFloat(-250f)); w += 0.25f; continue }   // espacio sin dibujo
                     return null
                 }
                 buf.write(bytes)
+                w += font.getDisplacement(font.readCode(ByteArrayInputStream(bytes))).x
             }
             flush()
-            arr
+            Laid(font, arr, text, w)
+        }.getOrNull()
+
+        private fun standard(sp: PdfSpan, text: String, fallback: () -> PDFont): Laid {
+            val std = standardFont(sp)
+            runCatching { std.encode(text) }.getOrNull()?.let { return Laid(std, COSArray().apply { add(COSString(it)) }, text, std.getStringWidth(text) / 1000f) }
+            val f = fallback()
+            return Laid(f, null, text, runCatching { f.getStringWidth(text) / 1000f }.getOrDefault(text.length * 0.5f))
         }
-    }.getOrNull()
+    }
+
+    /** Añade un texto con sus códigos, matriz, color y opacidad. */
+    private fun appendText(out: MutableList<Any>, page: PDPage, d: Draw) {
+        val res = page.resources ?: PDResources().also { page.resources = it }
+        val name = res.fontNames.firstOrNull { n -> runCatching { res.getFont(n)?.cosObject === d.font.cosObject }.getOrDefault(false) }
+            ?: res.add(d.font)
+        fun op(n: String) { out.add(Operator.getOperator(n)) }
+        fun num(v: Float) { out.add(COSFloat(v)) }
+        op("q")
+        if (d.alpha < 0.995f) {
+            out.add(res.add(com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = d.alpha })); op("gs")
+        }
+        num((d.rgb shr 16 and 255) / 255f); num((d.rgb shr 8 and 255) / 255f); num((d.rgb and 255) / 255f); op("rg")
+        op("BT")
+        out.add(name); num(1f); op("Tf")
+        num(d.tracking); op("Tc")
+        for (r in 0..2) for (c in 0..1) num(d.m.getValue(r, c))
+        op("Tm")
+        out.add(d.codes!!); op("TJ")
+        op("ET"); op("Q")
+    }
 
     private fun usable(font: PDFont, code: Int): Boolean =
         runCatching { (font !is PDVectorFont || !font.isEmbedded || font.hasGlyph(code)) && font.getWidth(code) > 0f }.getOrDefault(false)
@@ -401,66 +620,26 @@ object PdfTextEditor {
         return m
     }
 
-    private fun drawLine(cs: PDPageContentStream, l: Line, text: String, fallbackFont: () -> PDFont) {
-        val rows = text.replace("\r", "").split('\n')
-        val font = pickFont(l, rows.joinToString(""), fallbackFont)
-        val rgb = l.info.rgb
-        cs.saveGraphicsState()
-        cs.setNonStrokingColor((rgb shr 16 and 255) / 255f, (rgb shr 8 and 255) / 255f, (rgb and 255) / 255f)
-        cs.beginText()
-        cs.setFont(font, 1f)          // el tamaño ya va en la matriz del texto original
-        cs.setTextMatrix(l.trm)
-        rows.forEachIndexed { i, row ->
-            if (i > 0) cs.newLineAtOffset(0f, -1.2f)
-            if (row.isNotEmpty()) cs.showText(row)
-        }
-        cs.endText()
-        cs.restoreGraphicsState()
+    /** La fuente estándar más parecida. */
+    private fun standardFont(l: PdfSpan): PDFont = when {
+        Regex("Courier|Mono|Consol", RegexOption.IGNORE_CASE).containsMatchIn(l.fontName) ->
+            if (l.bold && l.italic) PDType1Font.COURIER_BOLD_OBLIQUE else if (l.bold) PDType1Font.COURIER_BOLD
+            else if (l.italic) PDType1Font.COURIER_OBLIQUE else PDType1Font.COURIER
+        l.serif ->
+            if (l.bold && l.italic) PDType1Font.TIMES_BOLD_ITALIC else if (l.bold) PDType1Font.TIMES_BOLD
+            else if (l.italic) PDType1Font.TIMES_ITALIC else PDType1Font.TIMES_ROMAN
+        else ->
+            if (l.bold && l.italic) PDType1Font.HELVETICA_BOLD_OBLIQUE else if (l.bold) PDType1Font.HELVETICA_BOLD
+            else if (l.italic) PDType1Font.HELVETICA_OBLIQUE else PDType1Font.HELVETICA
     }
-
-    /** La fuente original si tiene todas las letras; si no, la estándar más parecida; si no, una Unicode. */
-    private fun pickFont(l: Line, text: String, fallback: () -> PDFont): PDFont {
-        l.font?.let { if (canDraw(it, text)) return it }
-        val std = when {
-            Regex("Courier|Mono|Consol", RegexOption.IGNORE_CASE).containsMatchIn(l.info.fontName) ->
-                if (l.info.bold && l.info.italic) PDType1Font.COURIER_BOLD_OBLIQUE else if (l.info.bold) PDType1Font.COURIER_BOLD
-                else if (l.info.italic) PDType1Font.COURIER_OBLIQUE else PDType1Font.COURIER
-            l.info.serif ->
-                if (l.info.bold && l.info.italic) PDType1Font.TIMES_BOLD_ITALIC else if (l.info.bold) PDType1Font.TIMES_BOLD
-                else if (l.info.italic) PDType1Font.TIMES_ITALIC else PDType1Font.TIMES_ROMAN
-            else ->
-                if (l.info.bold && l.info.italic) PDType1Font.HELVETICA_BOLD_OBLIQUE else if (l.info.bold) PDType1Font.HELVETICA_BOLD
-                else if (l.info.italic) PDType1Font.HELVETICA_OBLIQUE else PDType1Font.HELVETICA
-        }
-        if (runCatching { std.encode(text); true }.getOrDefault(false)) return std
-        return fallback()
-    }
-
-    private fun canDraw(font: PDFont, text: String): Boolean = runCatching {
-        var i = 0
-        while (i < text.length) {
-            val cp = text.codePointAt(i)
-            val s = String(Character.toChars(cp))
-            i += s.length
-            val bytes = font.encode(s)
-            if (bytes.isEmpty()) return false
-            if (cp == ' '.code) continue
-            if (font.isEmbedded && font is PDVectorFont) {
-                val code = font.readCode(ByteArrayInputStream(bytes))
-                if (!font.hasGlyph(code)) return false
-            }
-            if (font.getWidth(font.readCode(ByteArrayInputStream(bytes))) <= 0f) return false
-        }
-        true
-    }.getOrDefault(false)
 
     /**
      * Reescribe el contenido de la página sin los caracteres indicados. Cada carácter quitado se
      * sustituye por su avance (un número dentro de TJ) para que el resto del texto no se mueva.
      * Devuelve null si el contenido no coincide con el análisis (entonces no se toca nada).
      */
-    private fun removeGlyphs(page: PDPage, ops: Map<Int, OpInfo>, remove: Map<Int, Set<Int>>): List<Any>? = runCatching {
-        val parser = PDFStreamParser(page)
+    private fun removeGlyphs(content: com.tom_roush.pdfbox.contentstream.PDContentStream, ctx: Int, ops: Map<Int, OpInfo>, remove: Map<Int, Set<Int>>): List<Any>? = runCatching {
+        val parser = PDFStreamParser(content)
         val tokens = ArrayList<Any>()
         while (true) tokens += parser.parseNextToken() ?: break
         // Posición de cada operador dentro de la lista de tokens
@@ -469,7 +648,7 @@ object PdfTextEditor {
         val out = ArrayList<Any>(tokens.size + remove.size * 4)
         var last = 0
         for (opi in remove.keys.sorted()) {
-            val pos = opPos.getOrNull(opi) ?: return null
+            val pos = opPos.getOrNull(opi - (ctx shl 20)) ?: return null
             val op = tokens[pos] as Operator
             val info = ops[opi] ?: return null
             if (op.name != info.name) return null

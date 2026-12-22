@@ -310,7 +310,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
     /** Alto actual del cuadro de escritura, en fracción de la página. */
     var activeHeight by mutableFloatStateOf(0f)
     /** Texto ya escrito en cada párrafo (por su clave), para seguir editándolo. */
-    private val paraText = HashMap<String, String>()
+    private val paraText = HashMap<String, Pair<String, List<Int>>>()
     private val paraCache = HashMap<Int, Pair<List<PdfTextLine>, List<PdfPara>>>()
     private var newCounter = 0
 
@@ -320,7 +320,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         return groupParagraphs(page, ls).also { paraCache[page] = ls to it }
     }
 
-    fun updateActive(v: androidx.compose.ui.text.input.TextFieldValue) { active = active?.copy(value = v) }
+    fun updateActive(v: androidx.compose.ui.text.input.TextFieldValue) { active = active?.typed(v) }
 
     // ------------------------------------------------------------------ vista previa real
 
@@ -329,23 +329,31 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
      * así no hace falta tapar nada con blanco: clave del contenido -> imagen de la página.
      */
     val previews = mutableStateMapOf<Int, Pair<String, Bitmap>>()
-    /** Letra del propio PDF del párrafo que se está escribiendo (null = una parecida del teléfono). */
-    var activeFont by mutableStateOf<FontFamily?>(null); private set
+    /** Letras del propio PDF del párrafo que se está escribiendo, por formato (sin ella, una parecida del teléfono). */
+    var activeFonts by mutableStateOf<Map<Int, FontFamily>>(emptyMap()); private set
     private val fontCache = HashMap<String, FontFamily?>()
 
-    /** Cambios de texto de una página para la vista previa; el párrafo que se escribe sale quitado. */
+    /**
+     * Cambios de una página para la vista previa. El párrafo que se escribe y la imagen seleccionada
+     * salen quitados: se dibujan encima, en vivo.
+     */
     fun previewEdits(page: Int): List<PdfEdit> {
         val a = active
-        val list = edits.filter { it.page == page && (it is PdfEdit.ReplaceText || it is PdfEdit.Text) && (a == null || groupOf(it) != a.group) }
-            .toMutableList()
+        val sel = (selImage as? ImageSel.Own)?.img?.takeIf { it.page == page }
+        val list = edits.filter {
+            it.page == page && (it is PdfEdit.ReplaceText || it is PdfEdit.Text || (it is PdfEdit.MoveImage && it.image.id != sel?.id)) &&
+                (a == null || groupOf(it) != a.group)
+        }.toMutableList()
         if (a != null && a.page == page) a.para?.lines?.forEach { list += PdfEdit.ReplaceText(page, it, "", a.group) }
+        if (sel != null) list += PdfEdit.MoveImage(page, sel, null)
         return list
     }
 
     fun previewKey(list: List<PdfEdit>, widthPx: Int): String = "$widthPx|" + list.joinToString("¦") { e ->
         when (e) {
-            is PdfEdit.ReplaceText -> "r${e.line.id}=${e.text}"
+            is PdfEdit.ReplaceText -> "r${e.line.id}=${e.text}*${e.scale}${e.pieces.orEmpty()}"
             is PdfEdit.Text -> "t${e.x},${e.y},${e.sizePt},${e.rgb},${e.bold},${e.italic},${e.serif}=${e.text}"
+            is PdfEdit.MoveImage -> "m${e.image.id}=${e.geom}"
             else -> ""
         }
     }
@@ -374,22 +382,24 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         if (bmp != null && file == f) previews[page] = key to bmp
     }
 
-    /** Carga la letra del PDF del párrafo para escribir con ella (si el PDF la trae y sirve). */
-    private fun loadActiveFont(p: PdfPara) {
+    /** Carga las letras del PDF del párrafo para escribir con ellas (si el PDF las trae). */
+    private fun loadActiveFonts(p: PdfPara) {
         val f = file ?: return
-        val k = "${p.page}:${p.first.fontName}:${p.first.bold}:${p.first.italic}"
-        if (fontCache.containsKey(k)) { activeFont = fontCache[k]; return }
+        activeFonts = emptyMap()
         viewModelScope.launch {
-            val fam = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = tools.lineFont(f, password, p.page, p.first.id, p.original) ?: return@runCatching null
-                    val tf = files.newTempFile(".ttf").apply { writeBytes(bytes) }
-                    val t = android.graphics.Typeface.createFromFile(tf)
-                    if (t == null || t == android.graphics.Typeface.DEFAULT) null else FontFamily(androidx.compose.ui.text.font.Typeface(t))
-                }.getOrNull()
+            for ((i, st) in p.styles.withIndex()) {
+                val k = "${f.absolutePath}:${p.page}:${st.look.fontName}"
+                if (!fontCache.containsKey(k)) fontCache[k] = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bytes = tools.lineFont(f, password, p.page, st.line, st.span) ?: return@runCatching null
+                        val tf = files.newTempFile(".ttf").apply { writeBytes(bytes) }
+                        val t = android.graphics.Typeface.createFromFile(tf)
+                        if (t == null || t == android.graphics.Typeface.DEFAULT) null else FontFamily(androidx.compose.ui.text.font.Typeface(t))
+                    }.getOrNull()
+                }
+                if (active?.group != p.key) return@launch
+                fontCache[k]?.let { activeFonts = activeFonts + (i to it) }
             }
-            fontCache[k] = fam
-            if (active?.group == p.key) activeFont = fam
         }
     }
 
@@ -398,12 +408,11 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         val a = active
         if (a != null && a.page == page && a.contains(pos, activeHeight)) return   // el propio cuadro mueve el cursor
         commitActive()
-        if (tool == SignTool.EDIT) paragraphs(page).firstOrNull { it.contains(pos) }?.let { p ->
-            val text = paraText[p.key] ?: p.original
-            active = ActiveText.forPara(p, text, if (paraText.containsKey(p.key)) text.length else p.caretAt(pos), pageSize)
+        if (tool == SignTool.EDIT) paragraphs(page).mapNotNull { p -> p.distance(pos)?.let { p to it } }.minByOrNull { it.second }?.first?.let { p ->
+            val typed = paraText[p.key]
+            active = ActiveText.forPara(p, typed?.first ?: p.original, if (typed != null) typed.first.length else p.caretAt(pos, pageSize.first), pageSize, typed?.second)
             activeHeight = p.bottom - p.y
-            activeFont = null
-            loadActiveFont(p)
+            loadActiveFonts(p)
             return
         }
         // Una imagen: se selecciona (con sus controladores) en lugar de abrir un texto nuevo encima
@@ -429,7 +438,7 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
         val group = a.group
         edits.removeAll { groupOf(it) == group }
         if (a.para != null) {
-            if (a.value.text == a.para.original) paraText.remove(group) else paraText[group] = a.value.text
+            if (a.value.text == a.para.original) paraText.remove(group) else paraText[group] = a.value.text to a.styles
         }
         edits.addAll(commitToEdits(a))
     }
@@ -820,9 +829,10 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
             for (img in vm.images[index].orEmpty()) key(img.id) {
                 val selected = (sel as? ImageSel.Own)?.img?.id == img.id
                 val now = if (selected && live != null) live else vm.ownGeom(img)
-                val changed = vm.ownChange(img) != null || (selected && live != null)
+                // Con la vista previa lista, la imagen ya está movida de verdad en la página
+                val changed = (vm.ownChange(img) != null && !fresh) || selected
                 if (changed) {
-                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                if (!fresh) androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                     val cs = img.geom.corners()
                     val path = androidx.compose.ui.graphics.Path().apply {
                         moveTo(cs[0].first * ptToPx, cs[0].second * ptToPx)
@@ -911,24 +921,56 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
                         .background(Color.White))
                 }
                 val focus = remember(act.group) { androidx.compose.ui.focus.FocusRequester() }
-                // Con la letra del teléfono, ajustada para que ocupe lo mismo que la del PDF
-                val fontPx = act.sizePt * ptToPx * (if (vm.activeFont != null) 1f else act.scale)
-                val linePx = act.pitch?.let { it * hPx } ?: (fontPx * 1.2f)
+                val para = act.para
+                val fonts = vm.activeFonts
+                val linePx = act.pitch?.let { it * hPx } ?: (act.sizePt * ptToPx * 1.2f)
+                // Formato de cada trozo: su letra, tamaño y color (la del teléfono se ajusta al ancho de la del PDF)
+                fun look(i: Int): androidx.compose.ui.text.SpanStyle {
+                    val st = para!!.styles[i]; val own = fonts[i]
+                    val k = if (own != null) 1f else st.ratio.coerceIn(0.8f, 1.15f)
+                    return androidx.compose.ui.text.SpanStyle(
+                        color = Color(0xFF000000 or st.look.rgb.toLong()),
+                        fontSize = with(density) { (st.look.sizePt * ptToPx * k).toSp() },
+                        letterSpacing = androidx.compose.ui.unit.TextUnit(st.look.tracking / k, androidx.compose.ui.unit.TextUnitType.Em),
+                        fontFamily = own ?: if (st.look.serif) FontFamily.Serif else FontFamily.SansSerif,
+                        fontWeight = if (st.look.bold && own == null) FontWeight.Bold else FontWeight.Normal,
+                        fontStyle = if (st.look.italic && own == null) FontStyle.Italic else FontStyle.Normal)
+                }
+                val paint = androidx.compose.ui.text.input.VisualTransformation { t ->
+                    val styles = act.styles
+                    if (para == null || styles.size != t.length) return@VisualTransformation androidx.compose.ui.text.input.TransformedText(t, androidx.compose.ui.text.input.OffsetMapping.Identity)
+                    val b2 = androidx.compose.ui.text.AnnotatedString.Builder(t.text)
+                    var i = 0
+                    while (i < styles.size) {
+                        var j = i
+                        while (j < styles.size && styles[j] == styles[i]) j++
+                        b2.addStyle(look(styles[i]), i, j); i = j
+                    }
+                    androidx.compose.ui.text.input.TransformedText(b2.toAnnotatedString(), androidx.compose.ui.text.input.OffsetMapping.Identity)
+                }
+                // La primera línea se apoya justo donde se apoyaba la del PDF
+                var baseline by remember(act.group) { mutableStateOf<Float?>(null) }
+                val topPx = if (para != null && baseline != null) act.y * hPx + para.first.sizePt * ptToPx * 0.82f - baseline!! else act.y * hPx
+                val slackPx = act.sizePt * ptToPx * 0.35f
                 androidx.compose.foundation.text.BasicTextField(
                     value = act.value, onValueChange = { vm.updateActive(it) },
-                    modifier = Modifier.offset { IntOffset((act.x * wPx).roundToInt(), (act.y * hPx).roundToInt()) }
-                        .width(with(density) { (act.w * wPx).toDp() + 4.dp })
+                    modifier = Modifier.offset { IntOffset((act.x * wPx).roundToInt(), topPx.roundToInt()) }
+                        .width(with(density) { (act.w * wPx + slackPx).toDp() })
                         .focusRequester(focus)
                         .onSizeChanged { vm.activeHeight = it.height / hPx },
                     textStyle = androidx.compose.ui.text.TextStyle(
                         color = Color(0xFF000000 or act.rgb.toLong()),
-                        fontSize = with(density) { fontPx.toSp() },
-                        lineHeight = with(density) { linePx.coerceAtLeast(fontPx).toSp() },
-                        // La letra del propio PDF si se pudo cargar (ya trae su negrita o cursiva)
-                        fontFamily = vm.activeFont ?: if (act.serif) FontFamily.Serif else FontFamily.SansSerif,
-                        fontWeight = if (act.bold && vm.activeFont == null) FontWeight.Bold else FontWeight.Normal,
-                        fontStyle = if (act.italic && vm.activeFont == null) FontStyle.Italic else FontStyle.Normal,
+                        fontSize = with(density) { (act.sizePt * ptToPx).toSp() },
+                        lineHeight = with(density) { linePx.coerceAtLeast(act.sizePt * ptToPx).toSp() },
+                        textAlign = when (para?.align) {
+                            ParaAlign.CENTER -> androidx.compose.ui.text.style.TextAlign.Center
+                            ParaAlign.RIGHT -> androidx.compose.ui.text.style.TextAlign.Right
+                            else -> androidx.compose.ui.text.style.TextAlign.Left
+                        },
+                        fontFamily = if (act.serif) FontFamily.Serif else FontFamily.SansSerif,
                     ),
+                    visualTransformation = paint,
+                    onTextLayout = { baseline = it.firstBaseline },
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(DocType.PDF.tone()),
                 )
                 LaunchedEffect(act.group) { runCatching { focus.requestFocus() } }
