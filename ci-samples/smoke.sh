@@ -41,6 +41,14 @@ tap_text() {
   adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
 }
 # Mantiene pulsado el elemento que muestra ese texto
+# Como tap_text, pero el último elemento con ese texto (p. ej. el de un menú abierto encima)
+tap_last() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  B=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | tail -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]')
+  [ -z "$B" ] && { echo "no encontrado: $1"; return 0; }
+  set -- $(echo $B | tr '[],' '   ')
+  adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
+}
 long_text() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   B=$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]')
@@ -339,7 +347,7 @@ tools_tour() {
   adb shell am start -W -n $PKG/.app.MainActivity; sleep 5; shot "${1}t0_inicio"
   up; shot "${1}t0b_inicio_lista"; down; down
   # Herramientas
-  adb shell input tap $(( W * 7 / 8 )) $TAB_Y; sleep 3; shot "${1}t1_herramientas"
+  sleep 2; tap_text "Herramientas"; sleep 3; shot "${1}t1_herramientas"
   up; shot "${1}t1b_herramientas"; up; shot "${1}t1c_herramientas"; down; down; down
   # Plantillas
   tap_text "Plantillas"; sleep 3; shot "${1}t2_plantillas"
@@ -354,8 +362,10 @@ tools_tour() {
   tap_text "Convertir"; sleep 3; shot "${1}t3_convertir"
   adb shell input keyevent 4; sleep 2
   # Comprimir Fotos.pdf desde la lista (mantener pulsado)
-  adb shell input tap $(( W / 8 )) $TAB_Y; sleep 2
-  long_text "Fotos.pdf"; sleep 2; tap_text "Comprimir"; sleep 4; shot "${1}t4_comprimir"
+  sleep 2; tap_text "Recientes"; sleep 2
+  # Solo los PDF, para que se vean en la pantalla; el menú se abre manteniendo pulsado
+  tap_last "PDF 4"; tap_last "PDF 3"; sleep 2
+  long_text "Fotos.pdf"; sleep 2; tap_last "Comprimir"; sleep 4; shot "${1}t4_comprimir"
   tap_text "Comprimir"; sleep 15; up; shot "${1}t4b_comprimido"
   adb shell input keyevent 4; sleep 2
   adb shell pkill -INT screenrecord; sleep 3; kill $REC 2>/dev/null
@@ -363,12 +373,12 @@ tools_tour() {
   REC=$!
   sleep 2
   # Leer el texto de Informe.pdf
-  long_text "Informe.pdf"; sleep 2; tap_text "Leer el texto"; sleep 14; shot "${1}t5_leer_texto"
+  long_text "Informe.pdf"; sleep 2; tap_last "Leer el texto"; sleep 14; shot "${1}t5_leer_texto"
   up; shot "${1}t5b_texto"
   tap_text " PDF buscable"; sleep 8; up; shot "${1}t5c_pdf_buscable"
   adb shell input keyevent 4; sleep 2
   # Escanear una foto de la galería
-  adb shell input tap $(( W * 7 / 8 )) $TAB_Y; sleep 2
+  sleep 2; tap_text "Herramientas"; sleep 2
   tap_text "Escanear documento"; sleep 3; shot "${1}t6_escanear"
   tap_text "Elegir fotos de la galería"; sleep 5; shot "${1}t6a_selector"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
