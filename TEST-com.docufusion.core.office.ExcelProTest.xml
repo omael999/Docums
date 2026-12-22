@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.docufusion.core.office.ExcelProTest" tests="9" skipped="0" failures="0" errors="0" timestamp="2026-12-22T20:31:06" hostname="runnervmee2he" time="0.598">
+  <properties/>
+  <testcase name="typingLikeInMexico" classname="com.docufusion.core.office.ExcelProTest" time="0.086"/>
+  <testcase name="rangesFromOtherSheets" classname="com.docufusion.core.office.ExcelProTest" time="0.061"/>
+  <testcase name="formats" classname="com.docufusion.core.office.ExcelProTest" time="0.075"/>
+  <testcase name="undoRedo" classname="com.docufusion.core.office.ExcelProTest" time="0.039"/>
+  <testcase name="pivotSubtotalsAndStatistics" classname="com.docufusion.core.office.ExcelProTest" time="0.181"/>
+  <testcase name="tableValidationNamesSparklines" classname="com.docufusion.core.office.ExcelProTest" time="0.057"/>
+  <testcase name="goalSeekPasteAndText" classname="com.docufusion.core.office.ExcelProTest" time="0.047"/>
+  <testcase name="sortManyColumnsAndNotes" classname="com.docufusion.core.office.ExcelProTest" time="0.05"/>
+  <testcase name="numbersFollowTheRegion" classname="com.docufusion.core.office.ExcelProTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

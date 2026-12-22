@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.docufusion.app.PdfUiTest" tests="1" skipped="0" failures="0" errors="0" timestamp="2026-12-22T20:30:23" hostname="runnervmee2he" time="20.67">
+  <properties/>
+  <testcase name="editsWithItsOwnFont" classname="com.docufusion.app.PdfUiTest" time="20.67"/>
+  <system-out><![CDATA[activo true formatos [Poppins-Light, Poppins-Regular] letras [0, 1]
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

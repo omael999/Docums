@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.docufusion.core.office.PptProTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-12-22T20:31:13" hostname="runnervmee2he" time="0.718">
+  <properties/>
+  <testcase name="shapesAndPictures" classname="com.docufusion.core.office.PptProTest" time="0.293"/>
+  <testcase name="diagramsAndOutline" classname="com.docufusion.core.office.PptProTest" time="0.345"/>
+  <testcase name="tablesReplaceUndoAndGroups" classname="com.docufusion.core.office.PptProTest" time="0.079"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

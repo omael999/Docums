@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.docufusion.core.pdf.PdfImagesTest" tests="2" skipped="0" failures="0" errors="0" timestamp="2026-12-22T20:31:13" hostname="runnervmee2he" time="0.283">
+  <properties/>
+  <testcase name="rotatedImageHitTest" classname="com.docufusion.core.pdf.PdfImagesTest" time="0.055"/>
+  <testcase name="findsMovesRotatesAndDeletes" classname="com.docufusion.core.pdf.PdfImagesTest" time="0.228"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
