@@ -332,6 +332,7 @@ tools_tour() {
   adb shell wm size 1080x2160; adb shell wm density 420; sleep 3
   local OW=$W OH=$H OD=$DENS OT=$TAB_Y; W=1080; H=2160; DENS=420; TAB_Y=$(( H - $(dp 64) ))
   up() { adb shell input swipe $(( W / 2 )) $(( H * 72 / 100 )) $(( W / 2 )) $(( H * 30 / 100 )) 450; sleep 2; }
+  front() { adb shell am start -W -n $PKG/.app.MainActivity >/dev/null; sleep 2; }
   down() { adb shell input swipe $(( W / 2 )) $(( H * 30 / 100 )) $(( W / 2 )) $(( H * 80 / 100 )) 300; sleep 1; }
   adb push ci-samples/hoja.jpg /sdcard/Download/hoja.jpg
   adb shell content call --method scan_volume --uri content://media --arg external_primary >/dev/null 2>&1 || true
@@ -355,14 +356,14 @@ tools_tour() {
   tap_desc "Plantilla Currículum"; sleep 2; shot "${1}t2b_plantilla_cv"
   tap_text "Usar plantilla"; sleep 9; shot "${1}t2c_plantilla_abierta"
   adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
-  tap_desc "Plantilla Factura"; sleep 2; tap_text "Usar plantilla"; sleep 9; shot "${1}t2d_plantilla_factura"
+  up; tap_desc "Plantilla Factura"; sleep 2; tap_text "Usar plantilla"; sleep 9; shot "${1}t2d_plantilla_factura"
   adb shell input keyevent 4; sleep 2; tap_text "Descartar"; sleep 2
   adb shell input keyevent 4; sleep 2
-  # Convertir
-  tap_text "Convertir"; sleep 3; shot "${1}t3_convertir"
+  # Convertir (cada sección vuelve primero a la app y a su pestaña)
+  front; tap_text "Herramientas"; sleep 2; tap_text "Convertir"; sleep 3; shot "${1}t3_convertir"
   adb shell input keyevent 4; sleep 2
   # Comprimir Fotos.pdf desde la lista (mantener pulsado)
-  sleep 2; tap_text "Recientes"; sleep 2
+  front; tap_text "Recientes"; sleep 2
   # Solo los PDF, para que se vean en la pantalla; el menú se abre manteniendo pulsado
   tap_last "PDF 4"; tap_last "PDF 3"; sleep 2
   long_text "Fotos.pdf"; sleep 2; tap_last "Comprimir"; sleep 4; shot "${1}t4_comprimir"
@@ -373,12 +374,13 @@ tools_tour() {
   REC=$!
   sleep 2
   # Leer el texto de Informe.pdf
+  front; tap_text "Recientes"; sleep 2; tap_last "PDF 4"; tap_last "PDF 3"; sleep 2
   long_text "Informe.pdf"; sleep 2; tap_last "Leer el texto"; sleep 14; shot "${1}t5_leer_texto"
   up; shot "${1}t5b_texto"
   tap_text " PDF buscable"; sleep 8; up; shot "${1}t5c_pdf_buscable"
   adb shell input keyevent 4; sleep 2
   # Escanear una foto de la galería
-  sleep 2; tap_text "Herramientas"; sleep 2
+  front; tap_text "Herramientas"; sleep 2
   tap_text "Escanear documento"; sleep 3; shot "${1}t6_escanear"
   tap_text "Elegir fotos de la galería"; sleep 5; shot "${1}t6a_selector"
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
