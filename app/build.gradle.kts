@@ -56,6 +56,8 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        // Cada clase en su propio proceso: las pruebas de pantalla no comparten bien el hilo principal
+        unitTests.all { it.setForkEvery(1); it.maxHeapSize = "2g" }
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
