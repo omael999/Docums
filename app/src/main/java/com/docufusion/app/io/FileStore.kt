@@ -167,7 +167,10 @@ class FileStore(private val context: Context) {
     companion object {
         fun safeName(name: String): String {
             val cleaned = name.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_").trim()
-            return cleaned.ifEmpty { "documento" }.take(120)
+            if (cleaned.length <= 120) return cleaned.ifEmpty { "documento" }
+            // Un nombre muy largo se corta sin perder la extensión
+            val ext = cleaned.substringAfterLast('.', "").takeIf { it.length in 1..5 }?.let { ".$it" } ?: ""
+            return cleaned.removeSuffix(ext).take(120 - ext.length).trim() + ext
         }
 
         fun extensionForMime(mime: String?): String =

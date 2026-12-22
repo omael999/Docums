@@ -358,6 +358,7 @@ class XlsxBook private constructor(internal val pkg: OoxmlPackage) : Closeable {
     internal inner class Calc(private val override: Pair<Pair<Int, Long>, FValue>? = null) {
         private val memo = HashMap<Pair<Int, Long>, FValue>()
         private val visiting = HashSet<Pair<Int, Long>>()
+        private val ranges = HashMap<List<Any?>, FValue.Range>()
 
         fun value(sheet: Int, col: Int, row: Int): FValue {
             val id = sheet to key(col, row)
@@ -382,6 +383,11 @@ class XlsxBook private constructor(internal val pkg: OoxmlPackage) : Closeable {
             subtotalSkips = { name, col, row ->
                 val s = if (name == null) sheet else sheetIndexByName(name) ?: sheet
                 row in filteredRows(s) || raw(s)[key(col, row)]?.formula?.contains("SUBTOTAL(") == true
+            },
+            // Solo se guardan los rangos sin fórmulas a medio calcular
+            rangeCache = { name, c1, r1, c2, r2, make ->
+                val k = listOf<Any?>(name ?: sheet, c1, r1, c2, r2)
+                ranges[k] ?: make().also { if (visiting.size <= 1) ranges[k] = it }
             })
     }
 
@@ -618,7 +624,7 @@ class XlsxBook private constructor(internal val pkg: OoxmlPackage) : Closeable {
 
     internal fun findCell(index: Int, col: Int, row: Int): Element? {
         val ref = columnName(col) + (row + 1)
-        val r = sheetData(index).childElements().firstOrNull { it.getAttribute("r") == (row + 1).toString() } ?: return null
+        val r = rowOf(sheetData(index), row + 1) ?: return null
         return r.childElements().firstOrNull { it.localName == "c" && it.getAttribute("r") == ref }
     }
 
@@ -635,17 +641,34 @@ class XlsxBook private constructor(internal val pkg: OoxmlPackage) : Closeable {
         }
     }
 
+    // Índice de filas por número, para no recorrer la hoja entera en cada celda
+    private var rowsOf: Element? = null
+    private val rowsByNum = HashMap<Int, Element>()
+    private fun rowOf(sd: Element, num: Int): Element? {
+        fun valid(e: Element?) = e != null && e.parentNode === sd && e.getAttribute("r") == num.toString()
+        if (rowsOf === sd) {
+            rowsByNum[num]?.let { if (valid(it)) return it }
+            // Más allá de la última fila: no existe
+            if (num > ((sd.lastChild as? Element)?.getAttribute("r")?.toIntOrNull() ?: Int.MAX_VALUE)) return null
+        }
+        rowsOf = sd; rowsByNum.clear()
+        for (e in sd.childElements()) if (e.localName == "row") e.getAttribute("r").toIntOrNull()?.let { rowsByNum.putIfAbsent(it, e) }
+        return rowsByNum[num]
+    }
+    private fun rowOrNew(sd: Element, num: Int): Element = rowOf(sd, num) ?: sd.ownerDocument.createElementNS(SML, "row").also { e ->
+        e.setAttribute("r", num.toString())
+        val last = (sd.lastChild as? Element)?.getAttribute("r")?.toIntOrNull()
+        val next = if (last != null && last < num) null else sd.childElements().firstOrNull { (it.getAttribute("r").toIntOrNull() ?: 0) > num }
+        if (next != null) sd.insertBefore(e, next) else sd.appendChild(e)
+        rowsByNum[num] = e
+    }
+
     /** Crea (si falta) la fila y la celda, respetando el orden del archivo. */
     internal fun ensureCell(index: Int, col: Int, row: Int): Pair<Element, Element> {
         val sd = sheetData(index)
         val doc = sd.ownerDocument
         val rowNum = row + 1
-        val rows = sd.childElements().filter { it.localName == "row" }
-        val r = rows.firstOrNull { it.getAttribute("r").toIntOrNull() == rowNum } ?: doc.createElementNS(SML, "row").also {
-            it.setAttribute("r", rowNum.toString())
-            val after = rows.lastOrNull { e -> (e.getAttribute("r").toIntOrNull() ?: 0) < rowNum }
-            if (after == null) sd.insertBefore(it, sd.firstChild) else sd.insertAfter(it, after)
-        }
+        val r = rowOrNew(sd, rowNum)
         r.removeAttribute("spans")
         val ref = columnName(col) + rowNum
         val cells = r.childElements().filter { it.localName == "c" }
@@ -1475,13 +1498,7 @@ class XlsxBook private constructor(internal val pkg: OoxmlPackage) : Closeable {
 
     internal fun rowElement(index: Int, row: Int, create: Boolean): Element? {
         val sd = sheetData(index)
-        val rows = sd.childElements().filter { it.localName == "row" }
-        rows.firstOrNull { it.getAttribute("r").toIntOrNull() == row + 1 }?.let { return it }
-        if (!create) return null
-        val el = sd.ownerDocument.createElementNS(SML, "row"); el.setAttribute("r", (row + 1).toString())
-        val after = rows.firstOrNull { (it.getAttribute("r").toIntOrNull() ?: 0) > row + 1 }
-        if (after != null) sd.insertBefore(el, after) else sd.appendChild(el)
-        return el
+        return rowOf(sd, row + 1) ?: if (create) rowOrNew(sd, row + 1) else null
     }
 
     /** Valores distintos (como en la lista del filtro de Excel) de una columna del rango, sin el encabezado. */
@@ -2259,13 +2276,7 @@ class XlsxBook private constructor(internal val pkg: OoxmlPackage) : Closeable {
 
     private fun ensureRow(index: Int, r: Int): Element {
         val sd = sheetData(index)
-        val rowNum = r + 1
-        val rows = sd.childElements().filter { it.localName == "row" }
-        return rows.firstOrNull { it.getAttribute("r").toIntOrNull() == rowNum } ?: sd.ownerDocument.createElementNS(SML, "row").also {
-            it.setAttribute("r", rowNum.toString())
-            val after = rows.lastOrNull { e -> (e.getAttribute("r").toIntOrNull() ?: 0) < rowNum }
-            if (after == null) sd.insertBefore(it, sd.firstChild) else sd.insertAfter(it, after)
-        }
+        return rowOrNew(sd, r + 1)
     }
 
     private fun rowHeights(index: Int): Map<Int, Float> = sheetData(index).childElements()

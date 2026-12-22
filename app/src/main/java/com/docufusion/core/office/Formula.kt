@@ -17,7 +17,7 @@ sealed class FValue {
     data class Bool(val v: Boolean) : FValue()
     data class Err(val code: String) : FValue()           // #DIV/0!, #VALUE!, #REF!, #NAME?, #N/A
     object Empty : FValue()
-    class Range(val cells: List<List<FValue>>) : FValue() { val flat get() = cells.flatten() }
+    class Range(val cells: List<List<FValue>>) : FValue() { val flat by lazy(LazyThreadSafetyMode.NONE) { cells.flatten() } }
 }
 
 /** Catálogo de funciones (nombre en español para la interfaz, nombre real en el archivo). */
@@ -285,6 +285,7 @@ class FormulaEvaluator(
     private val depth: Int = 0,
     /** Celdas que SUBTOTALES no cuenta: otros subtotales y filas ocultas por el filtro. */
     private val subtotalSkips: (sheet: String?, col: Int, row: Int) -> Boolean = { _, _, _ -> false },
+    private val rangeCache: (sheet: String?, c1: Int, r1: Int, c2: Int, r2: Int, make: () -> FValue.Range) -> FValue.Range = { _, _, _, _, _, make -> make() },
 ) {
     fun evaluate(formula: String): FValue = try {
         val p = Parser(formula.removePrefix("="))
@@ -396,7 +397,7 @@ class FormulaEvaluator(
             val ref = parseRef(word) ?: run {
                 return when (word.uppercase()) { "TRUE" -> FValue.Bool(true); "FALSE" -> FValue.Bool(false); else -> {
                     val def = names(word)?.takeIf { depth < 20 } ?: throw FormulaError("#NAME?")
-                    FormulaEvaluator(cellValue, date1904, names, size, depth + 1, subtotalSkips).evaluate(def)
+                    FormulaEvaluator(cellValue, date1904, names, size, depth + 1, subtotalSkips, rangeCache).evaluate(def)
                 } }
             }
             if (peek(":")) {
@@ -413,6 +414,7 @@ class FormulaEvaluator(
 
         private fun range(sheet: String?, c1: Int, r1: Int, c2: Int, r2: Int): FValue {
             if ((r2 - r1 + 1).toLong() * (c2 - c1 + 1) > 200_000) throw FormulaError("#REF!")
+            if (inSubtotal == 0) return rangeCache(sheet, c1, r1, c2, r2) { FValue.Range((r1..r2).map { r -> (c1..c2).map { c -> cellValue(sheet, c, r) } }) }
             return FValue.Range((r1..r2).map { r -> (c1..c2).map { c -> if (inSubtotal > 0 && subtotalSkips(sheet, c, r)) FValue.Empty else cellValue(sheet, c, r) } })
         }
 
@@ -499,18 +501,28 @@ class FormulaEvaluator(
         private fun all(args: List<FValue>) = args.flatMap { if (it is FValue.Range) it.flat else listOf(it) }
 
         /** Criterios tipo ">5", "<>0", "Café". */
-        private fun matches(v: FValue, criterion: FValue): Boolean {
+        /** Prepara el criterio una sola vez para compararlo con muchas celdas. */
+        private fun matcher(criterion: FValue): (FValue) -> Boolean {
             val c = text(criterion)
             val op = listOf("<=", ">=", "<>", "=", "<", ">").firstOrNull { c.startsWith(it) }
             val rhsText = if (op != null) c.removePrefix(op) else c
             val rhs: FValue = OfficeLocale.parse(rhsText)?.let { FValue.Num(it) } ?: FValue.Str(rhsText)
-            if (v is FValue.Empty && rhsText.isNotEmpty() && op == null) return false
             // Comodines * y ? (como en Excel)
             if ((op == null || op == "=" || op == "<>") && rhs is FValue.Str && (rhsText.contains('*') || rhsText.contains('?'))) {
-                val m = wildcard(rhsText).matches(if (v is FValue.Empty) "" else text(v))
-                return if (op == "<>") !m else m
+                val rx = wildcard(rhsText)
+                return { v ->
+                    if (v is FValue.Empty && rhsText.isNotEmpty() && op == null) false
+                    else { val m = rx.matches(if (v is FValue.Empty) "" else text(v)); if (op == "<>") !m else m }
+                }
             }
-            return runCatching { compare(v, rhs, op ?: "=") }.getOrDefault(false)
+            return { v ->
+                if (v is FValue.Empty && rhsText.isNotEmpty() && op == null) false
+                else if (op == null || op == "=") when {      // lo más común, sin excepciones de por medio
+                    v is FValue.Num && rhs is FValue.Num -> v.v == rhs.v
+                    v is FValue.Str && rhs is FValue.Str -> v.v.equals(rhs.v, ignoreCase = true)
+                    else -> runCatching { compare(v, rhs, "=") }.getOrDefault(false)
+                } else runCatching { compare(v, rhs, op) }.getOrDefault(false)
+            }
         }
 
         private fun round(x: Double, digits: Int): Double {
@@ -553,16 +565,16 @@ class FormulaEvaluator(
             "SUMIF" -> {
                 val range = (a[0] as? FValue.Range)?.flat ?: listOf(a[0])
                 val sumRange = (a.getOrNull(2) as? FValue.Range)?.flat ?: range
-                FValue.Num(range.indices.filter { matches(range[it], a[1]) }.sumOf { (sumRange.getOrNull(it) as? FValue.Num)?.v ?: 0.0 })
+                FValue.Num(range.indices.let { ix -> val ok = matcher(a[1]); ix.filter { ok(range[it]) } }.sumOf { (sumRange.getOrNull(it) as? FValue.Num)?.v ?: 0.0 })
             }
             "COUNTIF" -> {
                 val range = (a[0] as? FValue.Range)?.flat ?: listOf(a[0])
-                FValue.Num(range.count { matches(it, a[1]) }.toDouble())
+                FValue.Num(matcher(a[1]).let { ok -> range.count { ok(it) } }.toDouble())
             }
             "AVERAGEIF" -> {
                 val range = (a[0] as? FValue.Range)?.flat ?: listOf(a[0])
                 val avgRange = (a.getOrNull(2) as? FValue.Range)?.flat ?: range
-                val vals = range.indices.filter { matches(range[it], a[1]) }.mapNotNull { (avgRange.getOrNull(it) as? FValue.Num)?.v }
+                val vals = range.indices.let { ix -> val ok = matcher(a[1]); ix.filter { ok(range[it]) } }.mapNotNull { (avgRange.getOrNull(it) as? FValue.Num)?.v }
                 if (vals.isEmpty()) FValue.Err("#DIV/0!") else FValue.Num(vals.average())
             }
             "VLOOKUP" -> {
@@ -586,7 +598,7 @@ class FormulaEvaluator(
             null -> emptyList()
             else -> listOf(listOf(v))
         }
-        private fun flat(v: FValue?): List<FValue> = range(v).flatten()
+        private fun flat(v: FValue?): List<FValue> = if (v is FValue.Range) v.flat else range(v).flatten()
         private fun numsOf(v: FValue?): List<Double> = flat(v).mapNotNull { (it as? FValue.Num)?.v }
         private fun int(v: FValue?, def: Int = 0): Int = v?.takeIf { it !is FValue.Empty }?.let { num(it).toInt() } ?: def
         private fun dbl(v: FValue?, def: Double = 0.0): Double = v?.takeIf { it !is FValue.Empty }?.let { num(it) } ?: def
@@ -600,7 +612,7 @@ class FormulaEvaluator(
             while (i + 1 < a.size) {
                 val r = flat(a[i]); val c = a[i + 1]
                 val m = mask ?: BooleanArray(r.size) { true }.also { mask = it }
-                for (k in m.indices) if (k >= r.size || !matches(r[k], c)) m[k] = false
+                matcher(c).let { ok -> for (k in m.indices) if (m[k] && (k >= r.size || !ok(r[k]))) m[k] = false }
                 i += 2
             }
             return mask
