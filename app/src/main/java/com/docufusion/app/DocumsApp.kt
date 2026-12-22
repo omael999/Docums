@@ -19,6 +19,7 @@ class DocumsApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.docufusion.core.office.OfficeLocale.useSystem()
         // Obligatorio antes de usar PdfBox (carga fuentes y tablas internas).
         PDFBoxResourceLoader.init(applicationContext)
         files = FileStore(this)

@@ -181,7 +181,12 @@ object SlideRenderer {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE; color = l.argb; strokeWidth = max(0.5f, l.widthPt * scale)
             strokeJoin = Paint.Join.ROUND
-            if (l.dash) pathEffect = DashPathEffect(floatArrayOf(strokeWidth * 3, strokeWidth * 2), 0f)
+            if (l.dash) pathEffect = DashPathEffect(when (l.dashKind) {
+                "dot", "sysDot" -> { strokeCap = Paint.Cap.ROUND; floatArrayOf(0.1f, strokeWidth * 2) }
+                "lgDash" -> floatArrayOf(strokeWidth * 8, strokeWidth * 3)
+                "dashDot", "sysDashDot", "lgDashDot" -> floatArrayOf(strokeWidth * 4, strokeWidth * 3, strokeWidth, strokeWidth * 3)
+                else -> floatArrayOf(strokeWidth * 4, strokeWidth * 3)
+            }, 0f)
         }
     }
 
@@ -194,14 +199,45 @@ object SlideRenderer {
         c.restore()
     }
 
+    /** Sombra exterior: la silueta desplazada y con el borde suavizado (varias capas, vale en cualquier Android). */
+    private fun drawShadow(c: Canvas, look: ShapeLook, r: RectF, scale: Float) {
+        val s = look.shadow ?: return
+        val a = Math.toRadians(s.dirDeg.toDouble()); val d = s.distPt * scale
+        val dx = (d * cos(a)).toFloat(); val dy = (d * sin(a)).toFloat(); val blur = s.blurPt * scale
+        val alpha = s.argb ushr 24; val rgb = s.argb and 0xFFFFFF
+        val steps = 6
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL_AND_STROKE; strokeJoin = Paint.Join.ROUND; color = ((alpha / steps) shl 24) or rgb }
+        c.save(); c.translate(dx, dy)
+        for ((p, _) in shapePaths(look, r)) for (i in 0 until steps) { paint.strokeWidth = blur * 1.4f * i / steps; c.drawPath(p, paint) }
+        c.restore()
+    }
+
+    /** Puntas de flecha en los extremos de una línea recta. */
+    private fun drawArrows(c: Canvas, look: ShapeLook, r: RectF, scale: Float) {
+        val l = look.line ?: return
+        if ((!l.startArrow && !l.endArrow) || look.geom !in setOf("line", "straightConnector1")) return
+        val size = max(l.widthPt * 3.2f, 7f) * scale
+        val an = kotlin.math.atan2(r.height(), r.width())
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = l.argb }
+        fun head(x: Float, y: Float, dir: Float) {
+            val p = Path(); p.moveTo(x + cos(dir) * size * 0.15f, y + sin(dir) * size * 0.15f)
+            p.lineTo(x - cos(dir - 0.45f) * size, y - sin(dir - 0.45f) * size); p.lineTo(x - cos(dir + 0.45f) * size, y - sin(dir + 0.45f) * size); p.close()
+            c.drawPath(p, paint)
+        }
+        if (l.endArrow) head(r.right, r.bottom, an)
+        if (l.startArrow) head(r.left, r.top, an + Math.PI.toFloat())
+    }
+
     private fun drawGeometry(c: Canvas, look: ShapeLook, r: RectF, scale: Float, images: Images) {
         if (look.fill == null && look.line == null) return
         rotated(c, look, r, true) {
             val lp = linePaint(look, scale)
+            if (look.fill != null) drawShadow(c, look, r, scale)
             for ((p, fs) in shapePaths(look, r)) {
                 if (fs.first) look.fill?.let { paintFill(c, p, r, it, images) }
                 if (fs.second && lp != null) c.drawPath(p, lp)
             }
+            drawArrows(c, look, r, scale)
         }
     }
 
@@ -209,12 +245,13 @@ object SlideRenderer {
         val b = images.get(item.part)
         val look = item.look
         rotated(c, look, r, true) {
+            drawShadow(c, look, r, scale)
             val clip = if (look.geom != "rect" || look.custom != null) shapePaths(look, r).firstOrNull()?.first else null
             look.fill?.let { f -> paintFill(c, clip ?: Path().apply { addRect(r, Path.Direction.CW) }, r, f, images) }
             if (b != null) {
                 c.save()
                 clip?.let { c.clipPath(it) }
-                c.drawBitmap(b, cropRect(b, item.crop), r, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                c.drawBitmap(b, cropRect(b, item.crop), r, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply { alpha = (item.alpha * 255).toInt().coerceIn(0, 255) })
                 c.restore()
             }
             linePaint(look, scale)?.let { lp -> c.drawPath(clip ?: Path().apply { addRect(r, Path.Direction.CW) }, lp) }

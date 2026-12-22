@@ -133,11 +133,15 @@ object OfficePdf {
         val lastCol = (rows.flatMap { it.cells.keys } + s.merges.map { it.c2 }).maxOrNull() ?: 0
         val firstRow = 0
         val lastRow = rows.maxOfOrNull { it.index } ?: -1
-        val widths = (0..lastCol).map { colPt(s.columnWidths[it]) }
+        val widths = (0..lastCol).map { if (it in s.hiddenCols) 0f else colPt(s.columnWidths[it]) }
         val total = widths.sum()
         // Si no cabe a lo ancho, la hoja va en horizontal
         val landscape = total > PAGE_W - 2 * MARGIN
-        val pw = if (landscape) PAGE_H else PAGE_W; val ph = if (landscape) PAGE_W else PAGE_H
+        // Si aun así no cabe, se reduce (hasta la mitad) para no partir la tabla en varias páginas
+        val wide = (if (landscape) PAGE_H else PAGE_W) - 2 * MARGIN
+        val shrink = if (total > wide) max(0.5f, wide / total) else 1f
+        val pageW = if (landscape) PAGE_H else PAGE_W; val pageH = if (landscape) PAGE_W else PAGE_H
+        val pw = pageW / shrink; val ph = pageH / shrink
         val cw = pw - 2 * MARGIN; val chH = ph - 2 * MARGIN - 16f
         // Columnas que caben en cada página (bandas)
         val bands = ArrayList<IntRange>()
@@ -155,14 +159,16 @@ object OfficePdf {
             for (m in s.merges) for (c in m.c1..m.c2) for (r in m.r1..m.r2) if (c != m.c1 || r != m.r1) add(c to r)
         }
         val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.4f; color = 0xFFBFBFBF.toInt() }
+        val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 0.9f; color = 0xFF000000.toInt() }
         val fill = Paint()
         val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f }
         val small = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 8f; color = 0xFF7F7F7F.toInt() }
 
         for (band in bands) for (chunk in rowChunks) {
             pageNo++
-            val page = pdf.startPage(PdfDocument.PageInfo.Builder(pw.toInt(), ph.toInt(), pageNo).create())
+            val page = pdf.startPage(PdfDocument.PageInfo.Builder(pageW.toInt(), pageH.toInt(), pageNo).create())
             val c = page.canvas
+            c.scale(shrink, shrink)
             c.drawText(s.name, MARGIN, MARGIN - 8f, small)
             val label = "Página $pageNo"
             c.drawText(label, pw - MARGIN - small.measureText(label), ph - MARGIN + 18f, small)
@@ -175,7 +181,7 @@ object OfficePdf {
             for (r in chunk) {
                 val row = byRow[r]
                 for (col in band) {
-                    if ((col to r) in covered) continue
+                    if ((col to r) in covered || widths[col] == 0f) continue
                     val m = mergeStart[col to r]
                     val cx = colX.getValue(col); val cy = rowY.getValue(r)
                     val w = if (m != null) (m.c1..m.c2).filter { it in band }.sumOf { widths[it].toDouble() }.toFloat() else widths[col]
@@ -188,8 +194,15 @@ object OfficePdf {
                         c.drawRect(RectF(rect.left + 1, rect.top + 2, rect.left + 1 + (w - 2) * f.coerceIn(0f, 1f), rect.bottom - 2), fill)
                     }
                     c.drawRect(rect, line)
+                    s.sparks[col to r]?.let { drawSpark(c, it, RectF(rect.left + 3, rect.top + 3, rect.right - 3, rect.bottom - 3)) }
+                    cell?.borders?.takeIf { it != 0 }?.let { b ->
+                        if (b and 1 != 0) c.drawLine(rect.left, rect.top, rect.left, rect.bottom, edge); if (b and 2 != 0) c.drawLine(rect.left, rect.top, rect.right, rect.top, edge)
+                        if (b and 4 != 0) c.drawLine(rect.right, rect.top, rect.right, rect.bottom, edge); if (b and 8 != 0) c.drawLine(rect.left, rect.bottom, rect.right, rect.bottom, edge)
+                    }
                     if (cell == null || cell.text.isEmpty()) continue
-                    text.typeface = if (cell.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    text.typeface = Typeface.create(Typeface.DEFAULT, (if (cell.bold) Typeface.BOLD else 0) or (if (cell.italic) Typeface.ITALIC else 0))
+                    text.isUnderlineText = cell.underline; text.isStrikeThruText = cell.strike
+                    text.textSize = 10f * ((cell.sizePt ?: 11f) / 11f).coerceIn(0.6f, (ROW_H - 3f) / 10f)
                     text.color = when { cell.isError -> 0xFFD32F2F.toInt(); else -> color(cell.fontHex, 0xFF000000.toInt()) }
                     // El texto puede invadir las celdas vacías de la derecha, como en Excel
                     var maxW = w
@@ -199,7 +212,9 @@ object OfficePdf {
                     }
                     val tw = text.measureText(cell.text)
                     val tx = when {
-                        cell.centered || m != null -> rect.left + (w - min(tw, w)) / 2
+                        cell.align == "right" -> rect.right - 2f - min(tw, w - 4)
+                        cell.align == "left" -> rect.left + 2f + cell.indent * 7f
+                        cell.centered || cell.align == "center" || m != null -> rect.left + (w - min(tw, w)) / 2
                         cell.numeric -> rect.right - 2f - min(tw, w - 4)
                         else -> rect.left + 2f
                     }
@@ -224,6 +239,28 @@ object OfficePdf {
     }
 
     private val PALETTE = intArrayOf(0xFF4472C4.toInt(), 0xFFED7D31.toInt(), 0xFFA5A5A5.toInt(), 0xFFFFC000.toInt(), 0xFF5B9BD5.toInt(), 0xFF70AD47.toInt())
+
+    /** Minigráfico de una celda. */
+    private fun drawSpark(c: Canvas, s: com.docufusion.core.office.Spark, r: RectF) {
+        val nums = s.values.filterNotNull(); if (nums.isEmpty() || r.width() <= 0) return
+        val line = s.kind == com.docufusion.core.office.SparkKind.LINE
+        val hi = if (line) nums.max() else max(nums.max(), 0.0); val lo = if (line) nums.min() else min(nums.min(), 0.0)
+        val span = (hi - lo).takeIf { it > 0 } ?: 1.0
+        fun y(v: Double) = (r.bottom - (v - lo) / span * r.height()).toFloat()
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = color(s.colorHex, 0xFF376092.toInt()) }
+        if (line) {
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1f
+            val step = r.width() / (s.values.size - 1).coerceAtLeast(1); val path = Path(); var open = false
+            s.values.forEachIndexed { i, v -> if (v == null) open = false else { if (open) path.lineTo(r.left + i * step, y(v)) else path.moveTo(r.left + i * step, y(v)); open = true } }
+            c.drawPath(path, p)
+        } else { val slot = r.width() / s.values.size
+            s.values.forEachIndexed { i, v -> if (v != null) {
+                p.color = if (v < 0) 0xFFD00000.toInt() else color(s.colorHex, 0xFF376092.toInt())
+                val x = r.left + i * slot + slot * 0.12f
+                if (s.kind == com.docufusion.core.office.SparkKind.WIN_LOSS) { if (v != 0.0) c.drawRect(x, if (v > 0) r.top else r.centerY(), x + slot * 0.76f, if (v > 0) r.centerY() else r.bottom, p) }
+                else c.drawRect(x, min(y(v), y(0.0)), x + slot * 0.76f, max(y(v), y(0.0)) + 0.3f, p)
+            } } }
+    }
 
     /** Gráfico sencillo (columnas, barras, líneas, área o circular) con título y leyenda. */
     internal fun drawChart(c: Canvas, ch: ChartInfo, box: RectF) {

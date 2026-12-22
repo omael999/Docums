@@ -108,6 +108,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.AndroidViewModel
@@ -313,6 +315,9 @@ class FillSignViewModel(app: Application) : AndroidViewModel(app) {
     private val paraText = HashMap<String, Pair<String, List<Int>>>()
     private val paraCache = HashMap<Int, Pair<List<PdfTextLine>, List<PdfPara>>>()
     private var newCounter = 0
+
+    /** Las páginas vistas no tienen ni una letra: es un escaneo. */
+    val looksScanned: Boolean get() = lines.isNotEmpty() && lines.values.all { it.isEmpty() }
 
     fun paragraphs(page: Int): List<PdfPara> {
         val ls = lines[page] ?: return emptyList()
@@ -647,7 +652,7 @@ fun FillSignScreen(app: AppViewModel, screen: Screen.PdfSign) {
         androidx.compose.foundation.layout.Box(Modifier.width(maxOf(viewW, baseW * vm.zoom)).fillMaxHeight()) {
         LazyColumn(Modifier.align(Alignment.TopCenter).width(baseW * vm.zoom).fillMaxHeight(), state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                Text(vm.tool.hint, Modifier.fillMaxWidth().background(c.card, RoundedCornerShape(12.dp)).padding(12.dp),
+                Text(if (vm.tool == SignTool.EDIT && vm.looksScanned) "Este PDF es una foto o un escaneo: no tiene letras que se puedan cambiar. Puedes escribir encima, o sacar su texto con «Leer texto», en la pantalla de inicio." else vm.tool.hint, Modifier.fillMaxWidth().background(c.card, RoundedCornerShape(12.dp)).padding(12.dp),
                     color = c.muted, style = MaterialTheme.typography.bodyMedium)
             }
             items((0 until vm.pageCount).toList()) { index ->
@@ -790,7 +795,7 @@ private fun SignPage(vm: FillSignViewModel, thumbs: PdfThumbnailer?, index: Int,
         Text("Página ${index + 1}", style = MaterialTheme.typography.labelMedium, color = AppTheme.colors.muted,
             modifier = Modifier.padding(bottom = 4.dp))
         BoxWithConstraints(
-            Modifier.fillMaxWidth().aspectRatio(aspect).background(Color.White).border(1.dp, AppTheme.colors.line)
+            Modifier.fillMaxWidth().semantics { contentDescription = "Página ${index + 1}" }.aspectRatio(aspect).background(Color.White).border(1.dp, AppTheme.colors.line)
                 .pointerInput(vm.tool) {
                     if (vm.tool == SignTool.HIGHLIGHT) {
                         detectDragGestures(

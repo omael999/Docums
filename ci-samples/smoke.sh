@@ -71,7 +71,7 @@ tap_desc() {
 # Toca un botón de la cinta; si está fuera de la pantalla, desplaza la cinta hacia la izquierda y lo vuelve a buscar
 ribbon_tap() {
   local A1 B1 A2 B2 k
-  for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  for k in $(seq 1 24); do
     adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
     read -r A1 B1 A2 B2 <<< "$(adb shell cat /sdcard/ui.xml | grep -o "text=\"$1\"[^>]*bounds=\"\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]\"" | head -1 | grep -o '\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]' | tr '[],' '   ')"
     if [ -n "$A1" ] && [ "$A2" -le "$W" ] && [ "$A2" -gt "$A1" ]; then adb shell input tap $(( (A1 + A2) / 2 )) $(( (B1 + B2) / 2 )); return 0; fi
@@ -83,7 +83,7 @@ ribbon_tap() {
       Y=$(( ${T:-$(( H - $(dp 90) ))} + $(dp 30) ))
     fi
     # Primero hacia el final de la cinta; si no aparece, de vuelta hacia el principio
-    if [ $k -le 6 ]; then adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300
+    if [ $k -le 12 ]; then adb shell input swipe $(( W * 85 / 100 )) $Y $(( W * 15 / 100 )) $Y 300
     else adb shell input swipe $(( W * 15 / 100 )) $Y $(( W * 85 / 100 )) $Y 300; fi
     sleep 1
   done
@@ -126,8 +126,8 @@ run_pass() {  # $1 = prefijo
   adb shell am force-stop $PKG
   adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/F.xlsx" -t application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
   sleep 8; tap_text "Herramientas"; sleep 3; shot "${1}5b_xlsx_herramientas"
-  tap_text "Gráfico"; sleep 3; shot "${1}5c_xlsx_grafico"
-  tap_text "Insertar"; sleep 4; shot "${1}5d_xlsx_con_grafico"
+  adb shell input keyevent 4; sleep 2; tap_text "Insertar"; sleep 1; ribbon_tap "Gráfico"; sleep 3; shot "${1}5c_xlsx_grafico"
+  tap_last "Insertar"; sleep 4; shot "${1}5d_xlsx_con_grafico"
   adb shell am force-stop $PKG
   adb shell am start -W -n $PKG/.app.MainActivity; sleep 5; shot "${1}6_lista"
   adb shell input tap $(( W * 7 / 8 )) $TAB_Y; sleep 3; shot "${1}7_herramientas"
@@ -421,6 +421,57 @@ merge_mixed() {
   tap_text "Organizar páginas"; sleep 8; shot "${1}m4_paginas_del_unido"
   adb shell input keyevent 4; sleep 2
 }
+# Novedades: PDF en columnas y herramientas profesionales de Calcula y Presenta, como un usuario nuevo
+pro_tools() {
+  local OW=$W OH=$H OD=$DENS OT=$TAB_Y
+  adb shell am force-stop $PKG; adb shell wm size 1080x2160; adb shell wm density 420; sleep 3
+  W=1080; H=2160; DENS=420; TAB_Y=$(( H - $(dp 64) ))
+  adb shell rm -f /sdcard/pro1.mp4 /sdcard/pro2.mp4 /sdcard/pro3.mp4
+  abrir() { adb shell am start -W -a android.intent.action.VIEW -n $PKG/.app.MainActivity -d "file://$DIR/$1" -t "$2" >/dev/null; sleep 8; }
+  grabar() { adb shell screenrecord --bit-rate 5000000 --time-limit 178 /sdcard/$1.mp4 & REC=$!; sleep 1; }
+  parar() { adb shell pkill -INT screenrecord; sleep 3; kill $REC 2>/dev/null; adb pull /sdcard/$1.mp4 shots/${1}.mp4 || true; }
+  # PDF de tres columnas: cambiar un párrafo sin que invada la columna de al lado
+  grabar pro1
+  abrir Triptico.pdf application/pdf; shot "${1}t1_triptico"
+  read -r A1 B1 A2 B2 <<< "$(bounds_desc "Página 1")"
+  [ -z "$A1" ] && { A1=$(dp 12); A2=$(( W - $(dp 12) )); B1=$(( H * 20 / 100 )); B2=$(( B1 + (A2 - A1) * 612 / 792 )); }
+  tx() { echo $(( A1 + (A2 - A1) * $1 / 1000 )); }; ty() { echo $(( B1 + (B2 - B1) * $1 / 1000 )); }
+  adb shell input tap $(tx ${TRI_X:-157}) $(ty ${TRI_Y:-300}); sleep 3; shot "${1}t2_triptico_tocado"
+  adb shell input keyevent 123; adb shell input text "%sy%stambien%scon%smucho%scarino"; sleep 3; shot "${1}t3_triptico_escrito"
+  adb shell input keyevent 4; sleep 2; adb shell input tap $(( W / 2 )) $(( H * 88 / 100 )); sleep 3; shot "${1}t4_triptico_listo"
+  parar pro1
+  adb shell am force-stop $PKG
+  # Calcula
+  grabar pro2
+  abrir Ventas.xlsx application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  tap_text "Zona"; sleep 1; tap_text "Insertar"; sleep 1; tap_text "Tabla dinámica"; sleep 3; shot "${1}u1_dinamica_cuadro"
+  tap_text "Crear"; sleep 5; shot "${1}u2_dinamica"
+  tap_text "Ventas"; sleep 3; tap_text "Zona"; sleep 1
+  ribbon_tap "Minigráficos"; sleep 3; tap_last "Insertar"; sleep 4
+  tap_text "Inicio"; sleep 1; ribbon_tap "Dar formato como tabla"; sleep 3; tap_text "Añadir fila de totales"; sleep 1; shot "${1}u3_tabla_cuadro"; tap_text "Aplicar"; sleep 4; shot "${1}u4_tabla_y_minigraficos"
+  tap_text "Enero"; sleep 1; long_text "Total"; sleep 3; shot "${1}u5_barra_de_estado"
+  tap_desc "Deshacer"; sleep 3; shot "${1}u6_deshacer"
+  tap_text "Datos"; sleep 1; ribbon_tap "Subtotales"; sleep 3; shot "${1}u7_subtotales_cuadro"; tap_text "Añadir"; sleep 4; shot "${1}u8_subtotales"
+  tap_text "Café"; sleep 1; ribbon_tap "Buscar objetivo"; sleep 2; shot "${1}u9_buscar_objetivo"; tap_text "Cancelar"; sleep 1
+  tap_text "Revisar"; sleep 1; ribbon_tap "Nota"; sleep 2; tap_text "Escribe la nota"; adb shell input text "Revisar%sprecio"; sleep 1; tap_text "Guardar"; sleep 3; shot "${1}ua_nota"
+  parar pro2
+  adb shell am force-stop $PKG
+  # Presenta
+  grabar pro3
+  abrir P.pptx application/vnd.openxmlformats-officedocument.presentationml.presentation
+  tap_text "Nueva diapositiva"; sleep 1; tap_text "Solo el título"; sleep 4
+  tap_text "Insertar"; sleep 1; ribbon_tap "Diagrama"; sleep 3; tap_text "Ciclo"; sleep 1; shot "${1}v1_diagrama_cuadro"; tap_last "Insertar"; sleep 5; shot "${1}v2_diagrama"
+  ribbon_tap "Dibujar"; sleep 3
+  adb shell input swipe 300 900 800 1150 700; sleep 1; adb shell input swipe 800 900 300 1150 700; sleep 2; shot "${1}v3_dibujar"; tap_text "Guardar"; sleep 4; shot "${1}v4_dibujado"
+  tap_desc "Deshacer"; sleep 3
+  tap_text "Inicio"; sleep 1; ribbon_tap "Seleccionar varios"; sleep 2; tap_desc "Planear"; sleep 1; tap_desc "Hacer"; sleep 1; tap_desc "Revisar"; sleep 2; shot "${1}v5_varios"; ribbon_tap "Listo"; sleep 2
+  ribbon_tap "Ordenar diapositivas"; sleep 5; shot "${1}v6_ordenar"; tap_desc "Miniatura 1"; sleep 1; tap_desc "Miniatura 2"; sleep 4; shot "${1}v7_ordenada"; tap_desc "Cancelar"; sleep 2
+  tap_text "Insertar"; sleep 1; ribbon_tap "Formas"; sleep 2; tap_desc "Elipse"; sleep 4
+  ribbon_tap "Efectos y línea"; sleep 3; tap_desc "Degradado Atardecer"; sleep 2; tap_text "Marcada"; sleep 3; shot "${1}v8_efectos"; adb shell input keyevent 4; sleep 2; shot "${1}v9_forma_con_efectos"
+  parar pro3
+  adb shell am force-stop $PKG; adb shell wm size reset; adb shell wm density reset; sleep 3
+  W=$OW; H=$OH; DENS=$OD; TAB_Y=$OT
+}
 # Formatos que se convierten al abrirlos (OpenDocument, CSV, TXT, RTF y los antiguos .doc/.xls/.ppt)
 open_converted() {
   for f in $(adb shell run-as $PKG ls files/muestras | tr -d '\r' | grep -E '\.(odt|ods|odp|csv|txt|rtf|doc|xls|ppt)$'); do
@@ -435,10 +486,12 @@ open_converted() {
 adb logcat -c
 if [ "$MODO" = "rapido" ]; then
   run_pass "a"
+  pro_tools "a"
   new_features "a"
   open_converted "a"
 else
   adb shell cmd uimode night no
+  pro_tools "1"
   run_pass "1"
   tools_tour "1"
   pdf_fondo "1"

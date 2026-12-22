@@ -141,6 +141,7 @@ import com.docufusion.app.io.DocType
 import com.docufusion.app.io.Mime
 import com.docufusion.app.ui.common.ErrorDialog
 import com.docufusion.app.ui.theme.color
+import com.docufusion.core.office.*
 import com.docufusion.core.office.PptxDeck
 import com.docufusion.core.office.SheetData
 import com.docufusion.core.office.Slide
@@ -282,7 +283,55 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun changed() { version++; dirty = true }
+    private fun changed() { version++; dirty = true; refreshUndo() }
+
+    // ---- deshacer y rehacer
+    var canUndo by mutableStateOf(false); private set
+    var canRedo by mutableStateOf(false); private set
+    private val history get() = deck?.history ?: book?.history
+    private fun refreshUndo() { canUndo = history?.canUndo == true; canRedo = history?.canRedo == true }
+
+    /** Ejecuta un cambio y lo guarda como un paso que se puede deshacer; si falla, el documento queda como estaba. */
+    private suspend fun <T> mutate(block: () -> T): T = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val h = history
+            h?.begin()
+            try { block().also { h?.commit() } } catch (e: Exception) {
+                if (h != null) { h.rollback(); deck?.reload(); book?.reload() }
+                throw e
+            } finally { slides.evictAll(); sheets.evictAll() }
+        }
+    }
+
+    fun undo() = travel { deck?.undo() ?: book?.undo() }
+    fun redo() = travel { deck?.redo() ?: book?.redo() }
+    private fun travel(step: () -> Boolean?) {
+        val pending = takeInline()
+        viewModelScope.launch {
+            try {
+                if (pending != null) mutate(pending)
+                withContext(Dispatchers.IO) { lock.withLock { step(); slides.evictAll(); sheets.evictAll() } }
+                selShape = null; multi = emptyList(); selRange = null
+                deck?.let { currentSlide = currentSlide.coerceIn(0, it.slideCount - 1) }
+                book?.let { sheetIndex = sheetIndex.coerceIn(0, it.sheets.size - 1) }
+                changed()
+                if (book != null) { barText = cellInput(sheetIndex, selCol, selRow); refreshLook(sheetIndex) }
+            } catch (e: Exception) { error = e.message ?: e.toString() }
+        }
+    }
+
+    /** Copia del documento con los cambios hechos hasta ahora (para compartir). */
+    suspend fun exportCopy(name: String): File? {
+        val pending = takeInline()
+        return try {
+            if (pending != null) { mutate(pending); changed() }
+            withContext(Dispatchers.IO) { lock.withLock {
+                val f = getApplication<Application>().fileStore.newExportFile(name)
+                f.outputStream().buffered().use { o -> deck?.save(o) ?: book?.save(o) }
+                f
+            } }
+        } catch (e: Exception) { error = "No se pudo preparar el archivo: ${e.message}"; null }
+    }
 
     /** PDF con lo que se ve ahora (cambios sin guardar incluidos): una página por diapositiva u hojas impresas. */
     suspend fun renderPdf(): File? {
@@ -310,7 +359,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     private fun edit(keepInline: Boolean = false, block: () -> Unit) {
         val pending = if (keepInline) null else takeInline()
         viewModelScope.launch {
-            try { withContext(Dispatchers.IO) { lock.withLock { pending?.invoke(); block() } }; changed() }
+            try { mutate { pending?.invoke(); block() }; changed() }
             catch (e: Exception) { error = e.message ?: e.toString() }
         }
     }
@@ -320,7 +369,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { lock.withLock { book?.cellInput(sheet, col, row) ?: "" } }
     fun setCell(sheet: Int, col: Int, row: Int, input: String) {
         if (blocked(sheet)) return
-        edit { book?.setCell(sheet, col, row, input); sheets.remove(sheet) }
+        viewModelScope.launch {
+            val bad = withContext(Dispatchers.IO) { lock.withLock { runCatching { book?.validationError(sheet, col, row, input) }.getOrNull() } }
+            if (bad != null) { message = bad; barText = cellInput(sheet, selCol, selRow); return@launch }
+            edit { book?.setCell(sheet, col, row, input) }
+        }
     }
 
     /** ¿La hoja está protegida? Entonces no se cambia y se avisa. */
@@ -333,7 +386,26 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     // Excel: celda seleccionada y barra de fórmulas
     var selCol by mutableIntStateOf(0)
     var selRow by mutableIntStateOf(0)
-    var barText by mutableStateOf("")
+    private var barState by mutableStateOf("")
+    /** Texto de la barra de fórmulas. Al asignarlo desde fuera se toma como "sin cambios". */
+    var barText: String
+        get() = barState
+        set(v) { barState = v; barDirty = false }
+    var barDirty = false; private set
+    fun typeInBar(t: String) { barState = t; barDirty = true }
+
+    /**
+     * Toque en una celda mientras se escribe, como en Excel: en una fórmula a medias ("=SUMA(") añade la celda;
+     * si no, guarda lo escrito y pasa a la celda tocada.
+     */
+    fun tapCell(sheet: Int, col: Int, row: Int) {
+        val t = barText
+        if (barDirty && !(col == selCol && row == selRow)) {
+            if (t.startsWith("=") && t.trimEnd().last() in "=(+-*/;,:<>&^") { typeInBar(t + XlsxBook.columnName(col) + (row + 1)); return }
+            commitBar(sheet)
+        }
+        selectCell(sheet, col, row)
+    }
 
     fun selectCell(sheet: Int, col: Int, row: Int) {
         selCol = col; selRow = row; selRange = null
@@ -367,7 +439,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         look = withContext(Dispatchers.IO) { lock.withLock { runCatching { book?.cellLook(sheet, selCol, selRow) }.getOrNull() } } ?: com.docufusion.core.office.Cell("")
     }
 
-    fun commitBar(sheet: Int) = setCell(sheet, selCol, selRow, barText)
+    fun commitBar(sheet: Int) { barDirty = false; setCell(sheet, selCol, selRow, barText) }
 
     private fun bookEdit(sheet: Int, allowProtected: Boolean = false, block: (XlsxBook) -> Unit) {
         if (!allowProtected && blocked(sheet)) return
@@ -421,8 +493,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val r = selRange ?: region(sheet)
             try {
-                val n = withContext(Dispatchers.IO) { lock.withLock { book?.removeDuplicates(sheet, r, header) ?: 0 } }
-                sheets.evictAll(); changed()
+                val n = mutate { book?.removeDuplicates(sheet, r, header) ?: 0 }
+                changed()
                 message = if (n == 0) "No había filas repetidas en ${r.ref}" else "Se quitaron $n ${if (n == 1) "fila repetida" else "filas repetidas"}"
             } catch (e: Exception) { error = e.message }
         }
@@ -432,8 +504,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         val r = selRange ?: CellRange(selCol, selRow, selCol, selRow)
         viewModelScope.launch {
             try {
-                val n = withContext(Dispatchers.IO) { lock.withLock { book?.textToColumns(sheet, r.c1, r.r1, r.r2, delimiter) ?: 0 } }
-                sheets.evictAll(); changed()
+                val n = mutate { book?.textToColumns(sheet, r.c1, r.r1, r.r2, delimiter) ?: 0 }
+                changed()
                 message = if (n < 2) "No se encontró el separador en la selección" else "Texto separado en $n columnas"
             } catch (e: Exception) { error = e.message }
         }
@@ -461,7 +533,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         bookEdit(sheet, allowProtected = true) { it.setProtected(sheet, on) }
         message = if (on) "Hoja protegida: no se puede cambiar hasta que la desprotejas" else "Hoja desprotegida"
     }
-    fun sort(sheet: Int, ascending: Boolean) = bookEdit(sheet) { it.sortByColumn(sheet, selCol, ascending) }
+    fun sort(sheet: Int, ascending: Boolean) { val c = selCol; val r = selRow; bookEdit(sheet) { it.sortByColumn(sheet, c, ascending, r) } }
     fun insertRow(sheet: Int, below: Boolean) = bookEdit(sheet) { it.insertRow(sheet, if (below) selRow + 1 else selRow) }
     fun deleteRow(sheet: Int) = bookEdit(sheet) { it.deleteRow(sheet, selRow) }
 
@@ -495,12 +567,82 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun find(sheet: Int, text: String): List<Pair<Int, Int>> =
         withContext(Dispatchers.IO) { lock.withLock { book?.find(sheet, text).orEmpty() } }
     fun replaceAll(sheet: Int, find: String, replacement: String) {
+        if (blocked(sheet)) return
         viewModelScope.launch {
             try {
-                val n = withContext(Dispatchers.IO) { lock.withLock { book?.replaceAll(sheet, find, replacement) ?: 0 } }
-                sheets.evictAll(); changed()
+                val n = mutate { book?.replaceAll(sheet, find, replacement) ?: 0 }
+                changed()
                 message = if (n == 0) "No se encontró \"$find\"" else "Reemplazado en $n ${if (n == 1) "celda" else "celdas"}"
             } catch (e: Exception) { error = e.message ?: e.toString() }
+        }
+    }
+
+    // ---- herramientas avanzadas de Excel
+    var proTool by mutableStateOf<ProTool?>(null)
+    /** Cambia el libro, espera a que termine y avisa con el texto que devuelva [block]. */
+    fun proEdit(sheet: Int, allowProtected: Boolean = false, block: (XlsxBook) -> String?) {
+        if (!allowProtected && blocked(sheet)) return
+        viewModelScope.launch {
+            busy = true
+            try {
+                val b = book ?: return@launch
+                val before = b.sheets.size
+                val msg = mutate { block(b) }
+                changed(); msg?.let { message = it }
+                // Si se creó una hoja, se abre
+                if (b.sheets.size > before) { sheetIndex = b.sheets.size - 1; selectCell(sheetIndex, 0, 0) }
+                else { barText = cellInput(sheet, selCol, selRow); refreshLook(sheet) }
+            } catch (e: Exception) { error = e.message ?: e.toString() } finally { busy = false }
+        }
+    }
+    suspend fun <T> readBook(block: (XlsxBook) -> T): T? = withContext(Dispatchers.IO) { lock.withLock { book?.let { b -> runCatching { block(b) }.getOrNull() } } }
+
+    // ---- herramientas avanzadas de PowerPoint
+    var pptTool by mutableStateOf<PptTool?>(null)
+    /** Selección de varios objetos de la diapositiva actual. */
+    var multiMode by mutableStateOf(false)
+    var multi by mutableStateOf<List<String>>(emptyList())
+    /** Objeto del que se está copiando el formato. */
+    var styleBrush by mutableStateOf<Pair<Int, String>?>(null)
+    var tableCell by mutableStateOf<Triple<Int, String, Pair<Int, Int>>?>(null)
+    fun toggleMulti() {
+        commitInline(); multiMode = !multiMode
+        multi = if (multiMode) selShape?.takeIf { it.first == currentSlide }?.let { listOf(it.second) } ?: emptyList() else emptyList()
+        selShape = null
+    }
+    /** Toque en un objeto: devuelve true si se usó para la selección múltiple o para pegar formato. */
+    fun tapped(slide: Int, id: String): Boolean {
+        styleBrush?.let { (s, from) ->
+            styleBrush = null
+            deckEdit { it.copyStyle(s, from, slide, id); "Formato aplicado" }
+            return true
+        }
+        if (!multiMode) return false
+        if (slide != currentSlide) { currentSlide = slide; multi = emptyList() }
+        multi = if (id in multi) multi - id else multi + id
+        return true
+    }
+    fun deckEdit(then: () -> Unit = {}, block: (PptxDeck) -> String?) {
+        val pending = takeInline()
+        viewModelScope.launch {
+            try { val d = deck ?: return@launch; val msg = mutate { pending?.invoke(); block(d) }; changed(); msg?.let { message = it }; then() }
+            catch (e: Exception) { error = e.message ?: e.toString() }
+        }
+    }
+    suspend fun <T> readDeck(block: (PptxDeck) -> T): T? = withContext(Dispatchers.IO) { lock.withLock { deck?.let { d -> runCatching { block(d) }.getOrNull() } } }
+    fun copyObject(slide: Int, id: String) {
+        viewModelScope.launch { SlideClipboard.clip = readDeck { it.copyShape(slide, id) }; message = "Objeto copiado. Ve a otra diapositiva y toca Pegar objeto" }
+    }
+    fun pasteObject(slide: Int) {
+        val c = SlideClipboard.clip ?: run { message = "Primero copia un objeto (Formato > Copiar objeto)"; return }
+        var id = ""
+        deckEdit({ selShape = slide to id }) { id = it.pasteShape(slide, c); null }
+    }
+    fun pictureBackground(slide: Int, image: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            try { val data = withContext(Dispatchers.IO) { com.docufusion.app.io.ImageInput.read(ctx, image) }; deckEdit { it.setPictureBackground(slide, data.bytes, data.ext, false); null } }
+            catch (e: Exception) { message = "No se pudo poner la imagen: ${e.message}" }
         }
     }
 
@@ -536,16 +678,18 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun quickFunction(sheet: Int, es: String) {
         viewModelScope.launch {
             val sug = withContext(Dispatchers.IO) { lock.withLock { book?.suggestAutoSum(sheet, selCol, selRow) ?: "=SUMA()" } }
-            barText = sug.replace("SUMA(", "$es(")
+            typeInBar(sug.replace("SUMA(", "$es("))
         }
     }
 
     fun insertFunction(es: String) {
-        barText = if (barText.isBlank() || !barText.startsWith("=")) "=$es(" else barText + "$es("
+        typeInBar(if (barText.isBlank() || !barText.startsWith("=")) "=$es(" else barText + "$es(")
     }
 
     // PowerPoint
     var currentSlide by mutableIntStateOf(0)
+    /** Diapositiva a la que hay que desplazar la lista. */
+    var jumpTo by mutableStateOf<Int?>(null)
     fun setText(slide: Int, shapeId: String, text: String) = edit { deck?.setShapeText(slide, shapeId, text); slides.evictAll() }
 
     // ---- edición directa del texto sobre la diapositiva (sin cuadros de diálogo)
@@ -561,6 +705,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         val same = inline == InlineEdit(slide, shapeId, cell)
         if (same) return
         commitInline()
+        tableCell = cell?.let { Triple(slide, shapeId, it) }
         inlineOriginal = text
         inlineText = androidx.compose.ui.text.input.TextFieldValue(text,
             if (selectAll) androidx.compose.ui.text.TextRange(0, text.length) else androidx.compose.ui.text.TextRange((caret ?: text.length).coerceIn(0, text.length)))
@@ -720,20 +865,21 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Guarda en un archivo de la app y, si se indica, también en [target] (el original o "Guardar como"). */
     fun save(target: Uri?, onSaved: (File) -> Unit) {
-        val pending = takeInline()
+        val bar = if (barDirty && book != null) { barDirty = false; Triple(selCol, selRow, barText) } else null
+        val pending = takeInline() ?: bar?.let { (c, r, t) -> { { book?.setCell(sheetIndex, c, r, t); Unit } } }
         val store = getApplication<Application>().fileStore
         viewModelScope.launch {
             busy = true
             try {
                 val f = withContext(Dispatchers.IO) {
                     lock.withLock {
-                        pending?.invoke()
+                        if (pending != null) { history?.begin(); pending(); history?.commit() }
                         val out = store.newExportFile(title)
                         out.outputStream().buffered().use { os -> deck?.save(os) ?: book?.save(os) }
                         out
                     }
                 }
-                if (pending != null) { slides.evictAll(); version++ }
+                if (pending != null) { slides.evictAll(); sheets.evictAll(); version++; refreshUndo() }
                 if (target != null) { store.exportTo(f, target); uri = target; runCatching { store.tryPersistPermission(target) } }
                 dirty = false
                 message = if (target != null) "Guardado" else "Guardado en la app; usa \"Guardar como…\" para elegir dónde"
@@ -780,7 +926,7 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
         when {
             vm.inline != null -> vm.commitInline()
             presenting != null -> presenting = null
-            vm.dirty -> confirmExit = true
+            vm.dirty || (vm.barDirty && vm.book != null) -> confirmExit = true
             else -> app.back()
         }
     }
@@ -805,7 +951,7 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
         TopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = screen.type.bar(), titleContentColor = Color.White,
                 navigationIconContentColor = Color.White, actionIconContentColor = Color.White),
-            navigationIcon = { IconButton(onClick = { if (vm.dirty) confirmExit = true else app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
+            navigationIcon = { IconButton(onClick = { if (vm.dirty || (vm.barDirty && vm.book != null)) confirmExit = true else app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver") } },
             title = {
                 val shown = vm.displayName.ifEmpty { screen.name }
                 RenamableTitle(shown + if (vm.dirty) " •" else "",
@@ -814,16 +960,29 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
                 }
             },
             actions = {
+                IconButton(onClick = { vm.undo() }, enabled = vm.canUndo) { Icon(Icons.Filled.Undo, "Deshacer", tint = Color.White.copy(alpha = if (vm.canUndo) 1f else 0.35f)) }
+                IconButton(onClick = { vm.redo() }, enabled = vm.canRedo) { Icon(Icons.Filled.Redo, "Rehacer", tint = Color.White.copy(alpha = if (vm.canRedo) 1f else 0.35f)) }
                 if (deck != null) IconButton(onClick = { presenting = 0 }) { Icon(Icons.Filled.PlayArrow, "Presentar") }
                 IconButton(onClick = { save() }) { Icon(Icons.Filled.Save, "Guardar") }
-                IconButton(onClick = {
-                    val f = store.newExportFile(screen.name); screen.file.copyTo(f, overwrite = true)
-                    context.startActivity(store.shareIntent(listOf(f), Mime.of(screen.type)))
-                }) { Icon(Icons.Filled.Share, "Compartir") }
                 Box {
                     var pdfMenu by remember { mutableStateOf(false) }
                     IconButton(onClick = { pdfMenu = true }) { Icon(Icons.Filled.MoreVert, "Más") }
                     DropdownMenu(pdfMenu, { pdfMenu = false }) {
+                        DropdownMenuItem(text = { Text("Compartir") }, leadingIcon = { Icon(Icons.Filled.Share, null) }, onClick = {
+                            pdfMenu = false
+                            // Con los cambios hechos hasta ahora, aunque no se haya guardado todavía
+                            scope.launch { vm.exportCopy(vm.displayName.ifEmpty { screen.name })?.let { context.startActivity(store.shareIntent(listOf(it), Mime.of(screen.type))) } }
+                        })
+                        DropdownMenuItem(text = { Text("Guardar como…") }, leadingIcon = { Icon(Icons.Filled.SaveAs, null) }, onClick = { pdfMenu = false; saveAs.launch(vm.displayName.ifEmpty { screen.name }) })
+                        if (screen.type == DocType.XLSX) DropdownMenuItem(text = { Text("Compartir hoja como CSV") }, leadingIcon = { Icon(Icons.Filled.TableChart, null) }, onClick = {
+                            pdfMenu = false
+                            scope.launch {
+                                val csv = vm.readBook { it.sheets[vm.sheetIndex].first to it.toCsv(vm.sheetIndex) } ?: return@launch
+                                val f = store.newExportFile((vm.displayName.ifEmpty { screen.name }).substringBeforeLast('.') + " - " + csv.first.replace(Regex("[^\\p{L}\\d _.-]"), "") + ".csv")
+                                f.writeText(csv.second)
+                                context.startActivity(store.shareIntent(listOf(f), "text/csv"))
+                            }
+                        })
                         DropdownMenuItem(text = { Text("Guardar como PDF…") }, leadingIcon = { Icon(Icons.Filled.PictureAsPdf, null) }, onClick = {
                             pdfMenu = false
                             savePdf.launch((vm.displayName.ifEmpty { screen.name }).substringBeforeLast('.') + ".pdf")
@@ -859,7 +1018,8 @@ fun OfficeViewerScreen(app: AppViewModel, screen: Screen.Viewer) {
             if (vm.busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
     }
-    ErrorDialog(vm.error) { vm.error = null; app.back() }
+    // Solo se sale si el documento no se pudo abrir: un error al editar no debe hacer perder el trabajo
+    ErrorDialog(vm.error) { vm.error = null; if (vm.deck == null && vm.book == null) app.back() }
 }
 
 // ---------------------------------------------------------------------- PowerPoint
@@ -873,7 +1033,9 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
     val viewW = maxWidth
     Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
     Box(Modifier.width(maxOf(viewW, baseW * z)).fillMaxHeight()) {
-    LazyColumn(Modifier.align(Alignment.TopCenter).width(baseW * z).fillMaxHeight(), contentPadding = PaddingValues(12.dp),
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(vm.jumpTo) { vm.jumpTo?.let { list.animateScrollToItem(it.coerceIn(0, deck.slideCount - 1)); vm.jumpTo = null } }
+    LazyColumn(Modifier.align(Alignment.TopCenter).width(baseW * z).fillMaxHeight(), state = list, contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         items((0 until deck.slideCount).toList(), key = { "$it-${vm.version}" }) { i ->
             val slide by produceState<Slide?>(null, i, vm.version) { value = vm.slide(i) }
@@ -910,10 +1072,11 @@ private fun SlideList(vm: ViewerViewModel, deck: PptxDeck, onPresent: (Int) -> U
                 }
                 Box(Modifier.fillMaxWidth().aspectRatio(deck.aspect)
                     .border(if (selected) 3.dp else 1.dp, if (selected) DocType.PPTX.tone() else AppTheme.colors.line)
-                    .pointerInput(i) { detectTapGestures { vm.commitInline(); vm.currentSlide = i; vm.selShape = null } }) {
-                    slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> t.shapeId?.let { id -> vm.startInline(i, id, if (t.hint != null) "" else t.editText) } },
-                        onSelect = { item -> vm.currentSlide = i; itemShapeId(item)?.let { id -> vm.selShape = i to id } },
-                        onMedia = { m -> vm.currentSlide = i; playing = m },
+                    .pointerInput(i) { detectTapGestures { vm.commitInline(); if (vm.currentSlide != i) vm.multi = emptyList(); vm.currentSlide = i; vm.selShape = null } }) {
+                    slide?.let { SlideCanvas(vm, deck, it, onEditText = { t -> t.shapeId?.let { id -> if (!vm.tapped(i, id)) vm.startInline(i, id, if (t.hint != null) "" else t.editText) } },
+                        onSelect = { item -> itemShapeId(item)?.let { id -> if (!vm.tapped(i, id)) { vm.commitInline(); vm.currentSlide = i; vm.selShape = i to id } } },
+                        marked = if (vm.multiMode && selected) vm.multi else emptyList(),
+                        onMedia = { m -> if (m.shapeId == null || !vm.tapped(i, m.shapeId)) { vm.currentSlide = i; playing = m } },
                         selectedId = vm.selShape?.takeIf { it.first == i }?.second,
                         onFrame = { id, f -> vm.setFrame(i, id, f) }) } ?: Box(Modifier.fillMaxSize().background(Color.White))
                 }
@@ -1104,14 +1267,15 @@ private fun PresentMode(vm: ViewerViewModel, deck: PptxDeck, start: Int, onExit:
 private fun hex(h: String?): Color? = h?.takeIf { it.length == 6 }?.toLongOrNull(16)?.let { Color(0xFF000000 or it) }
 
 /** Celdas copiadas (se pueden pegar en otra hoja del mismo libro o en otro libro). */
+object SlideClipboard { var clip by mutableStateOf<com.docufusion.core.office.ShapeClip?>(null) }
 object CalcClipboard { var clip by mutableStateOf<XlsxBook.Clip?>(null) }
 
 /** Dibuja una diapositiva escalando posiciones y tamaños de letra al ancho disponible. */
 @Composable
-private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null,
+internal fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEditText: ((SlideItem.Text) -> Unit)? = null,
                         onSelect: ((SlideItem) -> Unit)? = null, onMedia: ((SlideItem.Media) -> Unit)? = null,
                         play: SlidePlayback? = null, onTable: ((String) -> Unit)? = null, selectedId: String? = null,
-                        onFrame: ((String, Frac) -> Unit)? = null) {
+                        onFrame: ((String, Frac) -> Unit)? = null, marked: List<String> = emptyList()) {
     // Imágenes de la diapositiva (fondo, fotos, rellenos) cargadas antes de dibujar
     val imgs by produceState<Map<String, Bitmap?>>(emptyMap(), slide) { value = SlideRenderer.parts(slide).associateWith { vm.bitmap(it) } }
     val images = SlideRenderer.Images { imgs[it] }
@@ -1151,6 +1315,13 @@ private fun SlideCanvas(vm: ViewerViewModel, deck: PptxDeck, slide: Slide, onEdi
                         SlideItemView(vm, item, Modifier.fillMaxSize(), pxPerPt, onEditText, onSelect, onMedia, images)
                     }
                 }
+            }
+        }
+        // Objetos marcados en la selección múltiple (el número es el orden en que se tocaron)
+        for ((n, id) in marked.withIndex()) slide.items.firstOrNull { itemShapeId(it) == id }?.frame?.let { f ->
+            Box(Modifier.offset { IntOffset((f.x * wPx).roundToInt(), (f.y * hPx).roundToInt()) }
+                .size(with(density) { (f.w * wPx).toDp() }, with(density) { (f.h * hPx).toDp() }).border(2.dp, Color(0xFFE91E63))) {
+                Text("${n + 1}", Modifier.background(Color(0xFFE91E63), CircleShape).padding(horizontal = 6.dp), color = Color.White, fontSize = 11.sp)
             }
         }
         // Marco para mover y cambiar el tamaño con el dedo
@@ -1255,7 +1426,7 @@ private fun ShapeHandles(frame: Frac, wPx: Float, hPx: Float, keepAspect: Boolea
     }
 }
 
-private fun itemShapeId(item: SlideItem): String? = when (item) {
+internal fun itemShapeId(item: SlideItem): String? = when (item) {
     is SlideItem.Text -> item.shapeId; is SlideItem.Picture -> item.shapeId; is SlideItem.Media -> item.shapeId
     is SlideItem.Table -> item.shapeId; is SlideItem.Chart -> item.shapeId; else -> null
 }
@@ -1313,6 +1484,7 @@ private fun SlideItemView(vm: ViewerViewModel, item: SlideItem, mod: Modifier, p
         is SlideItem.Table -> Box((if (item.shapeId != null && onEditText != null) mod.pointerInput(item.shapeId, item.rows) {
             // Tocar una celda la edita en su sitio
             detectTapGestures(onTap = { o ->
+                if (vm.multiMode || vm.styleBrush != null) { onSelect?.invoke(item); return@detectTapGestures }
                 val (r, c) = tableCellAt(item, o.x, o.y, size.width.toFloat(), size.height.toFloat())
                 vm.startInline(slideIndex, item.shapeId, item.rows.getOrNull(r)?.getOrNull(c) ?: "", cell = r to c)
             }, onLongPress = { onSelect?.invoke(item) })
@@ -1345,7 +1517,7 @@ private fun SheetView(vm: ViewerViewModel, book: XlsxBook) {
                 names.forEachIndexed { i, name ->
                     Box {
                         Tab(selected = vm.sheetIndex == i, onClick = {}, text = {
-                            Text(name, Modifier.combinedClickable(onClick = { vm.sheetIndex = i; vm.selectCell(i, 0, 0) }, onLongClick = { sheetMenu = i }))
+                            Text(name, Modifier.combinedClickable(onClick = { if (vm.barDirty) vm.commitBar(vm.sheetIndex); vm.sheetIndex = i; vm.selectCell(i, 0, 0) }, onLongClick = { sheetMenu = i }))
                         })
                         DropdownMenu(sheetMenu == i, { sheetMenu = null }) {
                             DropdownMenuItem(text = { Text("Cambiar nombre") }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { sheetMenu = null; renaming = i })
@@ -1389,12 +1561,16 @@ private fun FormulaBar(vm: ViewerViewModel, sheetIdx: Int) {
             color = DocType.XLSX.tone(), fontWeight = FontWeight.SemiBold)
         Text("fx", Modifier.clip(RoundedCornerShape(8.dp)).clickable { catalog = true }.padding(horizontal = 8.dp, vertical = 4.dp),
             style = MaterialTheme.typography.titleSmall, color = DocType.XLSX.tone(), fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+        // El cursor va al final cuando el texto cambia desde fuera (función insertada, celda tocada)
+        var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("")) }
+        if (field.text != vm.barText) field = androidx.compose.ui.text.input.TextFieldValue(vm.barText, androidx.compose.ui.text.TextRange(vm.barText.length))
         BasicTextField(
-            vm.barText, { vm.barText = it }, singleLine = true,
+            field, { val changed = it.text != field.text; field = it; if (changed) vm.typeInBar(it.text) }, singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = ac.ink),
             cursorBrush = SolidColor(DocType.XLSX.tone()),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { vm.commitBar(sheetIdx) }),
+            // Intro guarda y baja a la celda siguiente, para escribir listas seguidas
+            keyboardActions = KeyboardActions(onDone = { vm.commitBar(sheetIdx); vm.selectCell(sheetIdx, vm.selCol, vm.selRow + 1) }),
             modifier = Modifier.weight(1f).background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         )
@@ -1407,7 +1583,7 @@ private fun FormulaBar(vm: ViewerViewModel, sheetIdx: Int) {
 @Composable
 private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
     // Filas y columnas extra vacías para poder escribir fuera de los datos existentes.
-    val colCount = maxOf(sheet.columnCount, vm.selCol + 1, sheet.charts.maxOfOrNull { it.anchorCol } ?: 0) + 3
+    val colCount = maxOf(sheet.columnCount, vm.selCol + 1, sheet.charts.maxOfOrNull { it.anchorCol } ?: 0, (sheet.sparks.keys.maxOfOrNull { it.first } ?: -1) + 1, (sheet.notes.keys.maxOfOrNull { it.first } ?: -1) + 1) + 3
     val lastRow = maxOf(sheet.rows.lastOrNull()?.index ?: -1, vm.selRow)
     val byIndex = remember(sheet) { sheet.rows.associateBy { it.index } }
     val ac = AppTheme.colors
@@ -1460,21 +1636,24 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
                 if (b and 8 != 0) drawLine(ink, androidx.compose.ui.geometry.Offset(0f, size.height), androidx.compose.ui.geometry.Offset(size.width, size.height), w)
             } } ?: Modifier)
             .combinedClickable(
-                onClick = { if (vm.rangeMode) vm.extendTo(c, rowIndex) else vm.selectCell(sheetIdx, c, rowIndex) },
+                onClick = { if (vm.rangeMode) vm.extendTo(c, rowIndex) else vm.tapCell(sheetIdx, c, rowIndex) },
                 onLongClick = { vm.extendTo(c, rowIndex) },
             ),
-            contentAlignment = when {
-                cell?.align == "center" || cell?.centered == true || merge != null -> Alignment.Center
-                cell?.align == "right" -> Alignment.CenterEnd
-                cell?.align == "left" -> Alignment.CenterStart
-                cell?.numeric == true -> Alignment.CenterEnd
-                else -> Alignment.CenterStart
-            }) {
+            contentAlignment = androidx.compose.ui.BiasAlignment(when {
+                cell?.align == "center" || (cell?.align == null && cell?.centered == true) || (merge != null && cell?.align == null) -> 0f
+                cell?.align == "right" -> 1f
+                cell?.align == "left" -> -1f
+                cell?.numeric == true -> 1f
+                else -> -1f
+            }, when (cell?.vAlign) { "top" -> -1f; "center" -> 0f; else -> if ((sheet.rowHeights[rowIndex] ?: 15f) > 24f) 1f else 0f })) {
+            sheet.sparks[c to rowIndex]?.let { SparkView(it, Modifier.fillMaxSize().padding(3.dp)) }
+            if ((c to rowIndex) in sheet.notes) Box(Modifier.align(Alignment.TopEnd).size(9.dp * z).drawBehind {
+                drawPath(androidx.compose.ui.graphics.Path().apply { moveTo(0f, 0f); lineTo(size.width, 0f); lineTo(size.width, size.height); close() }, Color(0xFFE53935)) })
             cell?.bar?.let { f ->
                 Box(Modifier.align(Alignment.CenterStart).fillMaxWidth(f).height(22.dp * z).padding(start = 2.dp)
                     .background(hex(cell.barHex)?.copy(alpha = 0.55f) ?: Color(0x88638EC6), RoundedCornerShape(2.dp)))
             }
-            if (cell != null) Text(cell.text, Modifier.padding(horizontal = 4.dp).padding(end = if (isFilterHeader) 18.dp else 0.dp),
+            if (cell != null) Text(cell.text, Modifier.padding(horizontal = 4.dp).padding(start = (cell.indent * 9).dp * z, end = if (isFilterHeader) 18.dp else 0.dp),
                 fontSize = (13 * z * ((cell.sizePt ?: 11f) / 11f).coerceIn(0.6f, 2.5f)).sp,
                 maxLines = if (cell.wrap) 6 else 1, overflow = TextOverflow.Ellipsis,
                 lineHeight = (15 * z * ((cell.sizePt ?: 11f) / 11f).coerceIn(0.6f, 2.5f)).sp,
@@ -1532,7 +1711,9 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
         }
         val link = sheet.links[vm.selCol to vm.selRow]
         val clip = CalcClipboard.clip
-        if (sheet.hiddenRows.isNotEmpty() || sheet.charts.isNotEmpty() || link != null || vm.selRange != null || clip != null) {
+        val note = sheet.notes[vm.selCol to vm.selRow]
+        vm.selRange?.let { r -> SelectionStats(vm, sheetIdx, r) }
+        if (note != null || sheet.hiddenRows.isNotEmpty() || sheet.charts.isNotEmpty() || link != null || vm.selRange != null || clip != null) {
             HorizontalDivider(color = line)
             Row(Modifier.fillMaxWidth().background(ac.card).horizontalScroll(rememberScrollState()).padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1541,6 +1722,7 @@ private fun SheetGrid(vm: ViewerViewModel, sheetIdx: Int, sheet: SheetData) {
                 AssistChip(onClick = { vm.copyCells(sheetIdx, cut = true) }, label = { Text("Cortar") }, leadingIcon = { Icon(Icons.Filled.ContentCut, null) })
                 if (clip != null) AssistChip(onClick = { vm.pasteCells(sheetIdx) }, label = { Text("Pegar") }, leadingIcon = { Icon(Icons.Filled.ContentPaste, null) })
                 AssistChip(onClick = { vm.clear(sheetIdx, com.docufusion.core.office.ClearKind.CONTENTS) }, label = { Text("Borrar") }, leadingIcon = { Icon(Icons.Filled.Backspace, null) })
+                if (note != null) AssistChip(onClick = { vm.proTool = ProTool.NOTE }, label = { Text("Nota: " + note.replace('\n', ' ').take(60)) }, leadingIcon = { Icon(Icons.Filled.StickyNote2, null) })
                 if (link != null) {
                     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
                     AssistChip(onClick = { runCatching { uriHandler.openUri(link) } }, label = { Text("Abrir vínculo: " + link.take(40)) },
@@ -1583,6 +1765,7 @@ private fun RibbonTabs(tabs: List<String>, selected: Int, tone: Color, onTools: 
         // El botón que abre la lista completa de herramientas va primero, siempre a la vista
         if (onTools != null) com.docufusion.app.ui.common.ToolsButton(tone, onTools)
         tabs.forEachIndexed { i, t ->
+            if (t.isEmpty()) return@forEachIndexed
             val sel = i == selected
             Text(t, Modifier.clip(RoundedCornerShape(10.dp)).clickable { onSelect(i) }
                 .background(if (sel) tone.copy(alpha = 0.14f) else Color.Transparent).padding(horizontal = 14.dp, vertical = 6.dp),
@@ -1643,12 +1826,23 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
                         B(I.Add, "Más decimales") { vm.format(sheet, CellFormat(decimals = 1)) }
                         B(I.Remove, "Menos decimales") { vm.format(sheet, CellFormat(decimals = -1)) }
                         MenuB(I.ClearAll, "Borrar", "clear", com.docufusion.core.office.ClearKind.entries.map { k -> k.label to { vm.clear(sheet, k) } })
+                        B(I.TableView, "Dar formato como tabla") { vm.proTool = ProTool.TABLE }
+                        MenuB(I.VerticalAlignCenter, "Alineación vertical", "valign", listOf("Arriba" to "top", "Centro" to "center", "Abajo" to "").map { (l, v) -> l to { vm.format(sheet, CellFormat(vAlign = v)) } })
+                        B(I.FormatIndentIncrease, "Más sangría") { vm.format(sheet, CellFormat(indent = 1)) }
+                        B(I.FormatIndentDecrease, "Menos sangría") { vm.format(sheet, CellFormat(indent = -1)) }
+                        B(I.Pin, "Formato propio") { vm.proTool = ProTool.NUMBER_FORMAT }
                         B(I.ContentPaste, "Pegar") { vm.pasteCells(sheet) }
+                        B(I.ContentPasteGo, "Pegado especial") { vm.proTool = ProTool.PASTE }
                         B(I.ContentCut, "Cortar") { vm.copyCells(sheet, cut = true) }
                         B(I.ContentCopy, "Copiar") { vm.copyCells(sheet, cut = false) }
                     }
                     1 -> {
+                        B(I.PivotTableChart, "Tabla dinámica") { vm.proTool = ProTool.PIVOT }
                         B(I.BarChart, "Gráfico") { vm.pendingTool = ExcelTool.CHART }
+                        B(I.ShowChart, "Minigráficos") { vm.proTool = ProTool.SPARK }
+                        B(I.StickyNote2, "Nota") { vm.proTool = ProTool.NOTE }
+                        MenuB(I.Today, "Fecha y hora", "now", listOf("Fecha de hoy" to "dd/MM/yyyy", "Hora actual" to "HH:mm", "Fecha y hora" to "dd/MM/yyyy HH:mm").map { (l, p) ->
+                            l to { vm.setCell(sheet, vm.selCol, vm.selRow, java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern(p))) } })
                         B(I.Link, "Vínculo") { dialog = "link" }
                         B(I.PlaylistAdd, "Fila arriba") { vm.insertRow(sheet, below = false) }
                         B(I.PlaylistAdd, "Fila abajo") { vm.insertRow(sheet, below = true) }
@@ -1667,10 +1861,13 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
                         B(I.Functions, "Mínimo") { vm.quickFunction(sheet, "MIN") }
                         B(I.Search, "BUSCARX") { vm.insertFunction("BUSCARX") }
                         B(I.Rule, "SI") { vm.insertFunction("SI") }
+                        B(I.Label, "Nombres") { vm.proTool = ProTool.NAMES }
+                        B(I.ErrorOutline, "Comprobar errores") { vm.proTool = ProTool.ERRORS }
                     }
                     3 -> {
                         B(I.ArrowUpward, "Ordenar A → Z") { vm.sort(sheet, true) }
                         B(I.ArrowDownward, "Ordenar Z → A") { vm.sort(sheet, false) }
+                        B(I.Sort, "Ordenar por varias columnas") { vm.proTool = ProTool.SORT }
                         B(I.FilterAlt, "Filtro") { vm.pendingTool = ExcelTool.FILTER }
                         B(I.FilterAltOff, "Quitar filtro") { vm.clearFilter(sheet) }
                         B(I.DeleteSweep, "Quitar duplicados") { dialog = "dups" }
@@ -1682,11 +1879,19 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
                             "Serie a la derecha" to { vm.fillCells(sheet, down = false, series = true) }))
                         B(I.ArrowDropDownCircle, "Lista desplegable") { vm.pendingTool = ExcelTool.LIST }
                         B(I.FormatPaint, "Formato condicional") { vm.pendingTool = ExcelTool.CONDITIONAL }
+                        B(I.PivotTableChart, "Tabla dinámica") { vm.proTool = ProTool.PIVOT }
+                        B(I.Summarize, "Subtotales") { vm.proTool = ProTool.SUBTOTAL }
+                        B(I.Rule, "Validar datos") { vm.proTool = ProTool.VALIDATION }
+                        B(I.TrackChanges, "Buscar objetivo") { vm.proTool = ProTool.GOAL }
+                        B(I.QueryStats, "Estadística") { vm.proTool = ProTool.STATS }
+                        B(I.TextFormat, "Limpiar texto") { vm.proTool = ProTool.TEXT }
                     }
                     4 -> {
                         val prot = data?.protected == true
                         B(if (prot) I.LockOpen else I.Lock, if (prot) "Desproteger hoja" else "Proteger hoja", prot) { vm.setProtected(sheet, !prot) }
                         B(I.FindReplace, "Buscar y reemplazar") { vm.pendingTool = ExcelTool.FIND }
+                        B(I.StickyNote2, "Nota") { vm.proTool = ProTool.NOTE }
+                        B(I.ErrorOutline, "Comprobar errores") { vm.proTool = ProTool.ERRORS }
                         B(I.Link, "Vínculo") { dialog = "link" }
                     }
                     else -> {
@@ -1725,6 +1930,7 @@ private fun XlsxRibbon(vm: ViewerViewModel) {
         }
     }
     if (catalog) FunctionCatalogDialog(onDismiss = { catalog = false }) { catalog = false; vm.insertFunction(it) }
+    ExcelProHost(vm)
     ExcelToolsHost(vm, tools, onCloseTools = { tools = false }, onCatalog = { catalog = true })
 }
 
@@ -1749,7 +1955,10 @@ private fun ExcelToolsHost(vm: ViewerViewModel, showTools: Boolean, onCloseTools
     LaunchedEffect(vm.pendingTool) { vm.pendingTool?.let { t -> vm.pendingTool = null; open(t) } }
     if (showTools) {
         val I = Icons.Filled
+        fun pro(t: ProTool) = com.docufusion.app.ui.common.ToolItem(t.icon, t.label, t.hint) { vm.proTool = t }
         com.docufusion.app.ui.common.ToolsSheet("Herramientas de Docums Calcula", tone, listOf(
+            com.docufusion.app.ui.common.ToolSection("Análisis", listOf(ProTool.PIVOT, ProTool.SUBTOTAL, ProTool.STATS, ProTool.GOAL, ProTool.SPARK, ProTool.TABLE).map { pro(it) }),
+            com.docufusion.app.ui.common.ToolSection("Ordenar y limpiar", listOf(ProTool.SORT, ProTool.VALIDATION, ProTool.TEXT, ProTool.PASTE, ProTool.ERRORS, ProTool.NAMES, ProTool.NOTE, ProTool.NUMBER_FORMAT).map { pro(it) }),
             com.docufusion.app.ui.common.ToolSection("Datos", listOf(
                 com.docufusion.app.ui.common.ToolItem(I.FilterAlt, "Filtro", "Ver solo algunas filas") { open(ExcelTool.FILTER) },
                 com.docufusion.app.ui.common.ToolItem(I.FilterAltOff, "Quitar filtro", "Mostrar todas las filas") { vm.clearFilter(sheet) },
@@ -1846,6 +2055,8 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     val cur = vm.currentSlide.coerceIn(0, (deck.slideCount - 1).coerceAtLeast(0))
     val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.addPicture(cur, u) }
+    val pickBackground = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.pictureBackground(cur, u) }
     val pickVideo = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()) { u -> if (u != null) vm.addMedia(cur, u, video = true) }
     val pickAudio = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -1856,8 +2067,12 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     var dialog by remember { mutableStateOf<String?>(null) }
     val sel = vm.selShape
     // Al seleccionar una forma aparece su pestaña "Formato", como en PowerPoint
-    LaunchedEffect(sel) { if (sel != null) tab = 6 else if (tab == 6) tab = 0 }
+    // (la de "Texto" si se está escribiendo; la de "Formato", con lo de la forma, si solo está seleccionada)
+    LaunchedEffect(sel, vm.inline != null) { if (sel != null) tab = if (vm.inline != null) 6 else 8 else if (tab == 6 || tab == 8) tab = 0 }
     val selSlide by produceState<Slide?>(null, sel?.first, vm.version) { value = sel?.let { vm.slide(it.first) } }
+    val cell = vm.tableCell?.takeIf { vm.inline?.cell != null && vm.inline?.shapeId == it.second }
+        ?: sel?.let { s -> (selSlide?.items?.firstOrNull { itemShapeId(it) == s.second } as? SlideItem.Table)?.let { t -> Triple(s.first, s.second, vm.tableCell?.takeIf { it.second == s.second }?.third ?: (t.rows.size - 1 to 0)) } }
+    LaunchedEffect(cell != null) { if (cell != null) tab = 7 else if (tab == 7) tab = 0 }
     val selText = selSlide?.items?.filterIsInstance<SlideItem.Text>()?.firstOrNull { it.shapeId == sel?.second }
     // Formato que muestran Negrita, Cursiva, Tamaño…: el del texto seleccionado (o del cursor) si se está escribiendo
     val inl = vm.inline
@@ -1875,10 +2090,12 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
             HorizontalDivider(color = AppTheme.colors.line)
             Text(if (sel != null) "Forma seleccionada en la diapositiva ${sel.first + 1}" else "Diapositiva ${cur + 1} seleccionada",
                 Modifier.padding(start = 14.dp, top = 6.dp), style = MaterialTheme.typography.labelMedium, color = AppTheme.colors.muted)
-            RibbonTabs(listOf("Inicio", "Insertar", "Diseño", "Transiciones", "Animaciones", "Presentación") + (if (sel != null) listOf("Formato") else emptyList()),
+            RibbonTabs(listOf("Inicio", "Insertar", "Diseño", "Transiciones", "Animaciones", "Presentación") + listOf(if (sel != null) "Texto" else "", if (cell != null) "Tabla" else "", if (sel != null) "Formato" else ""),
                 tab, tone, onTools = { tools = true }) { tab = it }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
+            if (vm.multiMode) MultiSelectBar(vm, cur)
+            else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 4.dp)) {
                 when (tab) {
+                    7 -> cell?.let { TableRibbon(vm, it) }
                     0 -> {
                         Box {
                             RibbonButton(I.Add, "Nueva diapositiva", tone) { layoutMenu = true }
@@ -1900,8 +2117,15 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                         B(I.FormatListBulleted, "Viñetas") { vm.textFormat(TextFormat(bullets = com.docufusion.core.office.BulletKind.BULLET)) }
                         B(I.FormatListNumbered, "Numeración") { vm.textFormat(TextFormat(bullets = com.docufusion.core.office.BulletKind.NUMBER)) }
                         B(I.Category, "Formas") { dialog = "shapes" }
+                        B(I.ContentPaste, "Pegar objeto") { vm.pasteObject(cur) }
+                        B(I.SelectAll, "Seleccionar varios") { vm.toggleMulti() }
+                        B(I.FindReplace, "Buscar y reemplazar") { vm.pptTool = PptTool.FIND }
+                        B(I.GridView, "Ordenar diapositivas") { vm.pptTool = PptTool.SORTER }
                     }
                     1 -> {
+                        B(I.AccountTree, "Diagrama") { vm.pptTool = PptTool.DIAGRAM }
+                        B(I.Draw, "Dibujar") { vm.pptTool = PptTool.DRAW }
+                        B(I.PostAdd, "Diapositivas desde texto") { vm.pptTool = PptTool.FROM_TEXT }
                         B(I.Image, "Imagen") { pickImage.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                         B(I.Category, "Formas") { dialog = "shapes" }
                         B(I.TableChart, "Tabla") { dialog = "table" }
@@ -1923,6 +2147,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                                     onClick = { bgMenu = false; vm.setBackground(cur, hexColor) })
                             }
                         }
+                        B(I.Image, "Imagen de fondo") { pickBackground.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                         MenuB(I.AspectRatio, "Tamaño de diapositiva", "size", listOf(
                             "Panorámica (16:9)" to { vm.resizeSlides(true) }, "Estándar (4:3)" to { vm.resizeSlides(false) }))
                     }
@@ -1943,7 +2168,7 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                         B(if (hiddenNow) I.Visibility else I.VisibilityOff, if (hiddenNow) "Mostrar diapositiva" else "Ocultar diapositiva", hiddenNow) { vm.setHidden(cur, !hiddenNow) }
                         B(I.Notes, "Notas del orador") { vm.commitInline(); vm.notesOpen = cur }
                     }
-                    else -> {
+                    6 -> {
                         B(I.Edit, "Escribir") { val sl = sel?.first; if (sl != null) selText?.let { t -> t.shapeId?.let { id -> vm.startInline(sl, id, t.editText) } } }
                         val artNow = selText?.wordArt; val artId = selText?.shapeId; val artSlide = sel?.first
                         if (artNow != null && artId != null && artSlide != null) B(I.FormatColorText, "Estilo de ArteLetra") { artStyle = Triple(artSlide, artId, artNow) }
@@ -1961,11 +2186,30 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
                         B(I.FormatAlignRight, "Derecha") { vm.textFormat(TextFormat(align = "r")) }
                         B(I.FormatAlignJustify, "Justificar") { vm.textFormat(TextFormat(align = "just")) }
                         MenuB(I.FormatListBulleted, "Viñetas", "bullets", com.docufusion.core.office.BulletKind.entries.map { k -> k.label to { vm.textFormat(TextFormat(bullets = k)) } })
+                        B(I.FormatLineSpacing, "Interlineado y columnas") { vm.pptTool = PptTool.TEXT_LAYOUT }
+                        B(I.Close, "Quitar selección") { vm.commitInline(); vm.selShape = null }
+                    }
+                    8 -> {
                         B(I.FormatColorFill, "Relleno de forma") { dialog = "shapeFill" }
                         B(I.BorderColor, "Contorno") { dialog = "shapeLine" }
+                        val isPic = selSlide?.items?.any { it is SlideItem.Picture && it.shapeId == sel?.second } == true
+                        if (isPic) B(I.Crop, "Recortar") { vm.pptTool = PptTool.CROP }
+                        B(I.AutoFixHigh, "Efectos y línea") { vm.pptTool = PptTool.STYLE }
+                        B(I.FormatPaint, "Copiar formato", vm.styleBrush != null) {
+                            vm.styleBrush = if (vm.styleBrush != null) null else sel
+                            vm.message = if (vm.styleBrush != null) "Toca el objeto donde quieras aplicar el formato" else "Copiar formato cancelado" }
+                        MenuB(I.AlignHorizontalCenter, "Alinear", "alignShape", com.docufusion.core.office.AlignKind.entries.map { k ->
+                            k.label to { sel?.let { (s, id) -> vm.deckEdit { it.align(s, listOf(id), k); null } }; Unit } })
+                        B(I.SelectAll, "Seleccionar varios") { vm.toggleMulti() }
+                        B(I.Interests, "Cambiar forma") { dialog = "changeShape" }
+                        B(I.ContentCopy, "Copiar objeto") { sel?.let { vm.copyObject(it.first, it.second) } }
+                        B(I.ScreenRotation, "Girar") { vm.pptTool = PptTool.ROTATE }
+                        B(I.Flip, "Voltear") { sel?.let { (s, id) -> vm.deckEdit { it.flip(s, id, true); null } } }
                         B(I.RotateRight, "Girar 90°") { vm.rotateShape(90f) }
                         B(I.FlipToFront, "Traer al frente") { vm.arrange(true) }
                         B(I.FlipToBack, "Enviar al fondo") { vm.arrange(false) }
+                        B(I.KeyboardArrowUp, "Adelantar un nivel") { sel?.let { (s, id) -> vm.deckEdit { it.step(s, id, true); null } } }
+                        B(I.KeyboardArrowDown, "Atrasar un nivel") { sel?.let { (s, id) -> vm.deckEdit { it.step(s, id, false); null } } }
                         B(I.ContentCopy, "Duplicar") { vm.duplicateShape() }
                         B(I.OpenWith, "Posición y tamaño") { vm.frameRequest = true }
                         B(I.Delete, "Eliminar") { vm.deleteSelected() }
@@ -1980,11 +2224,13 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
         "shapeFill" -> ColorPickerDialog("Relleno de forma", "Sin relleno", onDismiss = { dialog = null }) { c -> dialog = null; vm.shapeFill(c) }
         "shapeLine" -> ColorPickerDialog("Contorno de forma", "Sin contorno", onDismiss = { dialog = null }) { c -> dialog = null; vm.shapeLine(c) }
         "shapes" -> ShapeGalleryDialog(onDismiss = { dialog = null }) { k -> dialog = null; vm.addShape(cur, k) }
+        "changeShape" -> ShapeGalleryDialog(onDismiss = { dialog = null }) { k -> dialog = null; sel?.let { (s, id) -> vm.deckEdit { it.changeShape(s, id, k); null } } }
         "table" -> InsertTableDialog(onDismiss = { dialog = null }) { r, c -> dialog = null; vm.addTable(cur, r, c) }
         "chart" -> InsertSlideChartDialog(onDismiss = { dialog = null }) { k, t, cats, ser -> dialog = null; vm.addSlideChart(cur, k, t, cats, ser) }
         "footer" -> SlideFooterDialog(onDismiss = { dialog = null }) { f, n, d -> dialog = null; vm.setHeaderFooter(f, n, d) }
         "theme" -> ThemeDialog(onDismiss = { dialog = null }) { t -> dialog = null; vm.applyTheme(t) }
     }
+    PptProHost(vm, deck, cur)
     if (transitions) TransitionDialog(onDismiss = { transitions = false }) { t, all -> transitions = false; vm.setTransition(cur, t, all) }
     if (wordArt) WordArtGalleryDialog(onDismiss = { wordArt = false }) { st -> wordArt = false; vm.commitInline(); vm.addWordArt(cur, "Tu texto aquí", st, 54f) }
     artStyle?.let { (s, id, art) ->
@@ -1995,7 +2241,13 @@ private fun PptRibbon(vm: ViewerViewModel, deck: PptxDeck, onPresent: () -> Unit
     }
     if (tools) {
         val I = Icons.Filled
+        fun pro(t: PptTool) = com.docufusion.app.ui.common.ToolItem(t.icon, t.label, t.hint) { vm.pptTool = t }
         com.docufusion.app.ui.common.ToolsSheet("Herramientas de Docums Presenta", tone, listOf(
+            com.docufusion.app.ui.common.ToolSection("Diseñar", listOf(pro(PptTool.DIAGRAM), pro(PptTool.DRAW),
+                com.docufusion.app.ui.common.ToolItem(I.SelectAll, "Seleccionar varios", "Alinear, distribuir e igualar") { vm.toggleMulti() },
+                com.docufusion.app.ui.common.ToolItem(I.Workspaces, "Desagrupar", "Mover sueltos los objetos de un grupo") {
+                    vm.deckEdit { d -> val n = d.ungroupAll(cur); if (n == 0) "Esta diapositiva no tiene grupos" else "$n objetos sueltos" } })),
+            com.docufusion.app.ui.common.ToolSection("Organizar", listOf(pro(PptTool.SORTER), pro(PptTool.FROM_TEXT), pro(PptTool.OUTLINE), pro(PptTool.FIND))),
             com.docufusion.app.ui.common.ToolSection("Animaciones", listOf(
                 com.docufusion.app.ui.common.ToolItem(I.Animation, "Añadir animación", "Entrada, énfasis o salida") { animPanel = true },
                 com.docufusion.app.ui.common.ToolItem(I.FormatListNumbered, "Panel de animaciones", "Orden, inicio y duración") { animPanel = false },

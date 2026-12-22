@@ -24,7 +24,11 @@ sealed class PFill {
     data class Picture(val part: String, val crop: FloatArray? = null, val tile: Boolean = false) : PFill()
 }
 
-data class PLine(val argb: Int, val widthPt: Float, val dash: Boolean = false)
+data class PLine(val argb: Int, val widthPt: Float, val dash: Boolean = false, val dashKind: String? = null,
+                 val startArrow: Boolean = false, val endArrow: Boolean = false)
+
+/** Sombra exterior: desenfoque y distancia en puntos, dirección en grados. */
+data class PShadow(val argb: Int, val blurPt: Float, val distPt: Float, val dirDeg: Float)
 
 /** Operaciones de un trazado, en puntos dentro del recuadro de la forma. */
 sealed class PathOp {
@@ -55,6 +59,7 @@ data class ShapeLook(
     /** El texto se encoge para caber (aunque el archivo no diga cuánto). */
     val shrinkToFit: Boolean = false,
     val wrap: Boolean = true,
+    val shadow: PShadow? = null,
 ) {
     val hasGeometryFill get() = fill != null || line != null
 }
@@ -109,6 +114,22 @@ object Geometry {
             PathOp.Line(rr, h), PathOp.Cubic(rr - k, h, 0f, h - rr + k, 0f, h - rr),
             PathOp.Line(0f, rr), PathOp.Cubic(0f, rr - k, rr - k, 0f, rr, 0f), PathOp.Close,
         )
+    }
+
+    /** Bocadillo: rectángulo (redondeado o no) con el pico hacia ([tx], [ty]) por abajo o por arriba. */
+    private fun callout(w: Float, h: Float, r: Float, tx: Float, ty: Float): List<PathOp> {
+        val rr = r.coerceIn(0f, min(w, h) / 2); val k = 0.5522848f * rr
+        val a = if (tx < w / 2) w / 6 else w * 7 / 12; val b = if (tx < w / 2) w * 5 / 12 else w * 5 / 6
+        val o = ArrayList<PathOp>()
+        o += PathOp.Move(rr, 0f)
+        if (ty < 0f) { o += PathOp.Line(a, 0f); o += PathOp.Line(tx, ty); o += PathOp.Line(b, 0f) }
+        o += PathOp.Line(w - rr, 0f); if (rr > 0) o += PathOp.Cubic(w - rr + k, 0f, w, rr - k, w, rr)
+        o += PathOp.Line(w, h - rr); if (rr > 0) o += PathOp.Cubic(w, h - rr + k, w - rr + k, h, w - rr, h)
+        if (ty > h) { o += PathOp.Line(b, h); o += PathOp.Line(tx, ty); o += PathOp.Line(a, h) }
+        o += PathOp.Line(rr, h); if (rr > 0) o += PathOp.Cubic(rr - k, h, 0f, h - rr + k, 0f, h - rr)
+        o += PathOp.Line(0f, rr); if (rr > 0) o += PathOp.Cubic(0f, rr - k, rr - k, 0f, rr, 0f)
+        o += PathOp.Close
+        return o
     }
 
     private fun regular(n: Int, w: Float, h: Float, rot: Double = -PI / 2): List<PathOp> {
@@ -169,12 +190,48 @@ object Geometry {
             "star6" -> star(6, w, h, 0.5f)
             "star8" -> star(8, w, h, 0.6f)
             "plus", "mathPlus" -> { val o = ss * a(0, 25000f); poly(o, 0f, w - o, 0f, w - o, o, w, o, w, h - o, w - o, h - o, w - o, h, o, h, o, h - o, 0f, h - o, 0f, o, o, o) }
-            "donut" -> ellipse(w / 2, h / 2, w / 2, h / 2)
+            "donut" -> { val o = (ss * a(0, 25000f)).coerceAtMost(ss / 2); ellipse(w / 2, h / 2, w / 2, h / 2) + ellipse(w / 2, h / 2, w / 2 - o, h / 2 - o) }
+            "heart" -> { val x1 = w / 2 - w * 49 / 48; val x2 = w / 2 - w * 10 / 48; val x3 = w / 2 + w * 10 / 48; val x4 = w / 2 + w * 49 / 48; val y1 = -h / 3
+                listOf(PathOp.Move(w / 2, h / 4), PathOp.Cubic(x3, y1, x4, h / 4, w / 2, h), PathOp.Cubic(x1, h / 4, x2, y1, w / 2, h / 4), PathOp.Close) }
+            "lightningBolt" -> { val k = floatArrayOf(8472f, 0f, 12860f, 6080f, 11050f, 6797f, 16577f, 12007f, 14767f, 12877f, 21600f, 21600f, 10012f, 14915f, 12222f, 13987f, 5022f, 9705f, 7602f, 8382f, 0f, 3890f)
+                poly(*FloatArray(k.size) { k[it] / 21600f * (if (it % 2 == 0) w else h) }) }
+            "sun" -> { val out = ArrayList<PathOp>()
+                for (i in 0 until 8) { val an = PI / 4 * i
+                    fun px(r: Float, d: Double) = (w / 2 + w / 2 * r * cos(an + d)).toFloat()
+                    fun py(r: Float, d: Double) = (h / 2 + h / 2 * r * sin(an + d)).toFloat()
+                    out += poly(px(1f, 0.0), py(1f, 0.0), px(0.66f, 0.2), py(0.66f, 0.2), px(0.66f, -0.2), py(0.66f, -0.2)) }
+                out + ellipse(w / 2, h / 2, w / 4, h / 4) }
+            "moon" -> listOf(PathOp.Move(w, 0f), PathOp.Cubic(w * 0.45f, 0f, 0f, h * 0.22f, 0f, h / 2), PathOp.Cubic(0f, h * 0.78f, w * 0.45f, h, w, h),
+                PathOp.Cubic(w * 0.7f, h * 0.85f, w / 2, h * 0.7f, w / 2, h / 2), PathOp.Cubic(w / 2, h * 0.3f, w * 0.7f, h * 0.15f, w, 0f), PathOp.Close)
+            "can" -> { val o = (ss * a(0, 25000f) / 2).coerceAtMost(h / 2); val k = 0.5522848f
+                listOf(PathOp.Move(0f, o), PathOp.Line(0f, h - o), PathOp.Cubic(0f, h - o + o * k, w / 2 - w / 2 * k, h, w / 2, h), PathOp.Cubic(w / 2 + w / 2 * k, h, w, h - o + o * k, w, h - o),
+                    PathOp.Line(w, o), PathOp.Cubic(w, o - o * k, w / 2 + w / 2 * k, 0f, w / 2, 0f), PathOp.Cubic(w / 2 - w / 2 * k, 0f, 0f, o - o * k, 0f, o),
+                    PathOp.Cubic(0f, o + o * k, w / 2 - w / 2 * k, 2 * o, w / 2, 2 * o), PathOp.Cubic(w / 2 + w / 2 * k, 2 * o, w, o + o * k, w, o)) }
+            "foldedCorner" -> { val o = ss * a(0, 16667f)
+                listOf(PathOp.Move(w - o, h), PathOp.Line(0f, h), PathOp.Line(0f, 0f), PathOp.Line(w, 0f), PathOp.Line(w, h - o), PathOp.Close,
+                    PathOp.Move(w - o, h), PathOp.Line(w - o * 0.8f, h - o * 0.8f), PathOp.Line(w, h - o)) }
+            "leftRightArrow" -> { val t = h * a(0, 50000f); val hd = (ss * a(1, 50000f)).coerceAtMost(w / 2)
+                poly(0f, h / 2, hd, 0f, hd, (h - t) / 2, w - hd, (h - t) / 2, w - hd, 0f, w, h / 2, w - hd, h, w - hd, (h + t) / 2, hd, (h + t) / 2, hd, h) }
+            "flowChartDocument" -> listOf(PathOp.Move(0f, 0f), PathOp.Line(w, 0f), PathOp.Line(w, h * 0.802f), PathOp.Cubic(w / 2, h * 0.802f, w / 2, h * 1.1f, 0f, h * 0.934f), PathOp.Close)
             "line", "straightConnector1" -> listOf(PathOp.Move(0f, 0f), PathOp.Line(w, h))
             "flowChartTerminator" -> roundRect(w, h, h / 2)
-            "wedgeRectCallout", "wedgeRoundRectCallout" -> if (name == "wedgeRectCallout") poly(0f, 0f, w, 0f, w, h, w * 0.3f, h, w * 0.1f, h * 1.2f, w * 0.15f, h, 0f, h)
-                else roundRect(w, h, ss * 0.12f)
-            "cloud", "cloudCallout" -> ellipse(w / 2, h / 2, w / 2, h / 2)
+            "wedgeRectCallout", "wedgeRoundRectCallout" -> callout(w, h, if (name == "wedgeRectCallout") 0f else ss * a(2, 16667f), w / 2 + w * a(0, -20833f), h / 2 + h * a(1, 62500f))
+            "wedgeEllipseCallout" -> {
+                val tx = w / 2 + w * a(0, -20833f); val ty = h / 2 + h * a(1, 62500f)
+                val an = kotlin.math.atan2(((ty - h / 2) / h).toDouble(), ((tx - w / 2) / w).toDouble())
+                val n = 40; val gap = 0.19
+                val pts = ArrayList<Float>(); pts += tx; pts += ty
+                for (i in 0..n) { val t = an + gap + (2 * PI - 2 * gap) * i / n; pts += (w / 2 + w / 2 * cos(t)).toFloat(); pts += (h / 2 + h / 2 * sin(t)).toFloat() }
+                poly(*pts.toFloatArray())
+            }
+            "cloud", "cloudCallout" -> {
+                // Bultos alrededor de una elipse
+                val n = 11; val out = ArrayList<PathOp>()
+                fun p(i: Double, r: Float) = (w / 2 + w / 2 * r * cos(2 * PI * i / n - 0.4)).toFloat() to (h / 2 + h / 2 * r * sin(2 * PI * i / n - 0.4)).toFloat()
+                p(0.0, 0.84f).let { out += PathOp.Move(it.first, it.second) }
+                for (i in 0 until n) { val c1 = p(i + 0.12, 1.12f); val c2 = p(i + 0.88, 1.12f); val e = p(i + 1.0, 0.84f); out += PathOp.Cubic(c1.first, c1.second, c2.first, c2.second, e.first, e.second) }
+                out + PathOp.Close
+            }
             "frame" -> { val o = ss * a(0, 12500f); poly(0f, 0f, w, 0f, w, h, 0f, h) + poly(o, o, o, h - o, w - o, h - o, w - o, o) }
             else -> poly(0f, 0f, w, 0f, w, h, 0f, h)
         }
@@ -189,7 +246,7 @@ object Geometry {
         val ss = min(w, h)
         fun a(i: Int, def: Float) = (look.adj.getOrNull(i) ?: def) / 100000f
         return when (look.geom) {
-            "ellipse", "flowChartConnector", "donut", "cloud", "cloudCallout" -> floatArrayOf(w * 0.1464f, h * 0.1464f, w * 0.8536f, h * 0.8536f)
+            "ellipse", "flowChartConnector", "donut", "cloud", "cloudCallout", "wedgeEllipseCallout" -> floatArrayOf(w * 0.1464f, h * 0.1464f, w * 0.8536f, h * 0.8536f)
             "roundRect", "flowChartAlternateProcess" -> { val i = ss * a(0, 16667f) * 0.29289f; floatArrayOf(i, i, w - i, h - i) }
             "diamond", "flowChartDecision" -> floatArrayOf(w / 4, h / 4, w * 3 / 4, h * 3 / 4)
             "triangle", "flowChartExtract" -> { val x1 = w * a(0, 50000f) / 2; floatArrayOf(x1, h / 2, x1 + w / 2, h) }
@@ -213,6 +270,12 @@ object Geometry {
             "plus", "mathPlus" -> { val o = ss * a(0, 25000f); floatArrayOf(0f, o, w, h - o) }
             "flowChartTerminator" -> floatArrayOf(w * 0.047f, h * 0.146f, w * 0.953f, h * 0.854f)
             "snip1Rect", "snip2SameRect", "round2SameRect" -> { val o = ss * a(0, 16667f) / 2; floatArrayOf(o, o, w - o, h) }
+            "heart" -> floatArrayOf(w * 0.17f, h * 0.25f, w * 0.83f, h * 0.67f)
+            "sun", "moon", "lightningBolt" -> floatArrayOf(w * 0.28f, h * 0.28f, w * 0.72f, h * 0.72f)
+            "can" -> floatArrayOf(0f, (ss * a(0, 25000f)).coerceAtMost(h / 2), w, h)
+            "frame" -> { val o = ss * a(0, 12500f); floatArrayOf(o, o, w - o, h - o) }
+            "leftRightArrow" -> { val t = h * a(0, 50000f); val hd = ss * a(1, 50000f) / 2; floatArrayOf(hd, (h - t) / 2, w - hd, (h + t) / 2) }
+            "flowChartDocument" -> floatArrayOf(0f, 0f, w, h * 0.8f)
             else -> floatArrayOf(0f, 0f, w, h)
         }
     }

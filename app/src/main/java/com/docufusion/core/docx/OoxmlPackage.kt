@@ -254,6 +254,37 @@ class OoxmlPackage private constructor(private val zip: ZipFile?) : Closeable {
         }
     }
 
+    // ------------------------------------------------------------------ deshacer
+
+    /** Estado completo del paquete en un momento dado. Las partes que no cambian se comparten entre estados. */
+    class Snapshot internal constructor(internal val parts: Map<String, Any>, internal val domBytes: Map<String, ByteArray>) {
+        fun sameAs(o: Snapshot): Boolean = parts.keys == o.parts.keys &&
+            parts.all { (k, v) -> o.parts[k] === v || (domBytes[k] != null && domBytes[k] === o.domBytes[k]) }
+        /** Memoria que ocupa sin contar lo que ya comparte con [prev]. */
+        fun ownBytes(prev: Snapshot?): Long = domBytes.entries.sumOf { (k, b) -> if (prev?.domBytes?.get(k) === b) 0L else b.size.toLong() }
+    }
+
+    /** Guarda el estado actual; [prev] es el último estado guardado (para no repetir lo que sigue igual). */
+    fun snapshot(prev: Snapshot? = null): Snapshot {
+        val bytes = HashMap<String, ByteArray>()
+        val out = LinkedHashMap<String, Any>()
+        for ((name, src) in parts) {
+            val d = dom[name]
+            if (d == null) { out[name] = src; continue }
+            val now = Xml.toBytes(d)
+            val before = prev?.domBytes?.get(name)
+            val b = if (before != null && before.contentEquals(now)) before else now
+            bytes[name] = b
+            out[name] = (prev?.parts?.get(name) as? Src.Bytes)?.takeIf { it.data === b } ?: Src.Bytes(b)
+        }
+        return Snapshot(out, bytes)
+    }
+
+    fun restore(s: Snapshot) {
+        parts.clear(); dom.clear(); relsCache.clear()
+        for ((k, v) in s.parts) parts[k] = v as Src
+    }
+
     // ------------------------------------------------------------------ guardar
 
     fun save(out: OutputStream) {

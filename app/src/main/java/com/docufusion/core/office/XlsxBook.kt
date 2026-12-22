@@ -42,7 +42,15 @@ class SheetData(
     /** Hipervínculos (columna, fila) -> dirección. */
     val links: Map<Pair<Int, Int>, String> = emptyMap(),
     val protected: Boolean = false,
+    /** Notas (comentarios) por celda. */
+    val notes: Map<Pair<Int, Int>, String> = emptyMap(),
+    /** Minigráficos dentro de las celdas. */
+    val sparks: Map<Pair<Int, Int>, Spark> = emptyMap(),
 )
+
+enum class SparkKind(val label: String, val xml: String) { LINE("Línea", "line"), COLUMN("Columnas", "column"), WIN_LOSS("Ganancia o pérdida", "stacked") }
+/** Minigráfico de una celda con sus valores actuales. */
+data class Spark(val kind: SparkKind, val values: List<Double?>, val colorHex: String = "376092")
 
 class SheetRow(val index: Int, val cells: Map<Int, Cell>)
 
@@ -69,10 +77,15 @@ data class Cell(
     val wrap: Boolean = false,
     /** Bordes: 1 izquierda, 2 arriba, 4 derecha, 8 abajo. */
     val borders: Int = 0,
+    /** Alineación vertical: top, center (null = abajo). */
+    val vAlign: String? = null,
+    val indent: Int = 0,
+    val formatCode: String? = null,
 )
 
 /** Bordes de la cinta de opciones. */
-enum class BorderKind(val label: String) { ALL("Todos los bordes"), OUTSIDE("Bordes externos"), BOTTOM("Borde inferior"), NONE("Sin bordes") }
+enum class BorderKind(val label: String) { ALL("Todos los bordes"), OUTSIDE("Bordes externos"), THICK("Borde externo grueso"), BOTTOM("Borde inferior"),
+    TOP("Borde superior"), TOTAL("Borde de total (superior y doble inferior)"), NONE("Sin bordes") }
 
 /** Qué borrar (Inicio > Borrar). */
 enum class ClearKind(val label: String) { CONTENTS("Borrar contenido"), FORMATS("Borrar formatos"), ALL("Borrar todo") }
@@ -89,6 +102,12 @@ data class CellFormat(
     val align: String? = null,
     val wrap: Boolean? = null,
     val borders: BorderKind? = null,
+    /** top, center; "" = abajo. */
+    val vAlign: String? = null,
+    /** Suma o resta niveles de sangría. */
+    val indent: Int? = null,
+    /** Formato de número propio, con el código de Excel ("#,##0.0 \"kg\""). */
+    val customFormat: String? = null,
     /** +1 o -1 decimales. */
     val decimals: Int? = null,
 )
@@ -103,8 +122,9 @@ enum class NumberFormatKind(val label: String, val code: String?, val builtinId:
     PERCENT("Porcentaje", "0%", 9),
     PERCENT2("Porcentaje con 2 decimales", "0.00%", 10),
     DATE("Fecha", "dd/mm/yyyy", null),
-    LONG_DATE("Fecha larga", "[\$-es-ES]dddd, d \"de\" mmmm \"de\" yyyy", null),
+    LONG_DATE("Fecha larga", "[\$-80A]dddd, d \"de\" mmmm \"de\" yyyy", null),
     TIME("Hora", "hh:mm", null),
+    DATE_TIME("Fecha y hora", "dd/mm/yyyy hh:mm", null),
     ACCOUNTING("Contabilidad (€)", "_-* #,##0.00 \"€\"_-;-* #,##0.00 \"€\"_-;_-* \"-\"?? \"€\"_-;_-@_-", null),
     SCIENTIFIC("Científico", "0.00E+00", 11),
     FRACTION("Fracción", "# ?/?", 12),
@@ -162,11 +182,11 @@ enum class CfStyle(val label: String, val fill: String, val font: String) {
     GREEN("Relleno verde con texto verde oscuro", "C6EFCE", "006100"),
 }
 
-class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
-    private val main = pkg.mainDocumentPart()
+class XlsxBook private constructor(internal val pkg: OoxmlPackage) : Closeable {
+    internal val main = pkg.mainDocumentPart()
     var sheets: List<Pair<String, String>>  // nombre, parte
         private set
-    private val shared: List<String>
+    private var shared: List<String>
     private var styles: List<CellStyle>
     private val stylesPart: String?
     private val date1904: Boolean
@@ -174,8 +194,8 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     private class CellStyle(val numFmt: Int, val formatCode: String?, val bold: Boolean, val fill: String?, val centered: Boolean = false,
                             val italic: Boolean = false, val underline: Boolean = false, val strike: Boolean = false,
                             val fontColor: String? = null, val sizePt: Float? = null, val align: String? = null,
-                            val wrap: Boolean = false, val borders: Int = 0)
-    private class RawCell(val type: String, val value: String?, val formula: String?, val style: Int)
+                            val wrap: Boolean = false, val borders: Int = 0, val vAlign: String? = null, val indent: Int = 0)
+    internal class RawCell(val type: String, val value: String?, val formula: String?, val style: Int)
 
     companion object {
         fun open(file: File) = XlsxBook(OoxmlPackage.open(file))
@@ -194,7 +214,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
             return sb.toString()
         }
 
-        private fun key(col: Int, row: Int) = (row.toLong() shl 16) or col.toLong()
+        internal fun key(col: Int, row: Int) = (row.toLong() shl 16) or col.toLong()
     }
 
     init {
@@ -206,15 +226,18 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
             val part = rels.byId(rid)?.targetPart?.let { pkg.resolve(it) } ?: return@mapNotNull null
             s.getAttribute("name") to part
         }
-        shared = rels.all().firstOrNull { it.type.endsWith("/sharedStrings") }?.let { pkg.resolve(it.targetPart) }?.let { part ->
+        shared = readShared()
+        stylesPart = rels.all().firstOrNull { it.type.endsWith("/styles") }?.let { pkg.resolve(it.targetPart) }
+        styles = readStyles()
+    }
+
+    private fun readShared(): List<String> =
+        pkg.rels(main).all().firstOrNull { it.type.endsWith("/sharedStrings") }?.let { pkg.resolve(it.targetPart) }?.let { part ->
             pkg.xml(part).documentElement.childElements().filter { it.localName == "si" }.map { si ->
                 si.descendants(SML, "t").filter { (it.parentNode as? Element)?.localName != "rPh" }
                     .joinToString("") { it.textContent ?: "" }
             }
         } ?: emptyList()
-        stylesPart = rels.all().firstOrNull { it.type.endsWith("/styles") }?.let { pkg.resolve(it.targetPart) }
-        styles = readStyles()
-    }
 
     private fun readStyles(): List<CellStyle> {
         val part = stylesPart ?: return emptyList()
@@ -250,7 +273,8 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                 font?.i == true, font?.u == true, font?.s == true, font?.color, font?.sz,
                 al?.getAttribute("horizontal")?.takeIf { it in setOf("left", "center", "right") },
                 al?.getAttribute("wrapText").let { it == "1" || it == "true" },
-                borderList.getOrNull(xf.getAttribute("borderId").toIntOrNull() ?: 0) ?: 0)
+                borderList.getOrNull(xf.getAttribute("borderId").toIntOrNull() ?: 0) ?: 0,
+                al?.getAttribute("vertical")?.takeIf { it == "top" || it == "center" }, al?.getAttribute("indent")?.toIntOrNull() ?: 0)
         }
     }
 
@@ -265,7 +289,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     }
 
     /** Todas las celdas de la hoja (valor, fórmula, estilo), con las fórmulas compartidas ya expandidas. */
-    private fun raw(index: Int): Map<Long, RawCell> = rawCache.getOrPut(index) {
+    internal fun raw(index: Int): Map<Long, RawCell> = rawCache.getOrPut(index) {
         val out = HashMap<Long, RawCell>()
         val sharedMasters = HashMap<String, Triple<String, Int, Int>>() // si -> (fórmula, col, fila)
         val pendingShared = ArrayList<Triple<Long, String, RawCell>>()
@@ -313,12 +337,12 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         out
     }
 
-    private fun invalidate() { rawCache.clear() }
+    internal fun invalidate() { rawCache.clear(); sizeCache.clear(); filteredCache.clear(); namesCache = null }
 
-    private fun sheetIndexByName(name: String?): Int? =
+    internal fun sheetIndexByName(name: String?): Int? =
         if (name == null) null else sheets.indexOfFirst { it.first.equals(name, ignoreCase = true) }.takeIf { it >= 0 }
 
-    private fun constant(c: RawCell): FValue {
+    internal fun constant(c: RawCell): FValue {
         val v = c.value ?: return FValue.Empty
         return when (c.type) {
             "s" -> FValue.Str(shared.getOrNull(v.toIntOrNull() ?: -1) ?: "")
@@ -330,13 +354,15 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     }
 
     /** Calcula valores de celdas (con memoria y protección contra referencias circulares). */
-    private inner class Calc {
+    /** [override]: valor supuesto para una celda (buscar objetivo). */
+    internal inner class Calc(private val override: Pair<Pair<Int, Long>, FValue>? = null) {
         private val memo = HashMap<Pair<Int, Long>, FValue>()
         private val visiting = HashSet<Pair<Int, Long>>()
 
         fun value(sheet: Int, col: Int, row: Int): FValue {
             val id = sheet to key(col, row)
             memo[id]?.let { return it }
+            if (override?.first == id) return override.second
             val c = raw(sheet)[key(col, row)] ?: return FValue.Empty
             val f = c.formula ?: return constant(c).also { memo[id] = it }
             if (!visiting.add(id)) return FValue.Err("#REF!")   // referencia circular
@@ -352,7 +378,45 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         fun evaluator(sheet: Int) = FormulaEvaluator({ name, col, row ->
             val s = if (name == null) sheet else sheetIndexByName(name) ?: return@FormulaEvaluator FValue.Err("#REF!")
             value(s, col, row).let { if (it is FValue.Range) it.flat.firstOrNull() ?: FValue.Empty else it }
-        }, date1904)
+        }, date1904, { definedNames()[it.uppercase()] }, { name -> usedSize(if (name == null) sheet else sheetIndexByName(name) ?: sheet) },
+            subtotalSkips = { name, col, row ->
+                val s = if (name == null) sheet else sheetIndexByName(name) ?: sheet
+                row in filteredRows(s) || raw(s)[key(col, row)]?.formula?.contains("SUBTOTAL(") == true
+            })
+    }
+
+    private val filteredCache = HashMap<Int, Set<Int>>()
+    /** Filas que esconde el filtro de la hoja. */
+    private fun filteredRows(index: Int): Set<Int> = filteredCache.getOrPut(index) {
+        val af = sheetChild(index, "autoFilter")?.takeIf { it.childElements().isNotEmpty() } ?: return@getOrPut emptySet()
+        val r = CellRange.parse(af.getAttribute("ref")) ?: return@getOrPut emptySet()
+        sheetData(index).childElements().filter { it.getAttribute("hidden") == "1" }.mapNotNull { it.getAttribute("r").toIntOrNull()?.minus(1) }.filter { it in r.r1..r.r2 }.toSet()
+    }
+
+    /** ¿La celda tiene formato de fecha u hora? */
+    internal fun isDateCell(index: Int, col: Int, row: Int): Boolean = styles.getOrNull(raw(index)[key(col, row)]?.style ?: 0)?.let { isDateFormat(it) } == true
+
+    private var namesCache: Map<String, String>? = null
+    /** Nombres definidos en el libro (en mayúsculas) y lo que significan. */
+    internal fun definedNames(): Map<String, String> = namesCache ?: pkg.xml(main).documentElement.descendants(SML, "definedName")
+        .filter { !it.getAttribute("name").startsWith("_xlnm") }
+        .associate { it.getAttribute("name").uppercase() to it.textContent.trim() }.also { namesCache = it }
+
+    private val sizeCache = HashMap<Int, Pair<Int, Int>>()
+    /** Columnas y filas usadas de una hoja (para referencias de columna entera como A:A). */
+    internal fun usedSize(index: Int): Pair<Int, Int> = sizeCache.getOrPut(index) {
+        val keys = raw(index).keys
+        (keys.maxOfOrNull { (it and 0xFFFF).toInt() } ?: 0) + 1 to (keys.maxOfOrNull { (it shr 16).toInt() } ?: 0) + 1
+    }
+
+    // ------------------------------------------------------------------ deshacer
+
+    val history = com.docufusion.core.docx.History(pkg)
+    fun undo(): Boolean = history.undo().also { if (it) reload() }
+    fun redo(): Boolean = history.redo().also { if (it) reload() }
+    /** Vuelve a leer todo del paquete (tras deshacer). */
+    fun reload() {
+        invalidate(); shared = readShared(); styles = readStyles(); refreshSheets(); modified = true
     }
 
     // ------------------------------------------------------------------ lectura para mostrar
@@ -393,7 +457,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                 if (txt.isNotEmpty() || st?.fill != null || st?.bold == true || (st?.borders ?: 0) != 0) {
                     cells[col] = Cell(txt, st?.bold == true, st?.fill, numeric, rc.formula != null, v is FValue.Err, st?.fontColor,
                         centered = st?.centered == true, italic = st?.italic == true, underline = st?.underline == true, strike = st?.strike == true,
-                        sizePt = st?.sizePt, align = st?.align, wrap = st?.wrap == true, borders = st?.borders ?: 0)
+                        sizePt = st?.sizePt, align = st?.align, wrap = st?.wrap == true, borders = st?.borders ?: 0, vAlign = st?.vAlign, indent = st?.indent ?: 0)
                     if (col + 1 > maxCol) maxCol = col + 1
                 }
             }
@@ -404,7 +468,8 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
             extras?.hidden.orEmpty(), extras?.merges.orEmpty(), extras?.freeze?.first ?: 0, extras?.freeze?.second ?: 0,
             extras?.filter, runCatching { charts(index) }.getOrDefault(emptyList()), hiddenCols,
             runCatching { rowHeights(index) }.getOrDefault(emptyMap()), runCatching { links(index) }.getOrDefault(emptyMap()),
-            runCatching { isProtected(index) }.getOrDefault(false))
+            runCatching { isProtected(index) }.getOrDefault(false), runCatching { notes(index) }.getOrDefault(emptyMap()),
+            runCatching { sparklines(index) }.getOrDefault(emptyMap()))
     }
 
     private class StopParsing : RuntimeException()
@@ -421,19 +486,58 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     private fun formatNumber(d: Double, st: CellStyle?): String {
         if (st != null && isDateFormat(st)) return formatDate(d, st)
         val code = st?.formatCode?.takeIf { it.isNotBlank() && !it.equals("General", true) } ?: return trimNumber(d)
-        val section = code.split(';').first()
-        val clean = section.replace(Regex("\\[[^]]*]"), "")
-        val percent = clean.contains('%')
-        val unquoted = clean.replace(Regex("\"[^\"]*\""), "")
-        if (unquoted.contains('E') && unquoted.contains("0")) return "%.2E".format(Locale.ROOT, d).replace('.', ',')
-        val decimals = Regex("""\.([0#]+)""").find(unquoted)?.groupValues?.get(1)?.length ?: 0
-        val grouping = unquoted.contains(",")
-        val symbols = DecimalFormatSymbols(Locale("es", "ES")).apply { decimalSeparator = ','; groupingSeparator = '.' }
-        val pattern = (if (grouping) "#,##0" else "0") + (if (decimals > 0) "." + "0".repeat(decimals) else "")
-        val body = DecimalFormat(pattern, symbols).format(if (percent) d * 100 else d)
-        val prefix = when { clean.startsWith("\"$\"") || clean.startsWith("$") || clean.startsWith("[$$") -> "$"; else -> "" }
-        val suffix = when { clean.contains('€') -> " €"; percent -> "%"; else -> "" }
-        return prefix + body + suffix
+        val sections = code.split(';')
+        val negSection = d < 0 && sections.size > 1 && sections[1].isNotBlank()
+        val section = when { negSection -> sections[1]; d == 0.0 && sections.size > 2 && sections[2].isNotBlank() -> sections[2]; else -> sections[0] }
+        val value = if (negSection) -d else d
+        // Quita condiciones y colores; "[$€-40A]" deja solo el símbolo de la moneda. "_x" es un hueco y "*x" un relleno
+        val clean = section.replace(Regex("""\[\$([^-\]]*)(-[^\]]*)?]""")) { "\"" + it.groupValues[1] + "\"" }.replace(Regex("""\[[^]]*]"""), "")
+            .replace(Regex("""[_*]."""), "").replace(Regex("""\\(.)""")) { "\"" + it.groupValues[1] + "\"" }
+        val masked = maskQuotes(clean)
+        val percent = masked.contains('%')
+        if (masked.contains('E') && masked.contains("0")) return "%.2E".format(Locale.ROOT, d).replace('.', OfficeLocale.decimal)
+        fun literal(t: String) = t.replace("\"", "")
+        Regex("""([#0?]+\s+)?[#0?]+/[#0-9?]+""").find(masked)?.let { m ->
+            return literal(clean.substring(0, m.range.first)).trimStart() + fraction(value, m.value.substringAfter('/').length) + literal(clean.substring(m.range.last + 1)).trimEnd()
+        }
+        // Texto fijo antes y después del número ("$", " €", " kg"…)
+        val m = Regex("""[#0?][#0?.,]*""").find(masked)
+            ?: return literal(clean).ifEmpty { trimNumber(d) }.let { if (it == "General") trimNumber(d) else it }
+        val num = clean.substring(m.range)
+        val prefix = literal(clean.substring(0, m.range.first)).trimStart(); val suffix = literal(clean.substring(m.range.last + 1)).trimEnd()
+        val decimals = Regex("""\.([0#?]+)""").find(num)?.groupValues?.get(1)?.length ?: 0
+        val intPart = num.substringBefore('.')
+        val grouping = intPart.trimEnd(',').contains(',')
+        val thousands = intPart.length - intPart.trimEnd(',').length      // "0," = en miles
+        val zeros = intPart.count { it == '0' }
+        val fixed = Regex("""\.(0*)""").find(num)?.groupValues?.get(1)?.length ?: 0
+        val pattern = (if (grouping) "#,##0" else "0".repeat(zeros.coerceAtLeast(1))) +
+            (if (decimals > 0) "." + "0".repeat(fixed) + "#".repeat(decimals - fixed) else "")
+        var shown = if (percent) value * 100 else value
+        repeat(thousands) { shown /= 1000 }
+        // Redondeo sobre lo que se ve (15 cifras), como Excel: 2,675 -> 2,68
+        val body = DecimalFormat(pattern, OfficeLocale.symbols()).apply { roundingMode = java.math.RoundingMode.HALF_UP }
+            .format(java.math.BigDecimal(shown).round(java.math.MathContext(15)))
+        val neg = body.startsWith("-") && body.any { it in '1'..'9' }
+        return (if (neg) "-" else "") + prefix + body.removePrefix("-") + suffix
+    }
+
+    /** Tapa lo que va entre comillas para no confundirlo con el patrón del número. */
+    private fun maskQuotes(t: String): String { var q = false; return buildString { for (ch in t) { if (ch == '"') q = !q; append(if (q || ch == '"') '~' else ch) } } }
+
+    /** 2,5 -> "2 1/2". */
+    private fun fraction(d: Double, digits: Int): String {
+        val whole = floor(abs(d)).toLong(); val rest = abs(d) - whole
+        val maxDen = when { digits <= 1 -> 9; digits == 2 -> 99; else -> 999 }
+        var best = 0 to 1; var err = rest
+        for (den in 1..maxDen) { val n = Math.round(rest * den).toInt(); val e = abs(rest - n.toDouble() / den); if (e < err - 1e-9) { err = e; best = n to den } }
+        val sign = if (d < 0) "-" else ""
+        return when {
+            best.first == 0 -> "$sign$whole"
+            best.first == best.second -> "$sign${whole + 1}"
+            whole == 0L -> "$sign${best.first}/${best.second}"
+            else -> "$sign$whole ${best.first}/${best.second}"
+        }
     }
 
     private fun isDateFormat(st: CellStyle): Boolean {
@@ -442,33 +546,77 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         return (code.contains('d') || code.contains('y') || code.contains("h:") || code.contains("mm")) && !code.contains('0') && !code.contains('#')
     }
 
-    private fun formatDate(serial: Double, st: CellStyle): String {
+    /** Fecha con el formato de la celda; [st] null = como se escribe al editar (25/12/2026 8:30). */
+    private fun formatDate(serial: Double, st: CellStyle?): String {
         val base = if (date1904) LocalDateTime.of(1904, 1, 1, 0, 0) else LocalDateTime.of(1899, 12, 30, 0, 0)
-        val dt = base.plusSeconds((serial * 86400).toLong())
-        val hasTime = serial % 1.0 != 0.0 || st.formatCode?.contains("h") == true
-        val hasDate = serial >= 1.0
+        val dt = base.plusSeconds(Math.round(serial * 86400))
+        val code = st?.formatCode?.takeIf { it.isNotBlank() }
+        if (code != null) runCatching { return datePattern(code, serial, dt) }
+        val hasTime = abs(serial % 1.0) > 1e-9 || (st?.numFmt ?: 0) in 18..22
         return when {
-            hasDate && hasTime -> dt.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
-            hasDate -> LocalDate.from(dt).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
-            else -> dt.format(DateTimeFormatter.ofPattern("HH:mm"))
+            serial >= 1.0 && hasTime -> dt.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+            serial >= 1.0 -> LocalDate.from(dt).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+            else -> dt.format(DateTimeFormatter.ofPattern(if (dt.second != 0) "HH:mm:ss" else "HH:mm"))
         }
     }
 
-    private fun trimNumber(d: Double): String {
+    /** Aplica un código de fecha de Excel ("d mmm yyyy", "dddd, d \"de\" mmmm", "hh:mm AM/PM", "[h]:mm"). */
+    private fun datePattern(code: String, serial: Double, dt: LocalDateTime): String {
+        val c = code.split(';').first().replace(Regex("""\[\$[^\]]*]"""), "")
+        val es = Locale("es", "MX")
+        val ampm = Regex("am/pm|a/p", RegexOption.IGNORE_CASE).containsMatchIn(c)
+        val out = StringBuilder(); var i = 0; var afterHour = false
+        fun p(x: String) = dt.format(DateTimeFormatter.ofPattern(x, es))
+        while (i < c.length) {
+            val ch = c[i]
+            if (ch == '"') { val e = c.indexOf('"', i + 1).let { if (it < 0) c.length else it }; out.append(c, i + 1, e); i = e + 1; continue }
+            if (ch == '\\') { if (i + 1 < c.length) out.append(c[i + 1]); i += 2; continue }
+            if (ch == '_' || ch == '*') { i += 2; continue }
+            if (ch == '[') {
+                val e = c.indexOf(']', i); if (e < 0) { i++; continue }
+                val w = c.substring(i + 1, e).lowercase()
+                if (w.isNotEmpty() && w.all { it == 'h' }) { out.append(floor(serial * 24 + 1e-9).toLong()); afterHour = true }
+                else if (w.isNotEmpty() && w.all { it == 'm' }) out.append(floor(serial * 1440 + 1e-9).toLong())
+                i = e + 1; continue
+            }
+            val low = c.substring(i).lowercase()
+            if (low.startsWith("am/pm")) { out.append(if (dt.hour < 12) "a. m." else "p. m."); i += 5; continue }
+            if (low.startsWith("a/p")) { out.append(if (dt.hour < 12) "a" else "p"); i += 3; continue }
+            val k = ch.lowercaseChar()
+            if (k !in "dmyhs") { out.append(ch); i++; continue }
+            var j = i; while (j < c.length && c[j].lowercaseChar() == k) j++
+            val n = j - i
+            // "m" son minutos detrás de la hora o delante de los segundos
+            val minute = k == 'm' && n <= 2 && (afterHour || Regex("""^[^a-z]*s""").containsMatchIn(c.substring(j).lowercase()))
+            out.append(when {
+                k == 'y' -> if (n <= 2) p("yy") else p("yyyy")
+                k == 'd' -> when (n) { 1 -> p("d"); 2 -> p("dd"); 3 -> p("EEE").trimEnd('.'); else -> p("EEEE") }
+                minute -> if (n == 1) p("m") else p("mm")
+                k == 'm' -> when (n) { 1 -> p("M"); 2 -> p("MM"); 3 -> p("MMM").trimEnd('.'); 5 -> p("MMMM").take(1).uppercase(); else -> p("MMMM") }
+                k == 'h' -> { val h = if (ampm) (dt.hour + 11) % 12 + 1 else dt.hour; if (n == 1) "$h" else "%02d".format(h) }
+                else -> if (n == 1) p("s") else p("ss")
+            })
+            afterHour = k == 'h'
+            i = j
+        }
+        return out.toString()
+    }
+
+    internal fun trimNumber(d: Double): String {
         if (abs(d) < 1e15 && d == floor(d)) return d.toLong().toString()
         val s = "%.10g".format(Locale.ROOT, d).let { if ('e' in it) it else it.trimEnd('0').trimEnd('.') }
-        return if ("e" in s) s else s.replace('.', ',')
+        return if ("e" in s) s else s.replace('.', OfficeLocale.decimal)
     }
 
     // ------------------------------------------------------------------ edición de celdas
 
     var modified = false; private set
 
-    private fun sheetRoot(index: Int): Element = pkg.xml(sheets[index].second).documentElement
-    private fun sheetData(index: Int): Element =
+    internal fun sheetRoot(index: Int): Element = pkg.xml(sheets[index].second).documentElement
+    internal fun sheetData(index: Int): Element =
         sheetRoot(index).childElements().firstOrNull { it.localName == "sheetData" } ?: throw DocxException("Hoja sin datos")
 
-    private fun findCell(index: Int, col: Int, row: Int): Element? {
+    internal fun findCell(index: Int, col: Int, row: Int): Element? {
         val ref = columnName(col) + (row + 1)
         val r = sheetData(index).childElements().firstOrNull { it.getAttribute("r") == (row + 1).toString() } ?: return null
         return r.childElements().firstOrNull { it.localName == "c" && it.getAttribute("r") == ref }
@@ -479,7 +627,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         val rc = raw(index)[key(col, row)] ?: return ""
         rc.formula?.let { return FormulaCatalog.toUser(it) }
         return when (val v = constant(rc)) {
-            is FValue.Num -> trimNumber(v.v)
+            is FValue.Num -> styles.getOrNull(rc.style)?.takeIf { isDateFormat(it) && v.v >= 0 }?.let { formatDate(v.v, null) } ?: trimNumber(v.v)
             is FValue.Str -> v.v
             is FValue.Bool -> if (v.v) "VERDADERO" else "FALSO"
             is FValue.Err -> v.code
@@ -488,7 +636,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     }
 
     /** Crea (si falta) la fila y la celda, respetando el orden del archivo. */
-    private fun ensureCell(index: Int, col: Int, row: Int): Pair<Element, Element> {
+    internal fun ensureCell(index: Int, col: Int, row: Int): Pair<Element, Element> {
         val sd = sheetData(index)
         val doc = sd.ownerDocument
         val rowNum = row + 1
@@ -516,10 +664,20 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     fun setCell(index: Int, col: Int, row: Int, input: String) {
         writeInput(index, col, row, input)
         afterEdit()
+        widenFor(index, col, row)
+    }
+
+    /** Como Excel: si un número o una fecha no cabe, la columna se ensancha (en vez de mostrar ####). */
+    private fun widenFor(index: Int, col: Int, row: Int) {
+        val (text, numeric) = raw(index)[key(col, row)]?.let { display(Calc().value(index, col, row), styles.getOrNull(it.style)) } ?: return
+        if (!numeric || text.length < 9) return
+        val cur = sheetChild(index, "cols")?.childElements()?.firstOrNull { (col + 1) in (it.getAttribute("min").toIntOrNull() ?: 0)..(it.getAttribute("max").toIntOrNull() ?: 0) }
+            ?.getAttribute("width")?.toFloatOrNull() ?: 9.1f
+        if (text.length + 1.5f > cur) setColumnWidth(index, col, text.length + 2f)
     }
 
     /** Escribe sin recalcular (para cambios de muchas celdas a la vez). */
-    private fun writeInput(index: Int, col: Int, row: Int, input: String) {
+    internal fun writeInput(index: Int, col: Int, row: Int, input: String) {
         val existing = findCell(index, col, row)
         if (existing == null && input.isEmpty()) return
         val f0 = existing?.childElements()?.firstOrNull { it.localName == "f" }
@@ -529,35 +687,81 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         c.childElements().filter { it.localName in setOf("f", "v", "is") }.forEach { c.removeChild(it) }
         c.removeAttribute("t")
         val trimmed = input.trim()
-        val number = trimmed.replace(".", "").replace(',', '.').takeIf { Regex("""-?\d+(\.\d+)?([eE][-+]?\d+)?""").matches(it) }?.toDoubleOrNull()
-            ?: trimmed.takeIf { Regex("""-?\d+(\.\d+)?""").matches(it) }?.toDoubleOrNull()
+        val number = OfficeLocale.parse(trimmed)
+        val isText = styles.getOrNull(c.getAttribute("s").toIntOrNull() ?: 0)?.formatCode == "@"
+        fun put(v: Double) { c.appendChild(doc.createElementNS(SML, "v").also { it.textContent = numText(v) }) }
+        fun putText(t0: String) {
+            c.setAttribute("t", "inlineStr")
+            val isEl = doc.createElementNS(SML, "is")
+            val t = doc.createElementNS(SML, "t")
+            t.setAttributeNS(Ns.XML, "xml:space", "preserve")
+            t.textContent = t0
+            isEl.appendChild(t); c.appendChild(isEl)
+        }
+        val money = Regex("""(-?)\s*([$€])\s*(.+)|(.+?)\s*(€)""").matchEntire(trimmed)?.let { m ->
+            val sym = m.groupValues[2].ifEmpty { m.groupValues[5] }
+            OfficeLocale.parse(m.groupValues[3].ifEmpty { m.groupValues[4] })?.let { sym to if (m.groupValues[1] == "-") -it else it }
+        }
+        val date = parseDate(trimmed)
         when {
             input.isEmpty() -> if (!c.hasAttribute("s")) r.removeChild(c)
             trimmed.startsWith("=") && trimmed.length > 1 -> {
                 c.appendChild(doc.createElementNS(SML, "f").also { it.textContent = FormulaCatalog.toFile(trimmed) })
                 requestFullRecalc()
             }
-            trimmed.endsWith("%") && trimmed.dropLast(1).replace(',', '.').toDoubleOrNull() != null -> {
-                c.appendChild(doc.createElementNS(SML, "v").also { it.textContent = (trimmed.dropLast(1).replace(',', '.').toDouble() / 100).toString() })
-                applyFormat(index, col, row, numberFormat = NumberFormatKind.PERCENT)
+            isText -> putText(input)
+            // Un apóstrofo delante obliga a que sea texto, como en Excel
+            trimmed.startsWith("'") && trimmed.length > 1 -> putText(trimmed.drop(1))
+            trimmed.endsWith("%") && OfficeLocale.parse(trimmed.dropLast(1)) != null -> {
+                val p = trimmed.dropLast(1)
+                put(OfficeLocale.parse(p)!! / 100)
+                applyFormat(index, col, row, numberFormat = if (p.contains('.') || p.contains(',')) NumberFormatKind.PERCENT2 else NumberFormatKind.PERCENT)
             }
-            number != null -> c.appendChild(doc.createElementNS(SML, "v").also { it.textContent = numText(number) })
-            else -> {
-                c.setAttribute("t", "inlineStr")
-                val isEl = doc.createElementNS(SML, "is")
-                val t = doc.createElementNS(SML, "t")
-                t.setAttributeNS(Ns.XML, "xml:space", "preserve")
-                t.textContent = input
-                isEl.appendChild(t); c.appendChild(isEl)
+            number != null -> put(number)
+            money != null -> {
+                put(money.second)
+                applyFormat(index, col, row, numberFormat = if (money.first == "$") NumberFormatKind.CURRENCY_USD else NumberFormatKind.CURRENCY)
             }
+            date != null -> {
+                put(date.first)
+                val st = styles.getOrNull(c.getAttribute("s").toIntOrNull() ?: 0)
+                if (st == null || !isDateFormat(st)) applyFormat(index, col, row, numberFormat = date.second)
+            }
+            trimmed.equals("VERDADERO", true) || trimmed.equals("FALSO", true) -> {
+                c.setAttribute("t", "b")
+                c.appendChild(doc.createElementNS(SML, "v").also { it.textContent = if (trimmed.equals("VERDADERO", true)) "1" else "0" })
+            }
+            else -> putText(input)
         }
         invalidate()
     }
 
-    private fun numText(d: Double): String = if (abs(d) < 1e15 && d == floor(d)) d.toLong().toString() else d.toString()
+    /** "25/12/2026", "2026-12-25", "8:30" o "25/12/2026 8:30" -> número de fecha de Excel y su formato. */
+    internal fun parseDate(text: String): Pair<Double, NumberFormatKind>? {
+        val m = Regex("""(?:(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})|(\d{4})-(\d{1,2})-(\d{1,2}))?(?:(?:^|\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?)?""").matchEntire(text.trim()) ?: return null
+        val g = m.groupValues
+        val hasDate = g[1].isNotEmpty() || g[4].isNotEmpty(); val hasTime = g[7].isNotEmpty()
+        if (!hasDate && !hasTime) return null
+        var v = 0.0
+        if (hasDate) {
+            val date = runCatching {
+                if (g[4].isNotEmpty()) LocalDate.of(g[4].toInt(), g[5].toInt(), g[6].toInt())
+                else LocalDate.of(g[3].toInt().let { if (it < 100) (if (it < 30) 2000 else 1900) + it else it }, g[2].toInt(), g[1].toInt())
+            }.getOrNull() ?: return null
+            v += java.time.temporal.ChronoUnit.DAYS.between(if (date1904) LocalDate.of(1904, 1, 1) else LocalDate.of(1899, 12, 30), date)
+        }
+        if (hasTime) {
+            val h = g[7].toInt(); val mi = g[8].toInt(); val se = g[9].toIntOrNull() ?: 0
+            if (h > 23 || mi > 59 || se > 59) return null
+            v += (h * 3600 + mi * 60 + se) / 86400.0
+        }
+        return v to when { hasDate && hasTime -> NumberFormatKind.DATE_TIME; hasDate -> NumberFormatKind.DATE; else -> NumberFormatKind.TIME }
+    }
+
+    internal fun numText(d: Double): String = if (abs(d) < 1e15 && d == floor(d)) d.toLong().toString() else d.toString()
 
     /** Tras cada cambio: recalcula todas las fórmulas y guarda sus resultados en el archivo. */
-    private fun afterEdit() {
+    internal fun afterEdit() {
         invalidate()
         dropCalcChain()
         recalcAll()
@@ -592,7 +796,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     }
 
     /** Convierte las fórmulas compartidas de la hoja en fórmulas normales (para poder editarlas o moverlas). */
-    private fun expandSharedFormulas(index: Int) {
+    internal fun expandSharedFormulas(index: Int) {
         val rawMap = raw(index)
         for (row in sheetData(index).childElements()) for (c in row.childElements()) {
             if (c.localName != "c") continue
@@ -709,7 +913,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     /** Elimina la fila [at] (desde 0), subiendo las de abajo y ajustando fórmulas. */
     fun deleteRow(index: Int, at: Int) = shiftRows(index, at, -1)
 
-    private fun shiftRows(index: Int, at: Int, delta: Int) {
+    internal fun shiftRows(index: Int, at: Int, delta: Int, recalc: Boolean = true) {
         for (i in sheets.indices) expandSharedFormulas(i)
         val sd = sheetData(index)
         val rows = sd.childElements().filter { it.localName == "row" }
@@ -737,58 +941,69 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         }
         root.descendants(SML, "mergeCell").filter { "#REF!" in it.getAttribute("ref") }.forEach { it.parentNode.removeChild(it) }
         shiftChartRefs { f, chartSheet -> FormulaRefs.shiftRows(f, at, delta, target, chartSheet) }
+        shiftExtras(index) { f -> FormulaRefs.shiftRows(f, at, delta, target, target) }
         for (e in root.childElements().filter { it.localName == "conditionalFormatting" } + root.descendants(SML, "dataValidation")) {
             val parts = e.getAttribute("sqref").split(' ').map { FormulaRefs.shiftRows(it, at, delta, target, target) }.filter { "#REF!" !in it }
             if (parts.isEmpty()) e.parentNode.removeChild(e) else e.setAttribute("sqref", parts.joinToString(" "))
         }
+        sheetChild(index, "autoFilter")?.let { af ->
+            val r = FormulaRefs.shiftRows(af.getAttribute("ref"), at, delta, target, target)
+            if ("#REF!" in r) af.parentNode.removeChild(af) else af.setAttribute("ref", r)
+        }
         root.descendants(SML, "dimension").forEach { it.parentNode.removeChild(it) }
-        afterEdit()
+        if (recalc) afterEdit() else changed()
     }
 
-    /**
-     * Ordena la tabla de datos que contiene la columna [col] (columnas contiguas con datos), como Excel.
-     * Si la primera fila es de texto se trata como encabezado. Las fórmulas se mueven con su fila.
-     */
-    fun sortByColumn(index: Int, col: Int, ascending: Boolean) {
-        expandSharedFormulas(index)
-        val map = raw(index)
-        val usedCols = map.keys.map { (it and 0xFFFF).toInt() }.toSortedSet()
-        if (col !in usedCols) return
-        var c1 = col; while ((c1 - 1) in usedCols) c1--
-        var c2 = col; while ((c2 + 1) in usedCols) c2++
-        val rowsWithData = map.keys.filter { (it and 0xFFFF).toInt() in c1..c2 }.map { (it shr 16).toInt() }.toSortedSet()
-        if (rowsWithData.size < 2) return
-        val first = rowsWithData.first()
-        val header = (c1..c2).all { c -> map[key(c, first)]?.let { constant(it) is FValue.Str && it.formula == null } ?: true }
-        val bodyRows = rowsWithData.filter { !(header && it == first) }
-        if (bodyRows.size < 2) return
+    /** Ordena la tabla que contiene la celda ([col], [row]) por esa columna; el encabezado se queda en su sitio. */
+    fun sortByColumn(index: Int, col: Int, ascending: Boolean, row: Int? = null) {
+        val at = row ?: raw(index).keys.filter { (it and 0xFFFF).toInt() == col }.minOfOrNull { (it shr 16).toInt() } ?: return
+        val r = currentRegion(index, col, at)
+        sortRange(index, r, hasHeader(index, r), listOf(col to ascending))
+    }
 
+    /** ¿La primera fila del rango es de títulos? (toda de texto y con algo distinto debajo o en negrita). */
+    fun hasHeader(index: Int, r: CellRange): Boolean {
+        if (r.r2 <= r.r1) return false
+        val map = raw(index)
+        return (r.c1..r.c2).all { c -> map[key(c, r.r1)]?.let { constant(it) is FValue.Str && it.formula == null } ?: true }
+    }
+
+    /** Ordena las filas de [range] por varias columnas (columna, ascendente), en orden de importancia. */
+    fun sortRange(index: Int, range: CellRange, header: Boolean, keys: List<Pair<Int, Boolean>>) {
+        expandSharedFormulas(index)
+        val bodyRows = (range.r1 + (if (header) 1 else 0)..range.r2).toList()
+        if (bodyRows.size < 2 || keys.isEmpty()) return
+        if (merges(index).any { m -> m.intersects(CellRange(range.c1, bodyRows.first(), range.c2, range.r2)) && m.r1 != m.r2 })
+            throw DocxException("No se puede ordenar: hay celdas combinadas de varias filas en ${range.ref}")
         val calc = Calc()
-        fun sortKey(r: Int): Any? = when (val v = calc.value(index, col, r)) {
-            is FValue.Num -> v.v; is FValue.Str -> v.v.lowercase(); is FValue.Bool -> if (v.v) 1.0 else 0.0; else -> null
+        fun sortKey(c: Int, r: Int): Any? = when (val v = calc.value(index, c, r)) {
+            is FValue.Num -> v.v; is FValue.Str -> v.v.takeIf { it.isNotEmpty() }?.let { collate(it) }; is FValue.Bool -> if (v.v) 1.0 else 0.0; else -> null
         }
+        val cached = bodyRows.associateWith { r -> keys.map { sortKey(it.first, r) } }
         val cmp = Comparator<Int> { a, b ->
-            val ka = sortKey(a); val kb = sortKey(b)
-            when {
-                ka == null && kb == null -> 0; ka == null -> 1; kb == null -> -1   // vacías al final
-                ka is Double && kb is String -> if (ascending) -1 else 1
-                ka is String && kb is Double -> if (ascending) 1 else -1
-                else -> { @Suppress("UNCHECKED_CAST") val c = (ka as Comparable<Any>).compareTo(kb); if (ascending) c else -c }
+            for ((i, k) in keys.withIndex()) {
+                val ka = cached[a]!![i]; val kb = cached[b]!![i]
+                val c = when {
+                    ka == null && kb == null -> 0; ka == null -> return@Comparator 1; kb == null -> return@Comparator -1   // vacías al final
+                    ka is Double && kb is String -> -1
+                    ka is String && kb is Double -> 1
+                    else -> { @Suppress("UNCHECKED_CAST") (ka as Comparable<Any>).compareTo(kb) }
+                }
+                if (c != 0) return@Comparator if (k.second) c else -c
             }
+            0
         }
         val order = bodyRows.sortedWith(cmp)          // order[i] = fila de origen que va a bodyRows[i]
-
-        // Saca las celdas de la tabla de cada fila de origen
         val sd = sheetData(index)
         val rowEl = sd.childElements().filter { it.localName == "row" }.associateBy { it.getAttribute("r").toInt() - 1 }
         val taken = HashMap<Int, List<Element>>()
         for (r in bodyRows) {
             val el = rowEl[r] ?: continue
-            val cells = el.childElements().filter { it.localName == "c" && columnIndex(it.getAttribute("r")) in c1..c2 }
+            val cells = el.childElements().filter { it.localName == "c" && columnIndex(it.getAttribute("r")) in range.c1..range.c2 }
             cells.forEach { el.removeChild(it) }
             taken[r] = cells
         }
-        // Y las coloca en su nueva fila, ajustando las fórmulas relativas
+        // Las coloca en su nueva fila, ajustando las fórmulas relativas
         for ((i, target) in bodyRows.withIndex()) {
             val src = order[i]
             for (cell in taken[src].orEmpty()) {
@@ -801,11 +1016,14 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                 rowElement.replaceChild(cell, placeholder)
             }
         }
+        moveNotesWithRows(index, range, bodyRows.withIndex().associate { (i, t) -> order[i] to t })
         afterEdit()
     }
 
+    /** Texto para ordenar sin que importen mayúsculas ni acentos (la ñ va después de la n). */
+    private fun collate(t: String): String = java.text.Normalizer.normalize(t.lowercase().replace("ñ", "n\uFFFF"), java.text.Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
 
-    // ================================================================== funciones características de Excel
+    // ================================================================== funciones características de Excel    // ================================================================== funciones características de Excel
 
     private val SHEET_ORDER = listOf("sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr",
         "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews",
@@ -815,26 +1033,26 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         "tableParts", "extLst")
 
     /** Coloca un elemento de la hoja en el orden que exige el formato. */
-    private fun placeInSheet(root: Element, el: Element): Element {
+    internal fun placeInSheet(root: Element, el: Element): Element {
         val pos = SHEET_ORDER.indexOf(el.localName)
         val next = root.childElements().firstOrNull { val i = SHEET_ORDER.indexOf(it.localName); i > pos }
         if (next != null) root.insertBefore(el, next) else root.appendChild(el)
         return el
     }
 
-    private fun sheetChild(index: Int, name: String): Element? = sheetRoot(index).childElements().firstOrNull { it.localName == name }
+    internal fun sheetChild(index: Int, name: String): Element? = sheetRoot(index).childElements().firstOrNull { it.localName == name }
 
-    private fun sheetChildOrNew(index: Int, name: String): Element =
+    internal fun sheetChildOrNew(index: Int, name: String): Element =
         sheetChild(index, name) ?: placeInSheet(sheetRoot(index), sheetRoot(index).ownerDocument.createElementNS(SML, name))
 
-    private fun changed() { invalidate(); modified = true }
+    internal fun changed() { invalidate(); modified = true }
 
-    private fun textAt(index: Int, calc: Calc, col: Int, row: Int): String {
+    internal fun textAt(index: Int, calc: Calc, col: Int, row: Int): String {
         val st = styles.getOrNull(raw(index)[key(col, row)]?.style ?: 0)
         return display(calc.value(index, col, row), st).first
     }
 
-    private fun numAt(calc: Calc, index: Int, col: Int, row: Int): Double? = (calc.value(index, col, row) as? FValue.Num)?.v
+    internal fun numAt(calc: Calc, index: Int, col: Int, row: Int): Double? = (calc.value(index, col, row) as? FValue.Num)?.v
 
     /** La tabla de datos alrededor de una celda (como Ctrl+E / "región actual" de Excel). */
     fun currentRegion(index: Int, col: Int, row: Int): CellRange {
@@ -862,7 +1080,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     private val CT_CHART = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
     private val CHART_COLORS = listOf("4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "264478", "9E480E")
 
-    private fun quoteSheet(name: String) = if (Regex("^[A-Za-z_][A-Za-z0-9_.]*$").matches(name)) name else "'" + name.replace("'", "''") + "'"
+    internal fun quoteSheet(name: String) = if (Regex("^[A-Za-z_][A-Za-z0-9_.]*$").matches(name)) name else "'" + name.replace("'", "''") + "'"
 
     private class SeriesRef(val nameRef: String?, val catRef: String?, val valRef: String)
 
@@ -885,7 +1103,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         return out
     }
 
-    private fun xmlEsc(t: String) = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    internal fun xmlEsc(t: String) = t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
     private fun chartXml(kind: ChartKind, title: String, refs: List<SeriesRef>): String {
         val calc = Calc()
@@ -1098,7 +1316,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         return dxfs.childElements().size - 1
     }
 
-    private fun cfFormulaValue(v: String): String = v.trim().replace(',', '.').toDoubleOrNull()?.let { numText(it) }
+    private fun cfFormulaValue(v: String): String = OfficeLocale.parse(v)?.let { numText(it) }
         ?: ("\"" + v.trim().replace("\"", "\"\"") + "\"")
 
     /** Añade una regla de formato condicional a [range]. */
@@ -1255,7 +1473,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
 
     // ------------------------------------------------------------------ filtros
 
-    private fun rowElement(index: Int, row: Int, create: Boolean): Element? {
+    internal fun rowElement(index: Int, row: Int, create: Boolean): Element? {
         val sd = sheetData(index)
         val rows = sd.childElements().filter { it.localName == "row" }
         rows.firstOrNull { it.getAttribute("r").toIntOrNull() == row + 1 }?.let { return it }
@@ -1270,7 +1488,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     fun distinctValues(index: Int, range: CellRange, col: Int): List<String> {
         val calc = Calc()
         return (range.r1 + 1..range.r2).map { textAt(index, calc, col, it) }.distinct()
-            .sortedWith(compareBy<String> { it.isEmpty() }.thenBy { it.replace(',', '.').toDoubleOrNull() ?: Double.MAX_VALUE }.thenBy { it.lowercase() })
+            .sortedWith(compareBy<String> { it.isEmpty() }.thenBy { OfficeLocale.parse(it) ?: Double.MAX_VALUE }.thenBy { it.lowercase() })
     }
 
     /** Valores que el filtro deja ver en cada columna (vacío = sin filtro en esa columna). */
@@ -1432,6 +1650,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         }
         shiftAreas(index) { FormulaRefs.shiftCols(it, at, delta, target, target) }
         shiftChartRefs { f, chartSheet -> FormulaRefs.shiftCols(f, at, delta, target, chartSheet) }
+        shiftExtras(index) { f -> FormulaRefs.shiftCols(f, at, delta, target, target) }
         // Anchos de columna
         sheetChild(index, "cols")?.childElements()?.forEach { col ->
             val mn = col.getAttribute("min").toIntOrNull() ?: return@forEach; val mx = col.getAttribute("max").toIntOrNull() ?: mn
@@ -1514,9 +1733,10 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
             val c = (k and 0xFFFF).toInt(); val r = (k shr 16).toInt()
             val text = cellInput(index, c, r)
             if (!text.contains(find, ignoreCase = true)) continue
-            setCell(index, c, r, text.replace(find, replacement, ignoreCase = true))
+            writeInput(index, c, r, text.replace(find, replacement, ignoreCase = true))
             n++
         }
+        if (n > 0) afterEdit()
         return n
     }
 
@@ -1524,7 +1744,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
 
     private val FONT_ORDER = listOf("b", "i", "strike", "condense", "extend", "outline", "shadow", "u", "vertAlign", "sz", "color", "name", "family", "charset", "scheme")
 
-    private fun stylesRoot0(): Element = pkg.xml(stylesPart ?: throw DocxException("El libro no tiene hoja de estilos")).documentElement
+    internal fun stylesRoot0(): Element = pkg.xml(stylesPart ?: throw DocxException("El libro no tiene hoja de estilos")).documentElement
 
     private fun styleSection(root: Element, name: String, before: List<String>): Element = root.childElements().firstOrNull { it.localName == name } ?: run {
         val e = root.ownerDocument.createElementNS(SML, name)
@@ -1566,7 +1786,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     }
 
     /** Aplica [f] a todas las celdas del rango (negrita, colores, bordes, alineación, formato de número…). */
-    fun formatRange(index: Int, range: CellRange, f: CellFormat) {
+    fun formatRange(index: Int, range: CellRange, f: CellFormat, rows: (Int) -> Boolean = { true }) {
         val root = stylesRoot0()
         val doc = root.ownerDocument
         val cellXfs = styleSection(root, "cellXfs", listOf("cellStyles", "dxfs", "tableStyles", "colors", "extLst"))
@@ -1574,22 +1794,30 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         val fills = styleSection(root, "fills", listOf("borders", "cellStyleXfs", "cellXfs"))
         val borders = styleSection(root, "borders", listOf("cellStyleXfs", "cellXfs"))
         if (borders.childElements().isEmpty()) addUnique(borders, Xml.parse("""<border xmlns="$SML"><left/><right/><top/><bottom/><diagonal/></border>""".toByteArray()).documentElement.let { doc.importNode(it, true) as Element })
-        val memo = HashMap<Pair<Int, Int>, Int>()
+        val memo = HashMap<Triple<Int, Int, Int>, Int>()
         val cells = (range.r2 - range.r1 + 1).toLong() * (range.c2 - range.c1 + 1)
         if (cells > 60_000) throw DocxException("El rango es demasiado grande (más de 60.000 celdas)")
         val rawMap = raw(index)
-        for (row in range.r1..range.r2) for (col in range.c1..range.c2) {
+        for (row in range.r1..range.r2) if (rows(row)) for (col in range.c1..range.c2) {
             val current = rawMap[key(col, row)]?.style ?: (findCell(index, col, row)?.getAttribute("s")?.toIntOrNull() ?: 0)
             val curBorders = styles.getOrNull(current)?.borders ?: 0
             val sides = when (f.borders) {
                 null -> -1
                 BorderKind.ALL -> 15
                 BorderKind.NONE -> 0
-                BorderKind.OUTSIDE -> curBorders or (if (col == range.c1) 1 else 0) or (if (row == range.r1) 2 else 0) or
+                BorderKind.TOP -> curBorders or (if (row == range.r1) 2 else 0)
+                BorderKind.TOTAL -> curBorders or (if (row == range.r1) 2 else 0) or (if (row == range.r2) 8 else 0)
+                BorderKind.OUTSIDE, BorderKind.THICK -> curBorders or (if (col == range.c1) 1 else 0) or (if (row == range.r1) 2 else 0) or
                     (if (col == range.c2) 4 else 0) or (if (row == range.r2) 8 else 0)
                 BorderKind.BOTTOM -> curBorders or (if (row == range.r2) 8 else 0)
             }
-            val newStyle = memo.getOrPut(current to sides) {
+            // Lados que se dibujan gruesos o dobles
+            val special = when (f.borders) {
+                BorderKind.THICK -> (if (col == range.c1) 1 else 0) or (if (row == range.r1) 2 else 0) or (if (col == range.c2) 4 else 0) or (if (row == range.r2) 8 else 0)
+                BorderKind.TOTAL -> if (row == range.r2) 8 else 0
+                else -> 0
+            }
+            val newStyle = memo.getOrPut(Triple(current, sides, special)) {
                 val base = cellXfs.childElements().getOrNull(current) ?: cellXfs.childElements().firstOrNull()
                 val xf = (base?.cloneNode(true) as Element?) ?: doc.createElementNS(SML, "xf").also {
                     it.setAttribute("numFmtId", "0"); it.setAttribute("fontId", "0"); it.setAttribute("fillId", "0"); it.setAttribute("borderId", "0")
@@ -1620,13 +1848,14 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                     xf.setAttribute("applyFill", "1")
                 }
                 if (sides >= 0) {
-                    fun side(n: String, bit: Int) = if (sides and bit != 0) """<$n style="thin"><color indexed="64"/></$n>""" else "<$n/>"
+                    fun side(n: String, bit: Int) = if (sides and bit != 0) """<$n style="${if (special and bit == 0) "thin" else if (f.borders == BorderKind.TOTAL) "double" else "medium"}"><color indexed="64"/></$n>""" else "<$n/>"
                     val el = Xml.parse("""<border xmlns="$SML">${side("left", 1)}${side("right", 4)}${side("top", 2)}${side("bottom", 8)}<diagonal/></border>""".toByteArray()).documentElement
                     xf.setAttribute("borderId", addUnique(borders, doc.importNode(el, true) as Element).toString())
                     xf.setAttribute("applyBorder", "1")
                 }
                 val code = when {
                     f.numberFormat != null -> f.numberFormat.code ?: "General"
+                    f.customFormat != null -> f.customFormat.ifBlank { "General" }
                     f.decimals != null -> withDecimals(styles.getOrNull(current)?.formatCode, f.decimals)
                     else -> null
                 }
@@ -1634,11 +1863,17 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
                     xf.setAttribute("numFmtId", (f.numberFormat?.builtinId ?: numFmtId(root, code)).toString())
                     xf.setAttribute("applyNumberFormat", "1")
                 }
-                if (f.align != null || f.wrap != null) {
+                if (f.align != null || f.wrap != null || f.vAlign != null || f.indent != null) {
                     val al = xf.childElements().firstOrNull { it.localName == "alignment" }
                         ?: doc.createElementNS(SML, "alignment").also { xf.insertBefore(it, xf.firstChild) }
                     f.align?.let { if (it.isEmpty()) al.removeAttribute("horizontal") else al.setAttribute("horizontal", it) }
                     f.wrap?.let { if (it) al.setAttribute("wrapText", "1") else al.removeAttribute("wrapText") }
+                    f.vAlign?.let { if (it.isEmpty()) al.removeAttribute("vertical") else al.setAttribute("vertical", it) }
+                    f.indent?.let { d ->
+                        val n = ((al.getAttribute("indent").toIntOrNull() ?: 0) + d).coerceIn(0, 15)
+                        if (n == 0) al.removeAttribute("indent") else { al.setAttribute("indent", n.toString())
+                            if (al.getAttribute("horizontal").let { it.isEmpty() || it == "center" }) al.setAttribute("horizontal", "left") }
+                    }
                     if (al.attributes.length == 0) xf.removeChild(al)
                     xf.setAttribute("applyAlignment", "1")
                 }
@@ -1656,7 +1891,8 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     fun cellLook(index: Int, col: Int, row: Int): Cell {
         val st = styles.getOrNull(raw(index)[key(col, row)]?.style ?: 0)
         return Cell("", st?.bold == true, st?.fill, fontHex = st?.fontColor, italic = st?.italic == true, underline = st?.underline == true,
-            strike = st?.strike == true, sizePt = st?.sizePt, align = st?.align, wrap = st?.wrap == true, borders = st?.borders ?: 0)
+            strike = st?.strike == true, sizePt = st?.sizePt, align = st?.align, wrap = st?.wrap == true, borders = st?.borders ?: 0, vAlign = st?.vAlign, indent = st?.indent ?: 0,
+            formatCode = st?.formatCode)
     }
 
     // ================================================================== borrar, copiar, pegar y rellenar
@@ -1733,7 +1969,8 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     }
 
     /** Pega lo copiado con su esquina superior izquierda en (col, row); las fórmulas se ajustan como en Excel. */
-    fun paste(index: Int, col: Int, row: Int, clip: Clip) {
+    fun paste(index: Int, col: Int, row: Int, clip: Clip, mode: PasteMode = PasteMode.ALL) {
+        if (mode != PasteMode.ALL) return pasteSpecial(index, col, row, clip, mode)
         val sameBook = clip.book === this
         if (clip.cut && sameBook) {
             // Al cortar, la celda de origen se vacía (si no se pega encima de sí misma)
@@ -1767,7 +2004,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         afterEdit()
     }
 
-    private fun clearRangeNoCalc(index: Int, range: CellRange) {
+    internal fun clearRangeNoCalc(index: Int, range: CellRange) {
         for (row in sheetData(index).childElements().toList()) {
             val r = (row.getAttribute("r").toIntOrNull() ?: continue) - 1
             if (r !in range.r1..range.r2) continue
@@ -1787,7 +2024,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         if (first is FValue.Num) {
             val step = (seeds.getOrNull(1) as? FValue.Num)?.let { it.v - first.v } ?: 1.0
             val v = first.v + step * k
-            return if (v == floor(v) && abs(v) < 1e15) v.toLong().toString() else v.toString().replace('.', ',')
+            return if (v == floor(v) && abs(v) < 1e15) v.toLong().toString() else v.toString().replace('.', OfficeLocale.decimal)
         }
         val t = (first as? FValue.Str)?.v ?: return null
         for (list in listOf(MONTHS, MONTHS3, DAYS, DAYS3)) {
@@ -1917,7 +2154,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         modified = true
     }
 
-    private fun validSheetName(name: String, except: Int = -1): String {
+    internal fun validSheetName(name: String, except: Int = -1): String {
         val clean = name.replace(Regex("""[\\/?*\[\]:]"""), "").trim().take(31).ifEmpty { "Hoja" }
         if (sheets.withIndex().none { (i, s) -> i != except && s.first.equals(clean, true) }) return clean
         var n = 2
@@ -1925,9 +2162,9 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
         return "$clean ($n)".take(31)
     }
 
-    private fun addSheetPart(xml: String, name: String): Int = addSheetPart(Xml.parse(xml.toByteArray()), name)
+    internal fun addSheetPart(xml: String, name: String): Int = addSheetPart(Xml.parse(xml.toByteArray()), name)
 
-    private fun addSheetPart(sheetDoc: org.w3c.dom.Document, name: String): Int {
+    internal fun addSheetPart(sheetDoc: org.w3c.dom.Document, name: String): Int {
         val part = pkg.uniqueName("xl/worksheets/sheet1.xml")
         pkg.putXml(part, sheetDoc)
         pkg.setOverride(part, WS_CT)
@@ -2139,7 +2376,7 @@ class XlsxBook private constructor(private val pkg: OoxmlPackage) : Closeable {
     // ------------------------------------------------------------------ guardar
 
     /** Pide a Excel que recalcule todas las fórmulas al abrir el libro. */
-    private fun requestFullRecalc() {
+    internal fun requestFullRecalc() {
         val wb = pkg.xml(main).documentElement
         val calc = wb.childElements().firstOrNull { it.localName == "calcPr" } ?: run {
             val e = wb.ownerDocument.createElementNS(SML, "calcPr")
@@ -2192,9 +2429,15 @@ object FormulaRefs {
 
     /** Ajusta columnas tras insertar (delta=+1) o eliminar (delta=-1) la columna [at] (desde 0) de [targetSheet]. */
     fun shiftCols(formula: String, at: Int, delta: Int, targetSheet: String, formulaSheet: String): String = mapOutsideQuotes(formula) { part ->
+        var lastSheet = formulaSheet
         REF.replace(part) { m ->
             val (sheetRaw, dc, colS, dr, rowS) = m.destructured
-            val sheet = if (sheetRaw.isEmpty()) formulaSheet else sheetRaw.dropLast(1).removeSurrounding("'").replace("''", "'")
+            val sheet = when {
+                sheetRaw.isNotEmpty() -> sheetRaw.dropLast(1).removeSurrounding("'").replace("''", "'")
+                part.getOrNull(m.range.first - 1) == ':' -> lastSheet      // "Datos!A1:B9": B9 también es de Datos
+                else -> formulaSheet
+            }
+            lastSheet = sheet
             if (!sheet.equals(targetSheet, ignoreCase = true)) return@replace m.value
             val col = XlsxBook.columnIndex(colS)
             val inRange = part.getOrNull(m.range.first - 1) == ':' || part.getOrNull(m.range.last + 1) == ':'
@@ -2212,9 +2455,15 @@ object FormulaRefs {
 
     /** Ajusta filas tras insertar (delta=+1) o eliminar (delta=-1) la fila [at] (desde 0) de [targetSheet]. */
     fun shiftRows(formula: String, at: Int, delta: Int, targetSheet: String, formulaSheet: String): String = mapOutsideQuotes(formula) { part ->
+        var lastSheet = formulaSheet
         REF.replace(part) { m ->
             val (sheetRaw, dc, colS, dr, rowS) = m.destructured
-            val sheet = if (sheetRaw.isEmpty()) formulaSheet else sheetRaw.dropLast(1).removeSurrounding("'").replace("''", "'")
+            val sheet = when {
+                sheetRaw.isNotEmpty() -> sheetRaw.dropLast(1).removeSurrounding("'").replace("''", "'")
+                part.getOrNull(m.range.first - 1) == ':' -> lastSheet      // "Datos!A1:B9": B9 también es de Datos
+                else -> formulaSheet
+            }
+            lastSheet = sheet
             if (!sheet.equals(targetSheet, ignoreCase = true)) return@replace m.value
             val row = rowS.toInt() - 1
             val inRange = part.getOrNull(m.range.first - 1) == ':' || part.getOrNull(m.range.last + 1) == ':'

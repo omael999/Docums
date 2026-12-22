@@ -67,14 +67,14 @@ internal val CHART_PALETTE = listOf(0xFF4472C4, 0xFFED7D31, 0xFFA5A5A5, 0xFFFFC0
 enum class ExcelTool { CHART, CONDITIONAL, FILTER, LIST, FIND, WIDTH }
 
 @Composable
-private fun RangeField(value: String, onChange: (String) -> Unit) {
+internal fun RangeField(value: String, onChange: (String) -> Unit) {
     val ok = CellRange.parse(value) != null
     OutlinedTextField(value, { onChange(it.uppercase()) }, Modifier.fillMaxWidth(), label = { Text("Rango") }, singleLine = true,
         isError = !ok, supportingText = { Text(if (ok) "Las celdas a las que se aplica (p. ej. A1:D20)" else "Escribe un rango como A1:D20") })
 }
 
 @Composable
-private fun SectionLabel(text: String) =
+internal fun SectionLabel(text: String) =
     Text(text, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = AppTheme.colors.muted)
 
 // ------------------------------------------------------------------ gráficos

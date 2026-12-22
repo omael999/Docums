@@ -202,13 +202,17 @@ object FormulaCatalog {
      */
     fun toFile(userFormula: String): String {
         val f = userFormula.trim().removePrefix("=")
-        val spanish = f.contains(';')
+        // En España "2,5" es un número y los argumentos van con ';'; en México la coma separa argumentos
+        val commaDecimal = OfficeLocale.decimal == ','
+        val spanish = f.contains(';') && commaDecimal
         val sb = StringBuilder()
         var i = 0
         while (i < f.length) {
             val ch = f[i]
             when {
                 ch == '"' -> { val end = f.indexOf('"', i + 1).let { if (it < 0) f.length - 1 else it }; sb.append(f, i, end + 1); i = end + 1 }
+                // 'Mi hoja'!A1: el nombre de la hoja, tal cual
+                ch == '\'' -> { val end = f.indexOf("'!", i + 1).let { if (it < 0) f.length - 1 else it }; sb.append(f, i, end + 1); i = end + 1 }
                 ch.isLetter() || ch == '_' -> {
                     var j = i
                     while (j < f.length && (f[j].isLetterOrDigit() || f[j] == '.' || f[j] == '_' || f[j] == '$')) j++
@@ -225,8 +229,8 @@ object FormulaCatalog {
                     })
                     i = j
                 }
-                spanish && ch == ';' -> { sb.append(','); i++; while (i < f.length && f[i] == ' ') i++ }
-                !spanish && ch == ',' && !(i > 0 && f[i - 1].isDigit() && i + 1 < f.length && f[i + 1].isDigit()) -> { sb.append(','); i++; while (i < f.length && f[i] == ' ') i++ }
+                ch == ';' -> { sb.append(','); i++; while (i < f.length && f[i] == ' ') i++ }
+                !spanish && ch == ',' && !(commaDecimal && i > 0 && f[i - 1].isDigit() && i + 1 < f.length && f[i + 1].isDigit()) -> { sb.append(','); i++; while (i < f.length && f[i] == ' ') i++ }
                 spanish && ch == ',' && i > 0 && f[i - 1].isDigit() && i + 1 < f.length && f[i + 1].isDigit() -> { sb.append('.'); i++ }
                 else -> { sb.append(ch); i++ }
             }
@@ -243,6 +247,8 @@ object FormulaCatalog {
             val ch = f[i]
             when {
                 ch == '"' -> { val end = f.indexOf('"', i + 1).let { if (it < 0) f.length - 1 else it }; sb.append(f, i, end + 1); i = end + 1 }
+                // 'Mi hoja'!A1: el nombre de la hoja, tal cual
+                ch == '\'' -> { val end = f.indexOf("'!", i + 1).let { if (it < 0) f.length - 1 else it }; sb.append(f, i, end + 1); i = end + 1 }
                 ch.isLetter() || ch == '_' -> {
                     var j = i
                     while (j < f.length && (f[j].isLetterOrDigit() || f[j] == '.' || f[j] == '_' || f[j] == '$')) j++
@@ -256,8 +262,8 @@ object FormulaCatalog {
                     })
                     i = j
                 }
-                ch == ',' -> { sb.append("; "); i++ }
-                ch == '.' && i > 0 && f[i - 1].isDigit() && i + 1 < f.length && f[i + 1].isDigit() -> { sb.append(','); i++ }
+                ch == ',' -> { sb.append(OfficeLocale.listSeparator).append(' '); i++ }
+                ch == '.' && i > 0 && f[i - 1].isDigit() && i + 1 < f.length && f[i + 1].isDigit() -> { sb.append(OfficeLocale.decimal); i++ }
                 else -> { sb.append(ch); i++ }
             }
         }
@@ -272,6 +278,13 @@ object FormulaCatalog {
 class FormulaEvaluator(
     private val cellValue: (sheet: String?, col: Int, row: Int) -> FValue,
     private val date1904: Boolean = false,
+    /** Fórmula o referencia de un nombre definido (null = no existe). */
+    private val names: (String) -> String? = { null },
+    /** Columnas y filas usadas de una hoja, para A:A. */
+    private val size: (sheet: String?) -> Pair<Int, Int> = { 26 to 1000 },
+    private val depth: Int = 0,
+    /** Celdas que SUBTOTALES no cuenta: otros subtotales y filas ocultas por el filtro. */
+    private val subtotalSkips: (sheet: String?, col: Int, row: Int) -> Boolean = { _, _, _ -> false },
 ) {
     fun evaluate(formula: String): FValue = try {
         val p = Parser(formula.removePrefix("="))
@@ -283,6 +296,7 @@ class FormulaEvaluator(
 
     private inner class Parser(private val s: String) {
         private var i = 0
+        private var inSubtotal = 0
         fun atEnd(): Boolean { ws(); return i >= s.length }
         private fun ws() { while (i < s.length && s[i] == ' ') i++ }
         private fun peek(str: String): Boolean { ws(); return s.startsWith(str, i) }
@@ -369,12 +383,21 @@ class FormulaEvaluator(
                 val m = Regex("""[A-Za-z_][\w.]*!""").find(s, i)
                 if (m != null && m.range.first == i) { sheet = m.value.dropLast(1); i = m.range.last + 1 }
             }
-            val word = Regex("""[A-Za-z_$][\w.$]*""").find(s, i)?.takeIf { it.range.first == i }?.value
+            // Columnas enteras: A:A, $B:$D
+            Regex("""(\$?[A-Za-z]{1,3}):(\$?[A-Za-z]{1,3})(?![\w(.$])""").find(s, i)?.takeIf { it.range.first == i }?.let { m ->
+                val a = XlsxBook.columnIndex(m.groupValues[1].removePrefix("$").uppercase()); val b = XlsxBook.columnIndex(m.groupValues[2].removePrefix("$").uppercase())
+                i = m.range.last + 1
+                return range(sheet, minOf(a, b), 0, maxOf(a, b), size(sheet).second - 1)
+            }
+            val word = Regex("""[\p{L}_$][\w\p{L}.$]*""").find(s, i)?.takeIf { it.range.first == i }?.value
                 ?: throw FormulaError("#NAME?")
             i += word.length
             if (sheet == null && peek("(")) { i++; return call(word.uppercase().removePrefix("_XLFN.")) }
             val ref = parseRef(word) ?: run {
-                return when (word.uppercase()) { "TRUE" -> FValue.Bool(true); "FALSE" -> FValue.Bool(false); else -> throw FormulaError("#NAME?") }
+                return when (word.uppercase()) { "TRUE" -> FValue.Bool(true); "FALSE" -> FValue.Bool(false); else -> {
+                    val def = names(word)?.takeIf { depth < 20 } ?: throw FormulaError("#NAME?")
+                    FormulaEvaluator(cellValue, date1904, names, size, depth + 1, subtotalSkips).evaluate(def)
+                } }
             }
             if (peek(":")) {
                 i++
@@ -383,10 +406,14 @@ class FormulaEvaluator(
                 val ref2 = parseRef(word2) ?: throw FormulaError("#REF!")
                 val (c1, c2) = minOf(ref.first, ref2.first) to maxOf(ref.first, ref2.first)
                 val (r1, r2) = minOf(ref.second, ref2.second) to maxOf(ref.second, ref2.second)
-                if ((r2 - r1 + 1).toLong() * (c2 - c1 + 1) > 200_000) throw FormulaError("#REF!")
-                return FValue.Range((r1..r2).map { r -> (c1..c2).map { c -> cellValue(sheet, c, r) } })
+                return range(sheet, c1, r1, c2, r2)
             }
             return cellValue(sheet, ref.first, ref.second)
+        }
+
+        private fun range(sheet: String?, c1: Int, r1: Int, c2: Int, r2: Int): FValue {
+            if ((r2 - r1 + 1).toLong() * (c2 - c1 + 1) > 200_000) throw FormulaError("#REF!")
+            return FValue.Range((r1..r2).map { r -> (c1..c2).map { c -> if (inSubtotal > 0 && subtotalSkips(sheet, c, r)) FValue.Empty else cellValue(sheet, c, r) } })
         }
 
         private fun args(): List<FValue> {
@@ -403,7 +430,8 @@ class FormulaEvaluator(
 
         private fun call(name: String): FValue {
             // SI / SI.ERROR evalúan todos sus argumentos (suficiente para hojas normales)
-            val a = args()
+            if (name == "SUBTOTAL") inSubtotal++
+            val a = try { args() } finally { if (name == "SUBTOTAL") inSubtotal-- }
             return Functions.apply(name, a, date1904)
         }
     }
@@ -422,7 +450,7 @@ class FormulaEvaluator(
             is FValue.Num -> v.v
             is FValue.Bool -> if (v.v) 1.0 else 0.0
             is FValue.Empty -> 0.0
-            is FValue.Str -> v.v.trim().replace(',', '.').toDoubleOrNull() ?: throw FormulaError("#VALUE!")
+            is FValue.Str -> OfficeLocale.parse(v.v) ?: throw FormulaError("#VALUE!")
             is FValue.Err -> throw FormulaError(v.code)
             is FValue.Range -> v.flat.firstOrNull()?.let { num(it) } ?: 0.0
         }
@@ -475,7 +503,7 @@ class FormulaEvaluator(
             val c = text(criterion)
             val op = listOf("<=", ">=", "<>", "=", "<", ">").firstOrNull { c.startsWith(it) }
             val rhsText = if (op != null) c.removePrefix(op) else c
-            val rhs: FValue = rhsText.replace(',', '.').toDoubleOrNull()?.let { FValue.Num(it) } ?: FValue.Str(rhsText)
+            val rhs: FValue = OfficeLocale.parse(rhsText)?.let { FValue.Num(it) } ?: FValue.Str(rhsText)
             if (v is FValue.Empty && rhsText.isNotEmpty() && op == null) return false
             // Comodines * y ? (como en Excel)
             if ((op == null || op == "=" || op == "<>") && rhs is FValue.Str && (rhsText.contains('*') || rhsText.contains('?'))) {
@@ -665,11 +693,17 @@ class FormulaEvaluator(
             val d = num(v)
             val pct = fmt.contains('%')
             val body = fmt.replace(Regex("\"[^\"]*\""), "")
-            val decimals = Regex("""[.,]([0#]+)""").findAll(body).lastOrNull()?.groupValues?.get(1)?.length ?: 0
-            val grouping = Regex("""[#0][.,][#0]{3}""").containsMatchIn(body.substringBefore(if (decimals > 0) body.last { it == '.' || it == ',' } else '\u0000'))
-            val sym = java.text.DecimalFormatSymbols(Locale("es", "ES")).apply { decimalSeparator = ','; groupingSeparator = '.' }
-            val pattern = (if (grouping) "#,##0" else "0") + (if (decimals > 0) "." + "0".repeat(decimals) else "")
-            val n = java.text.DecimalFormat(pattern, sym).format(if (pct) d * 100 else d)
+            // El último separador es el decimal, salvo que sea de miles ("#,##0")
+            val lastSep = body.indexOfLast { it == '.' || it == ',' }
+            val tail = if (lastSep >= 0) body.substring(lastSep + 1).takeWhile { it == '0' || it == '#' } else ""
+            val both = body.contains('.') && body.contains(',')
+            val onlyThousands = lastSep >= 0 && !both && tail.length == 3 && body.substring(0, lastSep).contains('#')
+            val decimals = if (onlyThousands) 0 else tail.length
+            val grouping = onlyThousands || both
+            val pattern = (if (grouping) "#,##0" else "0".repeat(body.substring(0, if (lastSep >= 0 && !onlyThousands) lastSep else body.length).count { it == '0' }.coerceAtLeast(1))) +
+                (if (decimals > 0) "." + tail else "")
+            val n = java.text.DecimalFormat(pattern, OfficeLocale.symbols()).apply { roundingMode = java.math.RoundingMode.HALF_UP }
+                .format(java.math.BigDecimal(if (pct) d * 100 else d).round(java.math.MathContext(15)))
             val prefix = Regex("^\"([^\"]*)\"").find(fmt)?.groupValues?.get(1) ?: if (fmt.startsWith("$")) "$" else ""
             val suffix = Regex("\"([^\"]*)\"$").find(fmt)?.groupValues?.get(1) ?: if (fmt.trim().endsWith("€")) " €" else ""
             return prefix + n + (if (pct) "%" else "") + suffix
@@ -863,8 +897,8 @@ class FormulaEvaluator(
             "VALUE" -> when (val v = a[0]) {
                 is FValue.Num -> v
                 else -> text(v).trim().let { t ->
-                    val body = t.removeSuffix("%").trim().let { b -> if (b.contains(',')) b.replace(".", "").replace(',', '.') else b }
-                    body.toDoubleOrNull()?.let { FValue.Num(if (t.endsWith("%")) it / 100 else it) }
+                    val body = t.removeSuffix("%").trim().removePrefix("$").removeSuffix("€")
+                    OfficeLocale.parse(body)?.let { FValue.Num(if (t.endsWith("%")) it / 100 else it) }
                         ?: parseDate(t)?.let { FValue.Num(dayNum(it.atStartOfDay(), d1904)) } ?: FValue.Err("#VALUE!")
                 }
             }
@@ -873,7 +907,7 @@ class FormulaEvaluator(
             "CODE" -> text(a[0]).firstOrNull()?.let { FValue.Num(it.code.toDouble()) } ?: FValue.Err("#VALUE!")
             "CLEAN" -> FValue.Str(text(a[0]).filter { it.code >= 32 })
             "FIXED" -> FValue.Str(java.text.DecimalFormat((if (bool(a.getOrNull(2), false)) "0" else "#,##0") + int(a.getOrNull(1), 2).let { if (it > 0) "." + "0".repeat(it) else "" },
-                java.text.DecimalFormatSymbols(Locale("es", "ES")).apply { decimalSeparator = ','; groupingSeparator = '.' }).format(num(a[0])))
+                OfficeLocale.symbols()).format(num(a[0])))
             "TEXTBEFORE", "TEXTAFTER" -> {
                 val t = text(a[0]); val sep = text(a[1]); val n = int(a.getOrNull(2), 1)
                 var idx = -1
